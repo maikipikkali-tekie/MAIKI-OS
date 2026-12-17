@@ -1,0 +1,702 @@
+// Maiki Media API: the property's own TV channels, the library, advert campaigns, messages and the screens.
+//
+// Staff (signed in): "media.view" to see channels, the guide and screens; "media.manage" to run the library,
+// channels, programmes, adverts, messages and to change a screen's channel; "media.setup" (plus a fresh sign-in) to
+// pair and remove screens and choose the media folder. Every change is audited.
+// Screens (the /tv player): an X-Maiki-Screen key from pairing, scoped to their own property and to the TV endpoints.
+// Files: GET /v1/media/file/:id with a signed, expiring link (a <video> cannot send a header).
+const fs = require("fs");
+const scope = require("../lib/scope");
+const db = require("../db/connection");
+const repo = require("../db/repository");
+const tenant = require("../lib/tenant");
+const reqctx = require("../lib/reqctx");
+const rl = require("../lib/ratelimit");
+const M = require("../lib/media");
+const { requireAuth } = require("../lib/auth");
+const stepup = require("../lib/stepup");
+const perms = require("../lib/permissions");
+const { HttpError } = require("../lib/errors");
+const V = require("../lib/validate");
+const { id: newId } = require("../lib/ids");
+
+const json = (res, status, obj) => { res.statusCode = status; res.end(JSON.stringify(obj)); };
+const qs = (req) => new URL(req.url, "http://x").searchParams;
+const nowIso = () => new Date().toISOString();
+const publish = (pid) => { try { require("../lib/events").publish({ type: "media", propertyId: pid }); } catch { /* optional */ } };
+
+const KINDS = ["film", "episode", "video", "advert", "image"];
+const RATINGS = ["all", "pg", "16", "18"];
+const PLACES = ["room", "lobby", "reception", "restaurant", "bar", "gym", "pool", "conference", "corridor", "office", "other"];
+const YMD = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Signed in, allowed, and the property is theirs. Setup POSTs need a fresh sign-in. */
+function allowed(req, res, propertyId, perm) {
+  const auth = requireAuth(req, res); if (!auth) return null;
+  if (!perms.can(auth, perm)) throw new HttpError(403, "forbidden", perm === "media.view" ? "your role cannot see the TV channels" : "your role cannot change this");
+  if (propertyId && !scope.canReach(auth, propertyId)) throw new HttpError(404, "not_found");
+  if (req.method === "POST" && perm === "media.setup") stepup.requireFresh(auth);
+  return auth;
+}
+/** A row by id in a property the caller can reach (else 404). */
+async function owned(table, id, auth, live = true) {
+  const row = await db.get(`SELECT * FROM ${table} WHERE id = ?${live ? " AND removed_at IS NULL" : ""}`, [String(id)]);
+  if (!row || !scope.canReach(auth, row.property_id)) throw new HttpError(404, "not_found");
+  return row;
+}
+const intIn = (v, lo, hi, field, fallback) => {
+  if (v === undefined || v === null || v === "") { if (fallback !== undefined) return fallback; throw new HttpError(400, "invalid_request", `${field} is required`); }
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < lo || n > hi) throw new HttpError(400, "invalid_request", `${field} must be a whole number from ${lo} to ${hi}`);
+  return n;
+};
+const idList = (v, field, max = 200) => {
+  if (v === undefined || v === null) return [];
+  if (!Array.isArray(v) || v.length > max || v.some((x) => typeof x !== "string" || x.length > 40)) throw new HttpError(400, "invalid_request", `${field} must be a list of ids`);
+  return [...new Set(v)];
+};
+
+// ------------------------------------------------------------------ shaping
+function shapeItem(r, withUrl = false) {
+  return {
+    id: r.id, source: r.source, kind: r.kind, title: r.title, series: r.series || "", season: r.season ?? null, episode: r.episode ?? null, year: r.year ?? null,
+    genre: r.genre || "", rating: r.rating, description: r.description || "", file: r.source === "folder" ? r.file_ref : null, mime: r.mime,
+    sizeBytes: Number(r.size_bytes) || 0, durationSec: r.duration_s == null ? null : Number(r.duration_s), playable: !!Number(r.playable), missing: !!Number(r.missing),
+    needs: !Number(r.playable) ? "convert" : Number(r.missing) ? "missing" : !M.isImage(r) && !(Number(r.duration_s) > 0) ? "length" : null,
+    addedAt: M.iso(r.added_at), ...(withUrl && Number(r.playable) && !Number(r.missing) ? { url: M.signedUrl(r.id, 2 * 3600000) } : {}),
+  };
+}
+const shapeEntry = (e) => ({ start: new Date(e.start).toISOString(), end: new Date(e.end).toISOString(), mediaId: e.mediaId, title: e.title, kind: e.kind, itemKind: e.itemKind, image: e.image, fixed: !!e.fixed, campaignId: e.campaignId || null, rating: e.rating });
+function shapeChannel(c, ctx, at = Date.now()) {
+  const n = M.onNow(ctx, c, at);
+  const items = ctx.playlist.filter((p) => p.channel_id === c.id);
+  const ok = items.filter((p) => M.isSchedulable(ctx.items.get(p.media_id)) && M.lengthMs(ctx.items.get(p.media_id), p.secs, c) > 0);
+  return {
+    id: c.id, number: Number(c.number), name: c.name, kind: c.kind, description: c.description || "", ads: !!Number(c.ads), imageSecs: Number(c.image_secs),
+    playlist: items.map((p) => ({ mediaId: p.media_id, secs: p.secs == null ? null : Number(p.secs) })), playableCount: ok.length,
+    loopMinutes: Math.round(ok.reduce((s, p) => s + M.lengthMs(ctx.items.get(p.media_id), p.secs, c), 0) / 60000),
+    now: n.now ? shapeEntry(n.now) : null, next: n.next ? shapeEntry(n.next) : null,
+  };
+}
+const SCREEN_ONLINE_MS = 2 * 60000;
+function shapeScreen(s, rooms, ctx) {
+  const seen = M.iso(s.last_seen_at);
+  const ch = ctx.channels.find((c) => c.id === s.channel_id);
+  return {
+    id: s.id, name: s.name, place: s.place, roomId: s.room_id || null, roomNumber: s.room_id ? rooms.get(s.room_id) || null : null,
+    channelId: s.channel_id || null, channelName: ch ? `${ch.number} · ${ch.name}` : null, guestCanSwitch: !!Number(s.guest_can_switch),
+    online: !!seen && Date.now() - Date.parse(seen) < SCREEN_ONLINE_MS, lastSeenAt: seen, nowPlaying: s.now_playing || "", device: s.user_agent || "", pairedAt: M.iso(s.paired_at),
+  };
+}
+const shapeMessage = (m) => ({ id: m.id, kind: m.kind, text: m.text, places: M.parseIds(m.places), screenIds: M.parseIds(m.screen_ids), startsAt: M.iso(m.starts_at), endsAt: M.iso(m.ends_at), createdBy: m.created_by || null });
+const roomsOf = async (pid) => new Map((await db.all("SELECT id, number FROM rooms WHERE property_id = ?", [pid])).map((r) => [r.id, r.number]));
+
+// ------------------------------------------------------------------ overview
+// GET /v1/properties/:propertyId/media
+async function overview(req, res, { propertyId: pid }) {
+  const auth = allowed(req, res, pid, "media.view"); if (!auth) return;
+  await M.ensureSettings(pid);
+  const ctx = await M.context(pid);
+  const [screens, rooms, messages, counts] = await Promise.all([
+    db.all("SELECT * FROM tv_screens WHERE property_id = ? AND removed_at IS NULL ORDER BY name", [pid]),
+    roomsOf(pid),
+    db.all("SELECT * FROM tv_messages WHERE property_id = ? AND removed_at IS NULL AND ends_at > ? ORDER BY starts_at", [pid, nowIso()]),
+    db.all("SELECT kind, COUNT(*) AS n, SUM(CASE WHEN playable = 0 OR missing = 1 THEN 1 ELSE 0 END) AS bad FROM media_items WHERE property_id = ? AND removed_at IS NULL GROUP BY kind", [pid]),
+  ]);
+  const s = ctx.settings;
+  const shaped = screens.map((x) => shapeScreen(x, rooms, ctx));
+  const today = M.localDay(Date.now());
+  const plays = await db.get("SELECT COUNT(*) AS n FROM ad_plays WHERE property_id = ? AND at >= ?", [pid, new Date(M.dayStart(today)).toISOString()]);
+  const roomTvs = await roomTvsOf(pid, shaped);
+  json(res, 200, {
+    settings: {
+      folder: s.folder || "", folderPath: perms.can(auth, "media.setup") ? M.propertyFolder(pid, s.folder) : "", adEveryMin: Number(s.ad_every_min), adsPerBreak: Number(s.ads_per_break),
+      welcomeTitle: s.welcome_title || "", welcomeText: s.welcome_text || "", wifiOnTv: !!Number(s.wifi_on_tv), lastScanAt: s.last_scan_at, lastScanNote: s.last_scan_note || "",
+      maxUploadMb: Math.round(M.maxUploadBytes() / 1048576),
+    },
+    channels: ctx.channels.map((c) => shapeChannel(c, ctx)),
+    screens: shaped,
+    screensOnline: shaped.filter((x) => x.online).length,
+    roomTvs, roomTvsTotal: roomTvs.length, roomTvsConnected: roomTvs.filter((r) => r.screens.length).length,
+    library: Object.fromEntries(KINDS.map((k) => { const r = counts.find((c) => c.kind === k); return [k, { count: Number(r?.n || 0), needsAttention: Number(r?.bad || 0) }]; })),
+    messages: messages.map(shapeMessage),
+    campaignsRunning: ctx.campaigns.filter((c) => c.starts_on <= today && (!c.ends_on || c.ends_on >= today)).length,
+    adPlaysToday: Number(plays?.n || 0),
+    can: { manage: perms.can(auth, "media.manage"), setup: perms.can(auth, "media.setup") },
+  });
+}
+
+/** Every room that has a TV (from the Rooms set-up, room_devices kind 'tv'), with the Maiki TV screens paired in it.
+ *  So room TVs show up in TV & media by themselves, connected or not. */
+async function roomTvsOf(pid, shapedScreens) {
+  const rows = await db.all(`SELECT r.id, r.number, r.floor, d.status FROM rooms r JOIN room_devices d ON d.room_id = r.id AND d.kind = 'tv'
+    WHERE r.property_id = ? ORDER BY r.floor, r.number`, [pid]);
+  const byRoom = new Map();
+  for (const x of shapedScreens) if (x.roomId) byRoom.set(x.roomId, [...(byRoom.get(x.roomId) || []), x]);
+  return rows.map((r) => ({
+    roomId: r.id, number: r.number, floor: Number(r.floor), device: r.status === "online" ? "online" : "offline",
+    screens: (byRoom.get(r.id) || []).map((x) => ({ id: x.id, name: x.name, online: x.online, channelId: x.channelId, channelName: x.channelName, nowPlaying: x.nowPlaying })),
+  }));
+}
+
+// ------------------------------------------------------------------ library
+// GET /v1/properties/:propertyId/media/library?kind=&q=
+async function library(req, res, { propertyId: pid }) {
+  const auth = allowed(req, res, pid, "media.view"); if (!auth) return;
+  const q = qs(req), kind = q.get("kind"), text = (q.get("q") || "").trim().toLowerCase().slice(0, 80);
+  const where = ["property_id = ?", "removed_at IS NULL"], params = [pid];
+  if (kind && KINDS.includes(kind)) { where.push("kind = ?"); params.push(kind); }
+  if (text) { where.push("(LOWER(title) LIKE ? OR LOWER(series) LIKE ? OR LOWER(genre) LIKE ?)"); params.push(`%${text}%`, `%${text}%`, `%${text}%`); }
+  const rows = await db.all(`SELECT * FROM media_items WHERE ${where.join(" AND ")} ORDER BY kind, series, season, episode, title LIMIT 1000`, params);
+  json(res, 200, { items: rows.map((r) => shapeItem(r, true)) });
+}
+// POST /v1/properties/:propertyId/media/scan
+async function scanFolder(req, res, { propertyId: pid }) {
+  const auth = allowed(req, res, pid, "media.manage"); if (!auth) return;
+  const r = await M.scan(pid, auth.sub);
+  await repo.audit(auth.sub, "media.scanned", { propertyId: pid, added: r.added, changed: r.changed, missing: r.missing });
+  publish(pid);
+  json(res, 200, r);
+}
+// Uploads come in chunks (see lib/media.js): start -> chunk… -> finish. Each is a short request.
+const uploadError = (e) => {
+  const mb = Math.round(M.maxUploadBytes() / 1048576);
+  if (e.code === "too_large") return new HttpError(413, "too_large", `files up to ${mb} MB, chunks up to 8 MB`);
+  if (e.code === "unsupported_type") return new HttpError(415, "unsupported_media_type", "upload an MP4 or WebM video, or a JPEG, PNG or WebP picture");
+  if (e.code === "empty") return new HttpError(400, "invalid_request", "the file is empty");
+  if (e.code === "busy") return new HttpError(429, "rate_limited", "finish the uploads already running first");
+  if (e.code === "gone") return new HttpError(404, "not_found", "this upload expired or was cancelled; start again");
+  if (e.code === "offset" || e.code === "incomplete") return new HttpError(409, "conflict", `the server has ${e.expected} bytes; continue from there`);
+  if (e.code === "aborted") return new HttpError(400, "invalid_request", "the upload was interrupted; send that chunk again");
+  return e;
+};
+// POST /v1/properties/:propertyId/media/uploads   { name, size, kind? } -> { uploadId, chunkBytes }
+async function uploadStart(req, res, { propertyId: pid }, b) {
+  const auth = allowed(req, res, pid, "media.manage"); if (!auth) return;
+  const hit = rl.hit(`media-upload:${auth.sub}`, Number(process.env.MAIKI_MEDIA_UPLOAD_RATE || 20), 60000);
+  if (!hit.allowed) throw new HttpError(429, "rate_limited", "too many uploads; wait a minute");
+  const name = V.text(String(b.name || "").replace(/\.[^.]+$/, ""), { field: "name", min: 1, max: 120, required: true });
+  const kind = b.kind === undefined || b.kind === null ? null : V.oneOf(b.kind, KINDS, { field: "kind" });
+  try {
+    const u = M.startUpload({ pid, userId: auth.sub, name, kind, size: Number(b.size) });
+    json(res, 201, { uploadId: u.id, chunkBytes: u.chunkBytes });
+  } catch (e) { throw uploadError(e); }
+}
+// POST /v1/media/uploads/:id/chunk?pid=&offset=   raw bytes (application/octet-stream), at most 8 MB
+async function uploadChunk(req, res, { id }) {
+  const auth = requireAuth(req, res);
+  if (!auth) { req.resume(); return; }
+  const q = qs(req), pid = String(q.get("pid") || "");
+  try {
+    if (!perms.can(auth, "media.manage") || !scope.canReach(auth, pid)) { req.resume(); throw new HttpError(404, "not_found"); }
+    const u = M.uploadOf(id, pid, auth.sub);
+    const received = await M.appendChunk(req, u, Number(q.get("offset")));
+    json(res, 200, { received, size: u.size });
+  } catch (e) { req.resume(); throw uploadError(e); }
+}
+// POST /v1/media/uploads/:id/finish   { propertyId } -> { item }
+async function uploadFinish(req, res, { id }, b) {
+  const pid = String(b.propertyId || "");
+  const auth = allowed(req, res, pid, "media.manage"); if (!auth) return;
+  let got, u;
+  try { u = M.uploadOf(id, pid, auth.sub); got = M.finishUpload(u); } catch (e) { throw uploadError(e); }
+  const image = got.mime.startsWith("image/");
+  const kind = u.kind && (image ? ["advert", "image"].includes(u.kind) : u.kind !== "image") ? u.kind : image ? "image" : "advert";
+  await db.run(`INSERT INTO media_items (id, property_id, source, kind, title, file_ref, mime, size_bytes, duration_s, playable, sha256, added_at, added_by)
+    VALUES (?, ?, 'upload', ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`, [u.id, pid, kind, u.name, got.ref, got.mime, got.size, got.duration != null ? Math.round(got.duration * 10) / 10 : null, got.sha256, nowIso(), auth.sub]);
+  await repo.audit(auth.sub, "media.uploaded", { propertyId: pid, mediaId: u.id, kind, title: u.name, bytes: got.size, sha256: got.sha256 });
+  publish(pid);
+  json(res, 201, { item: shapeItem(await db.get("SELECT * FROM media_items WHERE id = ?", [u.id]), true) });
+}
+// POST /v1/media/uploads/:id/cancel   { propertyId }
+async function uploadCancel(req, res, { id }, b) {
+  const pid = String(b.propertyId || "");
+  const auth = allowed(req, res, pid, "media.manage"); if (!auth) return;
+  try { M.cancelUpload(M.uploadOf(id, pid, auth.sub)); } catch (e) { throw uploadError(e); }
+  json(res, 200, { ok: true });
+}
+// POST /v1/media/items/:id   { title, kind, series, season, episode, year, genre, rating, description, durationSec }
+async function updateItem(req, res, { id }, b) {
+  const auth = requireAuth(req, res); if (!auth) return;
+  const it = await owned("media_items", id, auth);
+  allowed(req, res, it.property_id, "media.manage");
+  const image = M.isImage(it);
+  const kind = b.kind === undefined ? it.kind : V.oneOf(b.kind, image ? ["advert", "image"] : ["film", "episode", "video", "advert"], { field: "kind" });
+  const title = b.title === undefined ? it.title : V.text(b.title, { field: "title", min: 1, max: 120, required: true });
+  const num = (v, old, lo, hi, f) => (v === undefined ? old : v === null || v === "" ? null : intIn(v, lo, hi, f));
+  const dur = b.durationSec === undefined ? it.duration_s : b.durationSec === null ? null : Number(b.durationSec);
+  if (dur !== null && dur !== undefined && (!Number.isFinite(Number(dur)) || dur < 1 || dur > 6 * 3600)) throw new HttpError(400, "invalid_request", "durationSec must be 1 to 21600 seconds");
+  await db.run(`UPDATE media_items SET kind = ?, title = ?, series = ?, season = ?, episode = ?, year = ?, genre = ?, rating = ?, description = ?, duration_s = ?, updated_at = ? WHERE id = ?`, [
+    kind, title, b.series === undefined ? it.series : V.text(b.series, { field: "series", max: 120 }),
+    num(b.season, it.season, 0, 99, "season"), num(b.episode, it.episode, 0, 999, "episode"), num(b.year, it.year, 1900, 2100, "year"),
+    b.genre === undefined ? it.genre : V.text(b.genre, { field: "genre", max: 40 }), b.rating === undefined ? it.rating : V.oneOf(b.rating, RATINGS, { field: "rating" }),
+    b.description === undefined ? it.description : V.text(b.description, { field: "description", max: 600 }), dur, nowIso(), it.id]);
+  await repo.audit(auth.sub, "media.item_updated", { propertyId: it.property_id, mediaId: it.id, title });
+  publish(it.property_id);
+  json(res, 200, { item: shapeItem(await db.get("SELECT * FROM media_items WHERE id = ?", [it.id]), true) });
+}
+// POST /v1/media/items/:id/delete   uploads: the file is deleted; folder files stay on disk and are hidden from Maiki
+async function removeItem(req, res, { id }) {
+  const auth = requireAuth(req, res); if (!auth) return;
+  const it = await owned("media_items", id, auth);
+  allowed(req, res, it.property_id, "media.manage");
+  await db.run("UPDATE media_items SET removed_at = ? WHERE id = ?", [nowIso(), it.id]);
+  await db.run("DELETE FROM tv_channel_items WHERE media_id = ?", [it.id]);
+  await db.run("UPDATE tv_slots SET removed_at = ? WHERE media_id = ? AND removed_at IS NULL", [nowIso(), it.id]);
+  await db.run("UPDATE ad_campaigns SET active = 0, updated_at = ? WHERE media_id = ? AND removed_at IS NULL", [nowIso(), it.id]);
+  if (it.source === "upload") { try { fs.rmSync(await M.filePath(it), { force: true }); } catch (e) { console.error("[media] delete file:", e.message); } }
+  await repo.audit(auth.sub, "media.item_removed", { propertyId: it.property_id, mediaId: it.id, title: it.title, source: it.source });
+  publish(it.property_id);
+  json(res, 200, { ok: true });
+}
+
+// GET|HEAD /v1/media/file/:id?e=&s=   signed link; supports Range (seeking) and never lists anything
+async function file(req, res, { id }) {
+  const q = qs(req);
+  if (!/^med_[0-9a-f]{12}$/.test(id) || !M.checkSignature(id, q.get("e"), q.get("s"))) throw new HttpError(403, "forbidden", "this link is not valid or has expired");
+  const it = await tenant.system(() => db.get("SELECT * FROM media_items WHERE id = ? AND removed_at IS NULL", [id]));
+  if (!it || !Number(it.playable)) throw new HttpError(404, "not_found");
+  let p, st;
+  try { p = await M.filePath(it); st = fs.statSync(p); } catch { throw new HttpError(404, "not_found"); }
+  if (!st.isFile()) throw new HttpError(404, "not_found");
+  const size = st.size;
+  res.setHeader("Content-Type", it.mime);
+  res.setHeader("Accept-Ranges", "bytes");
+  res.setHeader("Cache-Control", "private, max-age=3600");
+  res.setHeader("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
+  const range = String(req.headers.range || "");
+  let start = 0, end = size - 1;
+  if (range) {
+    const m = range.match(/^bytes=(\d*)-(\d*)$/);
+    if (!m || (m[1] === "" && m[2] === "")) { res.statusCode = 416; res.setHeader("Content-Range", `bytes */${size}`); return res.end(); }
+    if (m[1] === "") { start = Math.max(0, size - Number(m[2])); } else { start = Number(m[1]); if (m[2] !== "") end = Math.min(size - 1, Number(m[2])); }
+    if (start > end || start >= size) { res.statusCode = 416; res.setHeader("Content-Range", `bytes */${size}`); return res.end(); }
+    res.statusCode = 206;
+    res.setHeader("Content-Range", `bytes ${start}-${end}/${size}`);
+  } else res.statusCode = 200;
+  res.setHeader("Content-Length", String(end - start + 1));
+  if (req.method === "HEAD") return res.end();
+  await new Promise((resolve) => {
+    const s = fs.createReadStream(p, { start, end });
+    s.on("error", () => { res.destroy(); resolve(); });
+    res.on("close", () => { s.destroy(); resolve(); });
+    s.pipe(res);
+  });
+}
+
+// ------------------------------------------------------------------ channels, playlist, programmes
+async function channelIn(pid, number, exceptId = null) {
+  const r = await db.get("SELECT id FROM tv_channels WHERE property_id = ? AND number = ? AND removed_at IS NULL", [pid, number]);
+  if (r && r.id !== exceptId) throw new HttpError(409, "conflict", `channel ${number} already exists`);
+}
+// POST /v1/properties/:propertyId/media/channels   { number, name, kind, description, ads, imageSecs }
+async function createChannel(req, res, { propertyId: pid }, b) {
+  const auth = allowed(req, res, pid, "media.manage"); if (!auth) return;
+  const n = intIn(b.number, 1, 999, "number");
+  await channelIn(pid, n);
+  const id = newId("chn");
+  await db.run("INSERT INTO tv_channels (id, property_id, number, name, kind, description, ads, image_secs, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    [id, pid, n, V.text(b.name, { field: "name", min: 1, max: 40, required: true }), V.oneOf(b.kind, ["tv", "signage"], { field: "kind", fallback: "tv" }),
+      V.text(b.description, { field: "description", max: 200 }), b.ads === false ? 0 : 1, intIn(b.imageSecs, 3, 120, "imageSecs", 10), nowIso()]);
+  await repo.audit(auth.sub, "media.channel_created", { propertyId: pid, channelId: id, number: n });
+  publish(pid);
+  const ctx = await M.context(pid);
+  json(res, 201, { channel: shapeChannel(ctx.channels.find((c) => c.id === id), ctx) });
+}
+// POST /v1/media/channels/:id
+async function updateChannel(req, res, { id }, b) {
+  const auth = requireAuth(req, res); if (!auth) return;
+  const c = await owned("tv_channels", id, auth);
+  allowed(req, res, c.property_id, "media.manage");
+  const n = b.number === undefined ? Number(c.number) : intIn(b.number, 1, 999, "number");
+  await channelIn(c.property_id, n, c.id);
+  await db.run("UPDATE tv_channels SET number = ?, name = ?, kind = ?, description = ?, ads = ?, image_secs = ?, updated_at = ? WHERE id = ?", [n,
+    b.name === undefined ? c.name : V.text(b.name, { field: "name", min: 1, max: 40, required: true }),
+    b.kind === undefined ? c.kind : V.oneOf(b.kind, ["tv", "signage"], { field: "kind" }),
+    b.description === undefined ? c.description : V.text(b.description, { field: "description", max: 200 }),
+    b.ads === undefined ? c.ads : b.ads ? 1 : 0, b.imageSecs === undefined ? c.image_secs : intIn(b.imageSecs, 3, 120, "imageSecs"), nowIso(), c.id]);
+  await repo.audit(auth.sub, "media.channel_updated", { propertyId: c.property_id, channelId: c.id });
+  publish(c.property_id);
+  const ctx = await M.context(c.property_id);
+  json(res, 200, { channel: shapeChannel(ctx.channels.find((x) => x.id === c.id), ctx) });
+}
+// POST /v1/media/channels/:id/delete   screens on it fall back to the first channel
+async function removeChannel(req, res, { id }) {
+  const auth = requireAuth(req, res); if (!auth) return;
+  const c = await owned("tv_channels", id, auth);
+  allowed(req, res, c.property_id, "media.manage");
+  await db.run("UPDATE tv_channels SET removed_at = ? WHERE id = ?", [nowIso(), c.id]);
+  await db.run("DELETE FROM tv_channel_items WHERE channel_id = ?", [c.id]);
+  await db.run("UPDATE tv_slots SET removed_at = ? WHERE channel_id = ? AND removed_at IS NULL", [nowIso(), c.id]);
+  await db.run("UPDATE tv_screens SET channel_id = NULL WHERE channel_id = ?", [c.id]);
+  await repo.audit(auth.sub, "media.channel_removed", { propertyId: c.property_id, channelId: c.id, number: Number(c.number), name: c.name });
+  publish(c.property_id);
+  json(res, 200, { ok: true });
+}
+// POST /v1/media/channels/:id/playlist   { items: [{ mediaId, secs? }] }   replaces the loop, in this order
+async function setPlaylist(req, res, { id }, b) {
+  const auth = requireAuth(req, res); if (!auth) return;
+  const c = await owned("tv_channels", id, auth);
+  allowed(req, res, c.property_id, "media.manage");
+  if (!Array.isArray(b.items) || b.items.length > 500) throw new HttpError(400, "invalid_request", "items must be a list (at most 500)");
+  const rows = [];
+  for (const x of b.items) {
+    if (!x || typeof x.mediaId !== "string") throw new HttpError(400, "invalid_request", "each item needs a mediaId");
+    const it = await db.get("SELECT * FROM media_items WHERE id = ? AND property_id = ? AND removed_at IS NULL", [x.mediaId, c.property_id]);
+    if (!it) throw new HttpError(400, "invalid_request", "a playlist item is not in this property's library");
+    rows.push([it.id, x.secs === undefined || x.secs === null ? null : intIn(x.secs, 3, 600, "secs")]);
+  }
+  await db.run("DELETE FROM tv_channel_items WHERE channel_id = ?", [c.id]);
+  for (const [i, [mid, secs]] of rows.entries())
+    await db.run("INSERT INTO tv_channel_items (id, property_id, channel_id, media_id, position, secs) VALUES (?, ?, ?, ?, ?, ?)", [newId("cpi"), c.property_id, c.id, mid, i, secs]);
+  await repo.audit(auth.sub, "media.playlist_set", { propertyId: c.property_id, channelId: c.id, items: rows.length });
+  publish(c.property_id);
+  const ctx = await M.context(c.property_id);
+  json(res, 200, { channel: shapeChannel(ctx.channels.find((x) => x.id === c.id), ctx) });
+}
+// GET /v1/media/channels/:id/guide?day=YYYY-MM-DD
+async function guide(req, res, { id }) {
+  const auth = requireAuth(req, res); if (!auth) return;
+  const c = await owned("tv_channels", id, auth);
+  allowed(req, res, c.property_id, "media.view");
+  const day = qs(req).get("day") || M.localDay(Date.now());
+  if (!YMD.test(day)) throw new HttpError(400, "invalid_request", "day must be YYYY-MM-DD");
+  const ctx = await M.context(c.property_id);
+  const ch = ctx.channels.find((x) => x.id === c.id);
+  const from = M.dayStart(day);
+  const slots = ctx.slots.filter((s) => s.channel_id === c.id).map((s) => ({ id: s.id, mediaId: s.media_id, title: ctx.items.get(s.media_id)?.title || "", days: s.days, time: `${String(Math.floor(s.start_min / 60)).padStart(2, "0")}:${String(s.start_min % 60).padStart(2, "0")}`, fromDate: s.from_date || null, toDate: s.to_date || null }));
+  json(res, 200, { day, channel: shapeChannel(ch, ctx), entries: M.scheduleFor(ctx, ch, from, from + 86400000).map(shapeEntry), slots });
+}
+// POST /v1/media/channels/:id/slots   { mediaId, time: "HH:MM", days: "1234567", fromDate?, toDate? }
+async function addSlot(req, res, { id }, b) {
+  const auth = requireAuth(req, res); if (!auth) return;
+  const c = await owned("tv_channels", id, auth);
+  allowed(req, res, c.property_id, "media.manage");
+  const it = await db.get("SELECT * FROM media_items WHERE id = ? AND property_id = ? AND removed_at IS NULL", [String(b.mediaId || ""), c.property_id]);
+  if (!it) throw new HttpError(400, "invalid_request", "pick something from this property's library");
+  if (!M.isSchedulable(it) || !M.lengthMs(it, null, c)) throw new HttpError(400, "invalid_request", "this item cannot be scheduled yet: it needs converting, is missing, or has no length");
+  const tm = String(b.time || "").match(/^([01]\d|2[0-3]):([0-5]\d)$/);
+  if (!tm) throw new HttpError(400, "invalid_request", "time must be HH:MM");
+  const days = String(b.days ?? "1234567");
+  if (!/^[1-7]{1,7}$/.test(days) || new Set(days).size !== days.length) throw new HttpError(400, "invalid_request", "days must be digits 1 (Monday) to 7 (Sunday)");
+  for (const d of [b.fromDate, b.toDate]) if (d != null && d !== "" && !YMD.test(String(d))) throw new HttpError(400, "invalid_request", "dates must be YYYY-MM-DD");
+  const sid = newId("slt");
+  await db.run("INSERT INTO tv_slots (id, property_id, channel_id, media_id, days, start_min, from_date, to_date, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    [sid, c.property_id, c.id, it.id, [...days].sort().join(""), Number(tm[1]) * 60 + Number(tm[2]), b.fromDate || null, b.toDate || null, nowIso(), auth.sub]);
+  await repo.audit(auth.sub, "media.programme_added", { propertyId: c.property_id, channelId: c.id, slotId: sid, mediaId: it.id, time: b.time, days });
+  publish(c.property_id);
+  json(res, 201, { id: sid });
+}
+// POST /v1/media/slots/:id/delete
+async function removeSlot(req, res, { id }) {
+  const auth = requireAuth(req, res); if (!auth) return;
+  const s = await owned("tv_slots", id, auth);
+  allowed(req, res, s.property_id, "media.manage");
+  await db.run("UPDATE tv_slots SET removed_at = ? WHERE id = ?", [nowIso(), s.id]);
+  await repo.audit(auth.sub, "media.programme_removed", { propertyId: s.property_id, slotId: s.id });
+  publish(s.property_id);
+  json(res, 200, { ok: true });
+}
+
+// ------------------------------------------------------------------ advert campaigns
+// GET /v1/properties/:propertyId/media/campaigns?days=14
+async function campaigns(req, res, { propertyId: pid }) {
+  const auth = allowed(req, res, pid, "media.view"); if (!auth) return;
+  const days = Math.max(1, Math.min(90, Number(qs(req).get("days")) || 14));
+  const today = M.localDay(Date.now());
+  const since = M.dayStart(today) - (days - 1) * 86400000;
+  const [rows, items, plays] = await Promise.all([
+    db.all("SELECT * FROM ad_campaigns WHERE property_id = ? AND removed_at IS NULL ORDER BY created_at DESC", [pid]),
+    db.all("SELECT id, title, mime, duration_s, kind FROM media_items WHERE property_id = ?", [pid]),
+    db.all("SELECT campaign_id, screen_id, at FROM ad_plays WHERE property_id = ? AND at >= ?", [pid, new Date(since).toISOString()]),
+  ]);
+  const byItem = new Map(items.map((i) => [i.id, i]));
+  const dayList = Array.from({ length: days }, (_, i) => M.localDay(since + i * 86400000 + 3600000));
+  json(res, 200, {
+    days: dayList,
+    campaigns: rows.map((c) => {
+      const mine = plays.filter((p) => p.campaign_id === c.id);
+      const per = Object.fromEntries(dayList.map((d) => [d, 0]));
+      for (const p of mine) { const d = M.localDay(Date.parse(M.iso(p.at))); if (d in per) per[d]++; }
+      const it = byItem.get(c.media_id);
+      const state = !Number(c.active) ? "paused" : c.starts_on > today ? "scheduled" : c.ends_on && c.ends_on < today ? "ended" : "running";
+      return {
+        id: c.id, name: c.name, mediaId: c.media_id, mediaTitle: it?.title || "", image: !!it && M.isImage(it), durationSec: it?.duration_s == null ? null : Number(it.duration_s),
+        channelIds: M.parseIds(c.channel_ids), startsOn: c.starts_on, endsOn: c.ends_on || null, weight: Number(c.weight), active: !!Number(c.active), state,
+        plays: mine.length, screens: new Set(mine.map((p) => p.screen_id)).size, perDay: dayList.map((d) => per[d]),
+      };
+    }),
+  });
+}
+async function campaignFields(pid, b, old = {}) {
+  const mediaId = b.mediaId === undefined ? old.media_id : String(b.mediaId || "");
+  const it = await db.get("SELECT * FROM media_items WHERE id = ? AND property_id = ? AND removed_at IS NULL", [mediaId, pid]);
+  if (!it) throw new HttpError(400, "invalid_request", "pick an advert from this property's library");
+  if (!M.isSchedulable(it) || (!M.isImage(it) && !(Number(it.duration_s) > 0))) throw new HttpError(400, "invalid_request", "this advert cannot play yet: it needs converting, is missing, or has no length");
+  const channelIds = b.channelIds === undefined ? M.parseIds(old.channel_ids) : idList(b.channelIds, "channelIds", 50);
+  for (const cid of channelIds) if (!(await db.get("SELECT id FROM tv_channels WHERE id = ? AND property_id = ? AND removed_at IS NULL", [cid, pid]))) throw new HttpError(400, "invalid_request", "a channel is not at this property");
+  const startsOn = b.startsOn === undefined ? old.starts_on : String(b.startsOn || "");
+  const endsOn = b.endsOn === undefined ? old.ends_on || null : b.endsOn ? String(b.endsOn) : null;
+  if (!YMD.test(startsOn || "") || (endsOn && !YMD.test(endsOn))) throw new HttpError(400, "invalid_request", "dates must be YYYY-MM-DD");
+  if (endsOn && endsOn < startsOn) throw new HttpError(400, "invalid_request", "the end date is before the start");
+  return {
+    name: b.name === undefined ? old.name : V.text(b.name, { field: "name", min: 1, max: 80, required: true }), mediaId: it.id, channelIds, startsOn, endsOn,
+    weight: b.weight === undefined ? Number(old.weight || 1) : intIn(b.weight, 1, 10, "weight"), active: b.active === undefined ? (old.active === undefined ? 1 : Number(old.active)) : b.active ? 1 : 0,
+  };
+}
+// POST /v1/properties/:propertyId/media/campaigns   { name, mediaId, channelIds[], startsOn, endsOn?, weight }
+async function createCampaign(req, res, { propertyId: pid }, b) {
+  const auth = allowed(req, res, pid, "media.manage"); if (!auth) return;
+  const f = await campaignFields(pid, { startsOn: M.localDay(Date.now()), ...b });
+  const id = newId("cmp");
+  await db.run("INSERT INTO ad_campaigns (id, property_id, name, media_id, channel_ids, starts_on, ends_on, weight, active, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    [id, pid, f.name, f.mediaId, JSON.stringify(f.channelIds), f.startsOn, f.endsOn, f.weight, f.active, nowIso(), auth.sub]);
+  await repo.audit(auth.sub, "media.campaign_created", { propertyId: pid, campaignId: id, name: f.name });
+  publish(pid);
+  json(res, 201, { id });
+}
+// POST /v1/media/campaigns/:id
+async function updateCampaign(req, res, { id }, b) {
+  const auth = requireAuth(req, res); if (!auth) return;
+  const c = await owned("ad_campaigns", id, auth);
+  allowed(req, res, c.property_id, "media.manage");
+  const f = await campaignFields(c.property_id, b, c);
+  await db.run("UPDATE ad_campaigns SET name = ?, media_id = ?, channel_ids = ?, starts_on = ?, ends_on = ?, weight = ?, active = ?, updated_at = ? WHERE id = ?",
+    [f.name, f.mediaId, JSON.stringify(f.channelIds), f.startsOn, f.endsOn, f.weight, f.active, nowIso(), c.id]);
+  await repo.audit(auth.sub, "media.campaign_updated", { propertyId: c.property_id, campaignId: c.id, active: !!f.active });
+  publish(c.property_id);
+  json(res, 200, { ok: true });
+}
+// POST /v1/media/campaigns/:id/delete
+async function removeCampaign(req, res, { id }) {
+  const auth = requireAuth(req, res); if (!auth) return;
+  const c = await owned("ad_campaigns", id, auth);
+  allowed(req, res, c.property_id, "media.manage");
+  await db.run("UPDATE ad_campaigns SET removed_at = ?, active = 0 WHERE id = ?", [nowIso(), c.id]);
+  await repo.audit(auth.sub, "media.campaign_removed", { propertyId: c.property_id, campaignId: c.id, name: c.name });
+  publish(c.property_id);
+  json(res, 200, { ok: true });
+}
+
+// ------------------------------------------------------------------ ticker lines and announcements
+// POST /v1/properties/:propertyId/media/messages   { kind, text, places[], screenIds[], minutes }
+async function createMessage(req, res, { propertyId: pid }, b) {
+  const auth = allowed(req, res, pid, "media.manage"); if (!auth) return;
+  const kind = V.oneOf(b.kind, ["ticker", "announcement"], { field: "kind" });
+  const text = V.text(b.text, { field: "text", min: 2, max: kind === "ticker" ? 200 : 300, required: true });
+  const places = idList(b.places, "places", 20);
+  if (places.some((p) => !PLACES.includes(p))) throw new HttpError(400, "invalid_request", `places must be from: ${PLACES.join(", ")}`);
+  const screenIds = idList(b.screenIds, "screenIds", 200);
+  for (const sid of screenIds) if (!(await db.get("SELECT id FROM tv_screens WHERE id = ? AND property_id = ? AND removed_at IS NULL", [sid, pid]))) throw new HttpError(400, "invalid_request", "a screen is not at this property");
+  const minutes = intIn(b.minutes, 1, 60 * 24 * 60, "minutes", kind === "ticker" ? 60 * 24 * 7 : 15);
+  const id = newId("msg"), start = new Date();
+  await db.run("INSERT INTO tv_messages (id, property_id, kind, text, places, screen_ids, starts_at, ends_at, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    [id, pid, kind, text, JSON.stringify(places), JSON.stringify(screenIds), start.toISOString(), new Date(start.getTime() + minutes * 60000).toISOString(), start.toISOString(), auth.sub]);
+  await repo.audit(auth.sub, kind === "announcement" ? "media.announcement_pushed" : "media.ticker_added", { propertyId: pid, messageId: id, places, screens: screenIds.length, minutes });
+  publish(pid);
+  json(res, 201, { id });
+}
+// POST /v1/media/messages/:id/delete   ends it now
+async function endMessage(req, res, { id }) {
+  const auth = requireAuth(req, res); if (!auth) return;
+  const m = await owned("tv_messages", id, auth);
+  allowed(req, res, m.property_id, "media.manage");
+  await db.run("UPDATE tv_messages SET removed_at = ?, ends_at = ? WHERE id = ?", [nowIso(), nowIso(), m.id]);
+  await repo.audit(auth.sub, "media.message_ended", { propertyId: m.property_id, messageId: m.id, kind: m.kind });
+  publish(m.property_id);
+  json(res, 200, { ok: true });
+}
+
+// ------------------------------------------------------------------ screens (staff side)
+async function screenFields(pid, b, old = {}) {
+  const place = b.place === undefined ? old.place : V.oneOf(b.place, PLACES, { field: "place" });
+  let roomId = b.roomId === undefined ? old.room_id || null : b.roomId || null;
+  if (place !== "room") roomId = null;
+  if (roomId && !(await db.get("SELECT id FROM rooms WHERE id = ? AND property_id = ?", [roomId, pid]))) throw new HttpError(400, "invalid_request", "that room is not at this property");
+  if (place === "room" && !roomId) throw new HttpError(400, "invalid_request", "pick the room this TV is in");
+  const channelId = b.channelId === undefined ? old.channel_id || null : b.channelId || null;
+  if (channelId && !(await db.get("SELECT id FROM tv_channels WHERE id = ? AND property_id = ? AND removed_at IS NULL", [channelId, pid]))) throw new HttpError(400, "invalid_request", "that channel is not at this property");
+  return {
+    name: b.name === undefined ? old.name : V.text(b.name, { field: "name", min: 1, max: 60, required: true }), place, roomId, channelId,
+    guestCanSwitch: b.guestCanSwitch === undefined ? (old.guest_can_switch === undefined ? 1 : Number(old.guest_can_switch)) : b.guestCanSwitch ? 1 : 0,
+  };
+}
+// GET /v1/properties/:propertyId/media/screens
+async function listScreens(req, res, { propertyId: pid }) {
+  const auth = allowed(req, res, pid, "media.view"); if (!auth) return;
+  const [rows, rooms, ctx] = await Promise.all([db.all("SELECT * FROM tv_screens WHERE property_id = ? AND removed_at IS NULL ORDER BY name", [pid]), roomsOf(pid), M.context(pid)]);
+  json(res, 200, { screens: rows.map((s) => shapeScreen(s, rooms, ctx)) });
+}
+// POST /v1/properties/:propertyId/media/screens   { code, name, place, roomId?, channelId?, guestCanSwitch? }   pairs a TV
+async function pairScreen(req, res, { propertyId: pid }, b) {
+  const auth = allowed(req, res, pid, "media.setup"); if (!auth) return;
+  const hit = rl.hit(`tv-claim:${auth.sub}`, 20, 10 * 60000); // codes are 6 digits: no guessing through the portal either
+  if (!hit.allowed) throw new HttpError(429, "rate_limited", "too many pairing attempts; wait a few minutes");
+  const code = String(b.code || "").replace(/\D/g, "");
+  if (code.length !== 6) throw new HttpError(400, "invalid_request", "type the 6-digit code shown on the TV");
+  const f = await screenFields(pid, b);
+  const found = M.findPairing(code);
+  if (!found) throw new HttpError(404, "not_found", "no TV is showing that code (codes last 10 minutes)");
+  // claimed now, before any await: two people typing the same code at once cannot both pair it
+  found.p.claimed = true;
+  const id = newId("scr"), key = M.newScreenKey();
+  try {
+    await db.run("INSERT INTO tv_screens (id, property_id, name, place, room_id, channel_id, guest_can_switch, token_hash, paired_at, paired_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    [id, pid, f.name, f.place, f.roomId, f.channelId, f.guestCanSwitch, key.hash, nowIso(), auth.sub]);
+  } catch (e) { found.p.claimed = false; throw e; }
+  found.p.token = key.token; found.p.screenId = id;
+  if (f.roomId) await M.markRoomTv(f.roomId, true, "Maiki TV paired");
+  await repo.audit(auth.sub, "media.screen_paired", { propertyId: pid, screenId: id, name: f.name, place: f.place, roomId: f.roomId });
+  publish(pid);
+  const [rooms, ctx] = await Promise.all([roomsOf(pid), M.context(pid)]);
+  json(res, 201, { screen: shapeScreen(await db.get("SELECT * FROM tv_screens WHERE id = ?", [id]), rooms, ctx) });
+}
+// POST /v1/media/screens/:id   { channelId } with media.manage; name, place, room, guestCanSwitch need media.setup
+async function updateScreen(req, res, { id }, b) {
+  const auth = requireAuth(req, res); if (!auth) return;
+  const s = await owned("tv_screens", id, auth);
+  const onlyChannel = Object.keys(b).every((k) => k === "channelId");
+  allowed(req, res, s.property_id, onlyChannel ? "media.manage" : "media.setup");
+  const f = await screenFields(s.property_id, b, s);
+  await db.run("UPDATE tv_screens SET name = ?, place = ?, room_id = ?, channel_id = ?, guest_can_switch = ? WHERE id = ?", [f.name, f.place, f.roomId, f.channelId, f.guestCanSwitch, s.id]);
+  await repo.audit(auth.sub, onlyChannel ? "media.screen_tuned" : "media.screen_updated", { propertyId: s.property_id, screenId: s.id, channelId: f.channelId });
+  publish(s.property_id);
+  const [rooms, ctx] = await Promise.all([roomsOf(s.property_id), M.context(s.property_id)]);
+  json(res, 200, { screen: shapeScreen(await db.get("SELECT * FROM tv_screens WHERE id = ?", [s.id]), rooms, ctx) });
+}
+// POST /v1/properties/:propertyId/media/screens/tune   { channelId, screenIds[] | place }   push a channel to many screens
+async function tuneScreens(req, res, { propertyId: pid }, b) {
+  const auth = allowed(req, res, pid, "media.manage"); if (!auth) return;
+  const ch = await db.get("SELECT id, number, name FROM tv_channels WHERE id = ? AND property_id = ? AND removed_at IS NULL", [String(b.channelId || ""), pid]);
+  if (!ch) throw new HttpError(400, "invalid_request", "pick a channel at this property");
+  let ids = idList(b.screenIds, "screenIds", 500);
+  if (!ids.length) {
+    const place = b.place === undefined || b.place === "all" ? null : V.oneOf(b.place, PLACES, { field: "place" });
+    ids = (await db.all(`SELECT id FROM tv_screens WHERE property_id = ? AND removed_at IS NULL${place ? " AND place = ?" : ""}`, place ? [pid, place] : [pid])).map((r) => r.id);
+  }
+  let n = 0;
+  for (const sid of ids) { const r = await db.run("UPDATE tv_screens SET channel_id = ? WHERE id = ? AND property_id = ? AND removed_at IS NULL", [ch.id, sid, pid]); n += r.changes || 0; }
+  await repo.audit(auth.sub, "media.screens_tuned", { propertyId: pid, channelId: ch.id, screens: n });
+  publish(pid);
+  json(res, 200, { tuned: n, channel: `${ch.number} · ${ch.name}` });
+}
+// POST /v1/media/screens/:id/delete   unpairs: its key stops working at once
+async function removeScreen(req, res, { id }) {
+  const auth = requireAuth(req, res); if (!auth) return;
+  const s = await owned("tv_screens", id, auth);
+  allowed(req, res, s.property_id, "media.setup");
+  await db.run("UPDATE tv_screens SET removed_at = ?, token_hash = ? WHERE id = ?", [nowIso(), "removed:" + s.id, s.id]);
+  if (s.room_id) await M.markRoomTv(s.room_id, false, "Maiki TV removed");
+  await repo.audit(auth.sub, "media.screen_removed", { propertyId: s.property_id, screenId: s.id, name: s.name });
+  publish(s.property_id);
+  json(res, 200, { ok: true });
+}
+// POST /v1/properties/:propertyId/media/settings   { folder, adEveryMin, adsPerBreak, welcomeTitle, welcomeText, wifiOnTv }
+async function saveSettings(req, res, { propertyId: pid }, b) {
+  const auth = allowed(req, res, pid, "media.setup"); if (!auth) return;
+  await M.ensureSettings(pid);
+  const s = await M.settings(pid);
+  const folder = b.folder === undefined ? s.folder : b.folder === "" ? "" : String(b.folder);
+  if (folder && !M.validFolder(folder)) throw new HttpError(400, "invalid_request", "the folder name may only use letters, digits, spaces, dots, dashes and underscores (a folder inside the media root)");
+  await db.run("UPDATE media_settings SET folder = ?, ad_every_min = ?, ads_per_break = ?, welcome_title = ?, welcome_text = ?, wifi_on_tv = ?, updated_at = ?, updated_by = ? WHERE property_id = ?", [
+    folder, b.adEveryMin === undefined ? s.ad_every_min : intIn(b.adEveryMin, 5, 120, "adEveryMin"), b.adsPerBreak === undefined ? s.ads_per_break : intIn(b.adsPerBreak, 1, 6, "adsPerBreak"),
+    b.welcomeTitle === undefined ? s.welcome_title : V.text(b.welcomeTitle, { field: "welcomeTitle", max: 60 }),
+    b.welcomeText === undefined ? s.welcome_text : V.text(b.welcomeText, { field: "welcomeText", max: 300 }),
+    b.wifiOnTv === undefined ? s.wifi_on_tv : b.wifiOnTv ? 1 : 0, nowIso(), auth.sub, pid]);
+  await repo.audit(auth.sub, "media.settings_changed", { propertyId: pid, folder, changed: Object.keys(b) });
+  publish(pid);
+  json(res, 200, { ok: true, folderPath: M.propertyFolder(pid, folder) });
+}
+
+// ------------------------------------------------------------------ the TV player (screen key)
+/** The paired screen making this call; scopes the request to its property. */
+async function screenAuth(req) {
+  const s = await M.screenByKey(String(req.headers["x-maiki-screen"] || ""));
+  if (!s) throw new HttpError(401, "unauthorized", "this screen is not paired (or was removed)");
+  tenant.set([s.property_id]);
+  return s;
+}
+// POST /v1/tv/pair   (no sign-in) -> { pairId, secret, code }
+async function tvPair(req, res) {
+  const p = M.startPairing(reqctx.clientIp(req) || "?");
+  if (!p) throw new HttpError(429, "rate_limited", "too many pairing codes from this device; wait 10 minutes");
+  json(res, 200, p);
+}
+// POST /v1/tv/pair/poll   { pairId, secret } -> { status: waiting | paired (+ token, once) | expired }
+async function tvPairPoll(req, res, _p, b) {
+  json(res, 200, M.pollPairing(b.pairId, b.secret));
+}
+// GET /v1/tv/state?playing=   what this screen should show; also its heartbeat
+async function tvState(req, res) {
+  const s = await screenAuth(req);
+  const pid = s.property_id;
+  const playing = String(qs(req).get("playing") || "").replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 120);
+  const ua = String(req.headers["user-agent"] || "").slice(0, 200);
+  const seen = M.iso(s.last_seen_at);
+  if (!seen || Date.now() - Date.parse(seen) > 30000 || playing !== s.now_playing) {
+    await db.run("UPDATE tv_screens SET last_seen_at = ?, last_ip = ?, now_playing = ?, user_agent = ? WHERE id = ?", [nowIso(), reqctx.clientIp(req) || null, playing, ua, s.id]);
+    if (s.room_id && (!seen || Date.now() - Date.parse(seen) > 2 * 60000)) await M.markRoomTv(s.room_id, true, playing ? `Maiki TV: ${playing}` : "Maiki TV on");
+  }
+  const [ctx, prop, room, msgs] = await Promise.all([
+    M.context(pid),
+    db.get("SELECT name, wifi_name, wifi_password FROM properties WHERE id = ?", [pid]),
+    s.room_id ? db.get("SELECT number FROM rooms WHERE id = ?", [s.room_id]) : null,
+    db.all("SELECT * FROM tv_messages WHERE property_id = ? AND removed_at IS NULL AND ends_at > ?", [pid, nowIso()]),
+  ]);
+  const st = ctx.settings;
+  const channels = M.channelsFor(ctx, s);
+  const mine = M.messagesFor(msgs, s);
+  const ann = mine.filter((m) => m.kind === "announcement").sort((a, b) => String(M.iso(b.starts_at)).localeCompare(String(M.iso(a.starts_at))))[0] || null;
+  const body = {
+    screen: { id: s.id, name: s.name, place: s.place, roomNumber: room ? room.number : null },
+    property: { name: prop ? prop.name : "" },
+    welcome: s.place === "room" ? {
+      title: st.welcome_title || "Karibu!", text: st.welcome_text || "",
+      wifi: Number(st.wifi_on_tv) && prop && prop.wifi_name ? { name: prop.wifi_name, password: prop.wifi_password || null } : null,
+    } : null,
+    channels: channels.map((c) => ({ id: c.id, number: Number(c.number), name: c.name, kind: c.kind })),
+    channelId: (channels.find((c) => c.id === s.channel_id) || channels[0] || {}).id || null,
+    canSwitch: s.place === "room" && !!Number(s.guest_can_switch) && channels.length > 1,
+    ticker: mine.filter((m) => m.kind === "ticker").map((m) => m.text),
+    announcement: ann ? { id: ann.id, text: ann.text, endsAt: M.iso(ann.ends_at) } : null,
+  };
+  const version = require("crypto").createHash("sha256").update(JSON.stringify(body) + JSON.stringify([ctx.playlist.length, ctx.slots.length, ctx.campaigns.length, ctx.channels.map((c) => c.updated_at)])).digest("hex").slice(0, 16);
+  json(res, 200, { ...body, version, serverTime: nowIso() });
+}
+// GET /v1/tv/channels/:id/schedule   the running order around now, with a playable link for each item
+async function tvSchedule(req, res, { id }) {
+  const s = await screenAuth(req);
+  const ctx = await M.context(s.property_id);
+  const ch = M.channelsFor(ctx, s).find((c) => c.id === id);
+  if (!ch) throw new HttpError(404, "not_found");
+  const now = Date.now();
+  // from a little before now to 12 hours ahead, at most 400 entries (the player asks again before it runs out)
+  // (what already finished is dropped first, so 400 short clips still reach well past now)
+  const entries = M.scheduleFor(ctx, ch, now - 3600000, now + 12 * 3600000).filter((e) => e.end > now - 60000).slice(0, 400);
+  const urls = {};
+  for (const e of entries) if (!urls[e.mediaId]) { const it = ctx.items.get(e.mediaId); urls[e.mediaId] = { url: M.signedUrl(e.mediaId, 36 * 3600000), mime: it.mime }; }
+  json(res, 200, { channel: { id: ch.id, number: Number(ch.number), name: ch.name, kind: ch.kind }, entries: entries.map(shapeEntry), media: urls, serverTime: new Date(now).toISOString() });
+}
+// POST /v1/tv/plays   { plays: [{ campaignId, at }] }   proof of play for adverts
+async function tvPlays(req, res, _p, b) {
+  const s = await screenAuth(req);
+  if (!Array.isArray(b.plays) || b.plays.length > 50) throw new HttpError(400, "invalid_request", "plays must be a list (at most 50)");
+  const valid = new Set((await db.all("SELECT id FROM ad_campaigns WHERE property_id = ?", [s.property_id])).map((r) => r.id));
+  let n = 0;
+  for (const p of b.plays) {
+    const at = Date.parse(p && p.at);
+    if (!p || !valid.has(p.campaignId) || !Number.isFinite(at) || at > Date.now() + 60000 || at < Date.now() - 86400000) continue;
+    // one play per campaign per screen per 20 seconds: a stuck player cannot inflate the numbers
+    const dup = await db.get("SELECT id FROM ad_plays WHERE screen_id = ? AND campaign_id = ? AND at > ? AND at < ?", [s.id, p.campaignId, new Date(at - 20000).toISOString(), new Date(at + 20000).toISOString()]);
+    if (dup) continue;
+    await db.run("INSERT INTO ad_plays (id, property_id, campaign_id, screen_id, at) VALUES (?, ?, ?, ?, ?)", [newId("ply"), s.property_id, p.campaignId, s.id, new Date(at).toISOString()]);
+    n++;
+  }
+  json(res, 200, { recorded: n });
+}
+
+module.exports = {
+  overview, library, scanFolder, uploadStart, uploadChunk, uploadFinish, uploadCancel, updateItem, removeItem, file, createChannel, updateChannel, removeChannel, setPlaylist, guide, addSlot, removeSlot,
+  campaigns, createCampaign, updateCampaign, removeCampaign, createMessage, endMessage, listScreens, pairScreen, updateScreen, tuneScreens, removeScreen, saveSettings,
+  tvPair, tvPairPoll, tvState, tvSchedule, tvPlays, PLACES,
+};

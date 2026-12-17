@@ -1,0 +1,57 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Maiki: install",
+      "type": "shell",
+      "command": "npm install",
+      "problemMatcher": []
+    },
+    {
+      "label": "Maiki: dev (client + server)",
+      "type": "npm",
+      "script": "dev",
+      "isBackground": true,
+      "problemMatcher": [],
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      }
+    },
+    {
+      "label": "Maiki: dev, start fresh",
+      "type": "npm",
+      "script": "dev:reset",
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "Maiki: build client",
+      "type": "npm",
+      "script": "build",
+      "problemMatcher": []
+    },
+    {
+      "label": "Maiki: API tests",
+      "type": "npm",
+      "script": "test",
+      "problemMatcher": [],
+      "group": {
+        "kind": "test",
+        "isDefault": true
+      }
+    },
+    {
+      "label": "Maiki: browser tests",
+      "type": "npm",
+      "script": "test:ui",
+      "problemMatcher": []
+    },
+    {
+      "label": "Maiki: update dependencies to latest",
+      "type": "npm",
+      "script": "deps:latest",
+      "problemMatcher": []
+    }
+  ]
+}

@@ -1,0 +1,543 @@
+// Maiki Media: the property's own TV.
+//
+//   library    films, shows, adverts and pictures. Two sources: a folder on the property's server (scanned, the
+//              files stay where they are) and uploads made in the portal (stored under the uploads folder).
+//   channels   each has a playlist that loops all day, programmes fixed at set times (the guide), and advert
+//              breaks every few minutes from the running campaigns. Every screen on a channel shows the same thing
+//              at the same moment, like broadcast TV, because the day's running order is computed from the clock.
+//   screens    a TV or monitor that opened /tv and was paired in the portal with a 6-digit code. It holds a long
+//              random screen key (only its hash is stored); removing the screen kills the key at once.
+//   playback   <video> and <img> cannot send a sign-in header, so files are fetched through short-lived signed links
+//              (HMAC of the item and expiry, key derived from the master key). A link names one file and nothing else.
+//
+// No ffmpeg: lengths are read from the MP4 (mvhd) or WebM (Info/Duration) headers. Files a browser cannot play
+// (MKV, AVI…) are listed as "needs converting to MP4" and never scheduled.
+const fs = require("fs");
+const path = require("path");
+const crypto = require("crypto");
+const db = require("../db/connection");
+const tenant = require("./tenant");
+const secrets = require("./secrets");
+const filestore = require("./filestore");
+const { id: newId } = require("./ids");
+
+const DAY = 86400000, MIN = 60000;
+const TZ_MS = 3 * 3600000; // East Africa Time, no daylight saving
+const iso = (v) => (v == null ? null : v instanceof Date ? v.toISOString() : /Z$|[+-]\d\d:?\d\d$/.test(String(v)) ? String(v) : String(v).replace(" ", "T") + "Z");
+const nowIso = () => new Date().toISOString();
+
+// ------------------------------------------------------------------ files
+const VIDEO = { ".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime", ".mkv": "video/x-matroska", ".avi": "video/x-msvideo", ".ts": "video/mp2t", ".mpg": "video/mpeg", ".mpeg": "video/mpeg", ".wmv": "video/x-ms-wmv" };
+const IMAGE = { ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp" };
+const PLAYABLE = new Set(["video/mp4", "video/webm", "image/jpeg", "image/png", "image/webp"]);
+const FOLDER_RE = /^[A-Za-z0-9][A-Za-z0-9 _.-]{0,59}$/;
+
+function mediaRoot() { return path.resolve(process.env.MAIKI_MEDIA_DIR || path.join(__dirname, "..", "media")); }
+function validFolder(name) { return typeof name === "string" && FOLDER_RE.test(name) && !name.includes(".."); }
+/** The property's media folder: <media root>/<folder name>. Never outside the media root. */
+function propertyFolder(pid, folderName) {
+  const name = validFolder(folderName) ? folderName : pid;
+  const root = mediaRoot(), p = path.resolve(root, name);
+  if (!p.startsWith(root + path.sep)) throw new Error("folder outside the media root");
+  return p;
+}
+function inside(base, rel) {
+  const p = path.resolve(base, rel);
+  if (!p.startsWith(base + path.sep)) throw new Error("path outside its folder");
+  return p;
+}
+/** Where an item's file is on disk. */
+async function filePath(item) {
+  if (item.source === "upload") return inside(path.resolve(filestore.root()), item.file_ref);
+  const s = await settings(item.property_id);
+  return inside(propertyFolder(item.property_id, s.folder), item.file_ref);
+}
+
+// ------------------------------------------------------------------ lengths from headers
+function readAt(fd, pos, len) {
+  const b = Buffer.alloc(len);
+  const n = fs.readSync(fd, b, 0, len, pos);
+  return b.subarray(0, n);
+}
+/** MP4 / MOV: walk the top-level boxes to moov, then mvhd (timescale, duration). Fragmented files: mehd. */
+function mp4Duration(fd, size) {
+  let pos = 0;
+  for (let guard = 0; pos + 8 <= size && guard < 10000; guard++) {
+    const h = readAt(fd, pos, 16);
+    if (h.length < 8) return null;
+    let len = h.readUInt32BE(0); const type = h.toString("latin1", 4, 8); let hdr = 8;
+    if (len === 1) { len = Number(h.readBigUInt64BE(8)); hdr = 16; } else if (len === 0) len = size - pos;
+    if (len < hdr) return null;
+    if (type === "moov") {
+      const moov = readAt(fd, pos + hdr, Math.min(len - hdr, 64 * 1024 * 1024));
+      const find = (buf, name) => { // child box inside a container buffer
+        for (let p = 0; p + 8 <= buf.length;) {
+          const l = buf.readUInt32BE(p), t = buf.toString("latin1", p + 4, p + 8);
+          if (l < 8) return null;
+          if (t === name) return buf.subarray(p + 8, p + l);
+          p += l;
+        }
+        return null;
+      };
+      const mvhd = find(moov, "mvhd");
+      let secs = null;
+      if (mvhd) {
+        const v = mvhd[0];
+        const scale = v === 1 ? mvhd.readUInt32BE(20) : mvhd.readUInt32BE(12);
+        const dur = v === 1 ? Number(mvhd.readBigUInt64BE(24)) : mvhd.readUInt32BE(16);
+        if (scale > 0 && dur > 0 && dur !== 0xffffffff) secs = dur / scale;
+        if (!secs) {
+          const mvex = find(moov, "mvex"), mehd = mvex && find(mvex, "mehd");
+          if (mehd) { const d = mehd[0] === 1 ? Number(mehd.readBigUInt64BE(4)) : mehd.readUInt32BE(4); if (scale > 0 && d > 0) secs = d / scale; }
+        }
+      }
+      return secs;
+    }
+    pos += len;
+  }
+  return null;
+}
+/** WebM / Matroska: TimecodeScale (2AD7B1) and Duration (4489, a float) in the Segment Info near the start. */
+function webmDuration(fd) {
+  const b = readAt(fd, 0, 512 * 1024);
+  let scale = 1000000;
+  const ts = b.indexOf(Buffer.from([0x2a, 0xd7, 0xb1]));
+  if (ts >= 0) { const sz = b[ts + 3] & 0x7f; if (sz >= 1 && sz <= 8) { let v = 0; for (let i = 0; i < sz; i++) v = v * 256 + b[ts + 4 + i]; if (v > 0) scale = v; } }
+  for (let p = b.indexOf(Buffer.from([0x44, 0x89])); p >= 0; p = b.indexOf(Buffer.from([0x44, 0x89]), p + 1)) {
+    const sz = b[p + 2];
+    if (sz === 0x88 && p + 11 <= b.length) { const d = b.readDoubleBE(p + 3); if (d > 0 && Number.isFinite(d)) return (d * scale) / 1e9; }
+    if (sz === 0x84 && p + 7 <= b.length) { const d = b.readFloatBE(p + 3); if (d > 0 && Number.isFinite(d)) return (d * scale) / 1e9; }
+  }
+  return null;
+}
+function durationOf(file, mime) {
+  let fd;
+  try {
+    fd = fs.openSync(file, "r");
+    const size = fs.fstatSync(fd).size;
+    if (mime === "video/mp4" || mime === "video/quicktime") return mp4Duration(fd, size);
+    if (mime === "video/webm" || mime === "video/x-matroska") return webmDuration(fd);
+    return null;
+  } catch { return null; } finally { if (fd !== undefined) fs.closeSync(fd); }
+}
+/** What a file really is, from its first bytes (never the name or what an uploader claimed). */
+function sniff(head) {
+  if (head.length >= 12 && head.toString("latin1", 4, 8) === "ftyp") {
+    const brand = head.toString("latin1", 8, 12);
+    return brand === "qt  " ? "video/quicktime" : "video/mp4";
+  }
+  if (head.length >= 4 && head.readUInt32BE(0) === 0x1a45dfa3) return head.includes(Buffer.from("webm")) ? "video/webm" : "video/x-matroska";
+  if (head.length >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) return "image/jpeg";
+  if (head.length >= 8 && head.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
+  if (head.length >= 12 && head.toString("latin1", 0, 4) === "RIFF" && head.toString("latin1", 8, 12) === "WEBP") return "image/webp";
+  return null;
+}
+
+// ------------------------------------------------------------------ names -> titles
+/** "Kenya Wild S01E03 The River.mp4" -> episode; "Nairobi Nights (2021).mp4" -> film; in an Adverts folder -> advert. */
+function guess(relPath, mime) {
+  const parts = relPath.split("/");
+  const base = parts[parts.length - 1].replace(/\.[^.]+$/, "");
+  const folders = parts.slice(0, -1).join("/").toLowerCase();
+  const clean = (s) => s.replace(/[._]+/g, " ").replace(/\s+/g, " ").trim();
+  const isAd = /(^|\/)(adverts?|ads|promos?|marketing|commercials?)(\/|$)/.test(folders);
+  if (mime.startsWith("image/")) return { kind: isAd ? "advert" : "image", title: clean(base) };
+  if (isAd) return { kind: "advert", title: clean(base) };
+  const ep = base.match(/^(.*?)[\s._-]*[Ss](\d{1,2})[\s._-]*[Ee](\d{1,3})(.*)$/);
+  if (ep) {
+    const series = clean(ep[1]) || clean(parts[parts.length - 2] || "Series");
+    const rest = clean(ep[4].replace(/^[\s._-]+/, ""));
+    return { kind: "episode", series, season: Number(ep[2]), episode: Number(ep[3]), title: rest || `${series} S${ep[2].padStart(2, "0")}E${ep[3].padStart(2, "0")}` };
+  }
+  const film = base.match(/^(.*?)[\s._-]*[([]?((?:19|20)\d\d)[)\]]?(?:[\s._-].*)?$/);
+  if (film && film[1]) return { kind: "film", title: clean(film[1]), year: Number(film[2]) };
+  if (/(^|\/)(films?|movies?)(\/|$)/.test(folders)) return { kind: "film", title: clean(base) };
+  return { kind: "video", title: clean(base) };
+}
+
+// ------------------------------------------------------------------ settings
+const DEFAULTS = { folder: "", ad_every_min: 15, ads_per_break: 2, welcome_title: "", welcome_text: "", wifi_on_tv: 1, last_scan_at: null, last_scan_note: "" };
+async function settings(pid) {
+  const r = await db.get("SELECT * FROM media_settings WHERE property_id = ?", [pid]);
+  return r ? { ...r, last_scan_at: iso(r.last_scan_at) } : { property_id: pid, ...DEFAULTS };
+}
+async function ensureSettings(pid) {
+  const r = await db.get("SELECT property_id FROM media_settings WHERE property_id = ?", [pid]);
+  if (!r) await db.run("INSERT INTO media_settings (property_id, updated_at) VALUES (?, ?)", [pid, nowIso()]);
+}
+
+// ------------------------------------------------------------------ folder scan
+const MAX_FILES = 5000;
+function walk(dir, base, out, depth = 0) {
+  if (depth > 5 || out.length >= MAX_FILES) return;
+  let ents;
+  try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+  for (const e of ents) {
+    if (e.name.startsWith(".") || e.isSymbolicLink()) continue; // links could point anywhere: never followed
+    const full = path.join(dir, e.name);
+    if (e.isDirectory()) walk(full, base, out, depth + 1);
+    else if (e.isFile()) {
+      const ext = path.extname(e.name).toLowerCase();
+      const mime = VIDEO[ext] || IMAGE[ext];
+      if (mime) out.push({ rel: path.relative(base, full).split(path.sep).join("/"), full, mime });
+      if (out.length >= MAX_FILES) return;
+    }
+  }
+}
+/** Bring the library in line with the folder: new files added, changed sizes refreshed, vanished files marked missing. */
+async function scan(pid, actor = null) {
+  await ensureSettings(pid);
+  const s = await settings(pid);
+  const dir = propertyFolder(pid, s.folder);
+  const exists = fs.existsSync(dir);
+  const files = [];
+  if (exists) walk(dir, dir, files);
+  const known = new Map((await db.all("SELECT * FROM media_items WHERE property_id = ? AND source = 'folder'", [pid])).map((r) => [r.file_ref, r]));
+  let added = 0, changed = 0, missing = 0, cannotPlay = 0;
+  const seen = new Set();
+  for (const f of files) {
+    if (f.rel.length > 400) continue;
+    seen.add(f.rel);
+    let size = 0; try { size = fs.statSync(f.full).size; } catch { continue; }
+    const playable = PLAYABLE.has(f.mime) ? 1 : 0;
+    if (!playable) cannotPlay++;
+    const old = known.get(f.rel);
+    if (!old) {
+      const g = guess(f.rel, f.mime);
+      const dur = f.mime.startsWith("video/") ? durationOf(f.full, f.mime) : null;
+      await db.run(`INSERT INTO media_items (id, property_id, source, kind, title, series, season, episode, year, file_ref, mime, size_bytes, duration_s, playable, added_at, added_by)
+        VALUES (?, ?, 'folder', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [newId("med"), pid, g.kind, g.title.slice(0, 120) || "Untitled", (g.series || "").slice(0, 120), g.season ?? null, g.episode ?? null, g.year ?? null, f.rel, f.mime, size, dur != null ? Math.round(dur * 10) / 10 : null, playable, nowIso(), actor]);
+      added++;
+    } else if (Number(old.size_bytes) !== size || old.missing) {
+      const dur = f.mime.startsWith("video/") ? durationOf(f.full, f.mime) : null;
+      await db.run("UPDATE media_items SET size_bytes = ?, missing = 0, duration_s = COALESCE(?, duration_s), updated_at = ? WHERE id = ?",
+        [size, dur != null ? Math.round(dur * 10) / 10 : null, nowIso(), old.id]);
+      changed++;
+    }
+  }
+  for (const [rel, r] of known) if (!seen.has(rel) && !r.missing) { await db.run("UPDATE media_items SET missing = 1, updated_at = ? WHERE id = ?", [nowIso(), r.id]); missing++; }
+  const note = !exists ? `Folder not found (${path.basename(dir)})` : `${files.length} file(s): ${added} new, ${changed} changed, ${missing} gone${cannotPlay ? `, ${cannotPlay} need converting to MP4` : ""}`;
+  await db.run("UPDATE media_settings SET last_scan_at = ?, last_scan_note = ? WHERE property_id = ?", [nowIso(), note, pid]);
+  return { folder: dir, exists, files: files.length, added, changed, missing, cannotPlay, note };
+}
+
+// ------------------------------------------------------------------ uploads (in chunks, straight to disk)
+// A film can be gigabytes, and every request must arrive within the server's time limit (slow-loris defence), so the
+// portal sends files in chunks of up to 8 MB: start -> chunk, chunk… (each at the expected offset) -> finish. Nothing is
+// held in memory; the SHA-256 is computed as the bytes arrive and the type is read from the first bytes, not the name.
+const EXT_OF = { "video/mp4": "mp4", "video/webm": "webm", "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" };
+const CHUNK_MAX = 8 * 1024 * 1024;
+const UPLOAD_IDLE_MS = 30 * MIN;
+const uploads = new Map(); // upload id -> session
+function maxUploadBytes() { return Number(process.env.MAIKI_MEDIA_MAX_MB || 2048) * 1024 * 1024; }
+function pruneUploads(now = Date.now()) {
+  for (const [k, u] of uploads) if (u.touched + UPLOAD_IDLE_MS < now) { uploads.delete(k); fs.rm(u.tmp, { force: true }, () => {}); }
+}
+/** Open an upload. Returns its id (also the future media id) or throws { code }. */
+function startUpload({ pid, userId, name, kind, size }) {
+  pruneUploads();
+  if (!Number.isInteger(size) || size <= 0) throw Object.assign(new Error("empty"), { code: "empty" });
+  if (size > maxUploadBytes()) throw Object.assign(new Error("too_large"), { code: "too_large" });
+  if ([...uploads.values()].filter((u) => u.userId === userId).length >= 3) throw Object.assign(new Error("busy"), { code: "busy" });
+  const id = newId("med");
+  const tmpDir = path.join(path.resolve(filestore.root()), "media", "tmp");
+  fs.mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
+  const tmp = path.join(tmpDir, `${id}.${crypto.randomBytes(4).toString("hex")}.part`);
+  fs.writeFileSync(tmp, Buffer.alloc(0), { flag: "wx", mode: 0o600 });
+  uploads.set(id, { id, pid, userId, name, kind, size, received: 0, hash: crypto.createHash("sha256"), head: Buffer.alloc(0), mime: null, tmp, touched: Date.now(), busy: false });
+  return { id, chunkBytes: CHUNK_MAX };
+}
+function uploadOf(id, pid, userId) {
+  pruneUploads();
+  const u = uploads.get(String(id));
+  if (!u || u.pid !== pid || u.userId !== userId) throw Object.assign(new Error("gone"), { code: "gone" });
+  return u;
+}
+/** Append one chunk (the request body) at `offset`. Resolves to bytes received so far. */
+function appendChunk(req, u, offset) {
+  if (u.busy) throw Object.assign(new Error("busy"), { code: "busy" });
+  if (offset !== u.received) throw Object.assign(new Error("offset"), { code: "offset", expected: u.received });
+  u.busy = true;
+  return new Promise((resolve, reject) => {
+    const out = fs.createWriteStream(u.tmp, { flags: "a" });
+    let got = 0, failed = false;
+    const fail = (code) => { if (failed) return; failed = true; u.busy = false; out.destroy(); req.resume(); reject(Object.assign(new Error(code), { code })); };
+    req.on("data", (chunk) => {
+      if (failed) return;
+      got += chunk.length;
+      if (got > CHUNK_MAX || u.received + got > u.size) return fail("too_large");
+      if (u.head.length < 64) u.head = Buffer.concat([u.head, chunk.subarray(0, 64 - u.head.length)]);
+      if (!out.write(chunk)) { req.pause(); out.once("drain", () => req.resume()); }
+    });
+    req.on("aborted", () => fail("aborted"));
+    req.on("error", () => fail("aborted"));
+    req.on("end", () => {
+      if (failed) return;
+      if (u.received === 0) {
+        u.mime = sniff(u.head);
+        if (!u.mime || !EXT_OF[u.mime]) { failed = true; out.destroy(); uploads.delete(u.id); fs.rm(u.tmp, { force: true }, () => {}); u.busy = false; return reject(Object.assign(new Error("type"), { code: "unsupported_type" })); }
+      }
+      out.end(() => {
+        // hash what is now on disk for this chunk (the file is append-only, so read back just the new range)
+        const s = fs.createReadStream(u.tmp, { start: u.received, end: u.received + got - 1 });
+        if (got === 0) { u.busy = false; u.touched = Date.now(); return resolve(u.received); }
+        s.on("data", (d) => u.hash.update(d));
+        s.on("error", () => fail("aborted"));
+        s.on("end", () => { u.received += got; u.touched = Date.now(); u.busy = false; resolve(u.received); });
+      });
+    });
+  });
+}
+/** All bytes are in: move the file into place. Returns { ref, mime, size, sha256, duration }. */
+function finishUpload(u) {
+  if (u.busy) throw Object.assign(new Error("busy"), { code: "busy" });
+  if (u.received !== u.size) throw Object.assign(new Error("incomplete"), { code: "incomplete", expected: u.received });
+  uploads.delete(u.id);
+  const ref = `media/${u.id.slice(4, 6)}/${u.id}.${EXT_OF[u.mime]}`;
+  const dest = inside(path.resolve(filestore.root()), ref);
+  fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
+  fs.renameSync(u.tmp, dest);
+  return { ref, mime: u.mime, size: u.size, sha256: u.hash.digest("hex"), duration: u.mime.startsWith("video/") ? durationOf(dest, u.mime) : null };
+}
+function cancelUpload(u) { uploads.delete(u.id); fs.rm(u.tmp, { force: true }, () => {}); }
+
+// ------------------------------------------------------------------ signed links
+const linkKey = () => secrets.derive("media-link");
+const sigOf = (id, exp) => crypto.createHmac("sha256", linkKey()).update(`${id}.${exp}`).digest("base64url").slice(0, 32);
+/** A link that plays one item until (at least) ttl from now. Rounded to the hour so the same link is reused and cached. */
+function signedUrl(itemId, ttlMs = DAY) {
+  const exp = Math.ceil((Date.now() + ttlMs) / 3600000) * 3600000;
+  return `/v1/media/file/${itemId}?e=${exp}&s=${sigOf(itemId, exp)}`;
+}
+function checkSignature(itemId, e, s) {
+  const exp = Number(e);
+  if (!Number.isFinite(exp) || exp < Date.now() || exp > Date.now() + 3 * DAY || typeof s !== "string" || s.length !== 32) return false;
+  const want = Buffer.from(sigOf(itemId, exp)), got = Buffer.from(s);
+  return want.length === got.length && crypto.timingSafeEqual(want, got);
+}
+
+// ------------------------------------------------------------------ the running order of a day
+const localDay = (ms) => new Date(ms + TZ_MS).toISOString().slice(0, 10);
+const dayStart = (ymd) => Date.parse(ymd + "T00:00:00Z") - TZ_MS;
+const isImage = (it) => String(it.mime).startsWith("image/");
+const lengthMs = (it, secs, channel) => {
+  if (isImage(it)) return (secs || channel.image_secs || 10) * 1000;
+  const d = Number(it.duration_s);
+  return Number.isFinite(d) && d > 0 ? Math.round(d * 1000) : 0;
+};
+const isSchedulable = (it) => it && !it.removed_at && !it.missing && Number(it.playable) === 1;
+
+/** Everything the schedule needs for one property, read once. */
+async function context(pid) {
+  const [s, channels, items, playlist, slots, campaigns] = await Promise.all([
+    settings(pid),
+    db.all("SELECT * FROM tv_channels WHERE property_id = ? AND removed_at IS NULL ORDER BY number", [pid]),
+    db.all("SELECT * FROM media_items WHERE property_id = ? AND removed_at IS NULL", [pid]),
+    db.all("SELECT * FROM tv_channel_items WHERE property_id = ? ORDER BY channel_id, position", [pid]),
+    db.all("SELECT * FROM tv_slots WHERE property_id = ? AND removed_at IS NULL ORDER BY start_min", [pid]),
+    db.all("SELECT * FROM ad_campaigns WHERE property_id = ? AND removed_at IS NULL AND active = 1 ORDER BY created_at", [pid]),
+  ]);
+  return { pid, settings: s, channels, items: new Map(items.map((i) => [i.id, i])), playlist, slots, campaigns };
+}
+const parseIds = (t) => { try { const v = JSON.parse(t || "[]"); return Array.isArray(v) ? v.map(String) : []; } catch { return []; } };
+/** Campaigns running on this channel on this day, each repeated by its weight. */
+function adPool(ctx, channel, ymd) {
+  const pool = [];
+  for (const c of ctx.campaigns) {
+    if (c.starts_on > ymd || (c.ends_on && c.ends_on < ymd)) continue;
+    const ch = parseIds(c.channel_ids);
+    if (ch.length && !ch.includes(channel.id)) continue;
+    const it = ctx.items.get(c.media_id);
+    if (!isSchedulable(it) || !lengthMs(it, null, channel)) continue;
+    for (let w = 0; w < Math.max(1, Math.min(10, Number(c.weight) || 1)); w++) pool.push(c);
+  }
+  return pool;
+}
+const entryOf = (it, start, end, kind, extra = {}) => ({
+  start, end, mediaId: it.id, title: it.kind === "episode" && it.series ? `${it.series}: ${it.title}` : it.title, kind, itemKind: it.kind,
+  image: isImage(it), rating: it.rating, ...extra,
+});
+/** The running order of one channel for one local day: fixed programmes, the looping playlist around them, advert breaks. */
+function buildDay(ctx, channel, ymd) {
+  const start = dayStart(ymd), end = start + DAY;
+  const weekday = String(((new Date(start + TZ_MS).getUTCDay() + 6) % 7) + 1); // 1 = Monday … 7 = Sunday
+  // fixed programmes today, in order, never overlapping
+  const fixed = [];
+  for (const s of ctx.slots) {
+    if (s.channel_id !== channel.id || !String(s.days).includes(weekday)) continue;
+    if ((s.from_date && s.from_date > ymd) || (s.to_date && s.to_date < ymd)) continue;
+    const it = ctx.items.get(s.media_id), len = it && isSchedulable(it) ? lengthMs(it, null, channel) : 0;
+    if (!len) continue;
+    const t = start + s.start_min * MIN;
+    if (fixed.length && t < fixed[fixed.length - 1].end) continue;
+    fixed.push(entryOf(it, t, Math.min(t + len, end + 6 * 3600000), "programme", { fixed: true, slotId: s.id }));
+  }
+  const loop = ctx.playlist.filter((p) => p.channel_id === channel.id)
+    .map((p) => ({ it: ctx.items.get(p.media_id), secs: p.secs })).filter((p) => isSchedulable(p.it) && lengthMs(p.it, p.secs, channel) > 0);
+  const pool = channel.ads ? adPool(ctx, channel, ymd) : [];
+  const every = Math.max(5, Number(ctx.settings.ad_every_min) || 15) * MIN, per = Math.max(1, Number(ctx.settings.ads_per_break) || 2);
+  const out = [];
+  let t = start, idx = Math.floor(start / DAY) % Math.max(1, loop.length), lastBreak = start, breakNo = Math.floor(start / DAY) * 7;
+  const gaps = [];
+  for (const f of fixed) { if (f.start > t) gaps.push([t, f.start]); t = Math.max(t, f.end); }
+  if (t < end) gaps.push([t, end]);
+  let i = 0;
+  for (const [g0, g1] of gaps) {
+    t = g0;
+    while (loop.length && t < g1 && i++ < 5000) {
+      const p = loop[idx++ % loop.length];
+      const len = lengthMs(p.it, p.secs, channel);
+      out.push(entryOf(p.it, t, Math.min(t + len, g1), "programme"));
+      t += len;
+      if (pool.length && t < g1 && t - lastBreak >= every) {
+        for (let k = 0; k < per && t < g1; k++) {
+          const c = pool[(breakNo * per + k) % pool.length];
+          const it = ctx.items.get(c.media_id), len2 = lengthMs(it, null, channel);
+          out.push(entryOf(it, t, Math.min(t + len2, g1), "ad", { campaignId: c.id }));
+          t += len2;
+        }
+        breakNo++; lastBreak = t;
+      }
+    }
+  }
+  return [...out, ...fixed].sort((a, b) => a.start - b.start);
+}
+/** Entries of a channel overlapping [from, to). */
+function scheduleFor(ctx, channel, from, to) {
+  const days = [];
+  for (let d = dayStart(localDay(from)) - DAY; d < to; d += DAY) days.push(localDay(d + 3600000));
+  const all = [];
+  for (const ymd of [...new Set(days)]) for (const e of buildDay(ctx, channel, ymd)) if (e.end > from && e.start < to) all.push(e);
+  // a fixed programme that runs past midnight wins over the next day's loop
+  all.sort((a, b) => a.start - b.start);
+  const out = [];
+  for (const e of all) { const prev = out[out.length - 1]; if (prev && e.start < prev.end) { if (e.fixed && !prev.fixed) { prev.end = e.start; if (prev.end <= prev.start) out.pop(); } else continue; } out.push(e); }
+  return out;
+}
+function onNow(ctx, channel, at = Date.now()) {
+  const list = scheduleFor(ctx, channel, at - 6 * 3600000, at + 6 * 3600000);
+  const i = list.findIndex((e) => e.start <= at && e.end > at);
+  return { now: i >= 0 ? list[i] : null, next: list.slice(i >= 0 ? i + 1 : 0).find((e) => e.start >= at && e.kind !== "ad") || null };
+}
+
+// ------------------------------------------------------------------ screens: pairing and keys
+const pairs = new Map(); // pairId -> { code, secretHash, exp, ip, token, screenId }
+const PAIR_MS = 10 * MIN;
+const sha = (s) => crypto.createHash("sha256").update(String(s)).digest("hex");
+function prunePairs(now = Date.now()) { for (const [k, v] of pairs) if (v.exp <= now) pairs.delete(k); }
+/** A TV asks to be paired: a 6-digit code to show, and a secret only it knows to collect its key later. */
+function startPairing(ip) {
+  prunePairs();
+  if (pairs.size >= 500) return null;
+  if ([...pairs.values()].filter((p) => p.ip === ip).length >= 5) return null;
+  let code;
+  do code = String(crypto.randomInt(0, 1000000)).padStart(6, "0"); while ([...pairs.values()].some((p) => p.code === code));
+  const pairId = crypto.randomBytes(12).toString("base64url"), secret = crypto.randomBytes(24).toString("base64url");
+  pairs.set(pairId, { code, secretHash: sha(secret), exp: Date.now() + PAIR_MS, ip, token: null, screenId: null });
+  return { pairId, secret, code, expiresInSec: PAIR_MS / 1000 };
+}
+function pollPairing(pairId, secret) {
+  prunePairs();
+  const p = pairs.get(String(pairId || ""));
+  if (!p) return { status: "expired" };
+  const a = Buffer.from(p.secretHash), b = Buffer.from(sha(secret || ""));
+  if (!crypto.timingSafeEqual(a, b)) return { status: "expired" };
+  if (!p.token) return { status: "waiting", code: p.code };
+  pairs.delete(pairId); // the key is handed over once
+  return { status: "paired", token: p.token, screenId: p.screenId };
+}
+function findPairing(code) {
+  prunePairs();
+  for (const [pairId, p] of pairs) if (p.code === code && !p.token && !p.claimed) return { pairId, p };
+  return null;
+}
+function newScreenKey() { const token = "scr_" + crypto.randomBytes(32).toString("base64url"); return { token, hash: sha(token) }; }
+/** The screen this key belongs to (any property), or null. */
+async function screenByKey(token) {
+  if (typeof token !== "string" || !/^scr_[A-Za-z0-9_-]{40,60}$/.test(token)) return null;
+  return tenant.system(() => db.get("SELECT * FROM tv_screens WHERE token_hash = ? AND removed_at IS NULL", [sha(token)]));
+}
+
+// ------------------------------------------------------------------ what a screen should show
+function messagesFor(rows, screen, now = Date.now()) {
+  return rows.filter((m) => {
+    if (m.removed_at || Date.parse(iso(m.starts_at)) > now || Date.parse(iso(m.ends_at)) <= now) return false;
+    const places = parseIds(m.places), ids = parseIds(m.screen_ids);
+    if (!places.length && !ids.length) return true;
+    return places.includes(screen.place) || ids.includes(screen.id);
+  });
+}
+/** The channels a screen may show: room TVs let the guest switch between all TV channels (unless locked). */
+function channelsFor(ctx, screen) {
+  const own = ctx.channels.find((c) => c.id === screen.channel_id) || null;
+  if (screen.place === "room" && Number(screen.guest_can_switch)) {
+    const tv = ctx.channels.filter((c) => c.kind === "tv");
+    return own && !tv.includes(own) ? [own, ...tv] : tv;
+  }
+  return own ? [own] : ctx.channels.slice(0, 1);
+}
+
+/** Room TV health feeds the room's device list (Rooms board): online while the player checks in. */
+async function markRoomTv(roomId, online, detail) {
+  if (!roomId) return;
+  const r = await db.run("UPDATE room_devices SET status = ?, detail = ?, updated_at = ? WHERE room_id = ? AND kind = 'tv'", [online ? "online" : "offline", detail.slice(0, 120), nowIso(), roomId]);
+  if (!r || !r.changes) {
+    try { await db.run("INSERT INTO room_devices (id, room_id, kind, label, status, detail, updated_at) VALUES (?, ?, 'tv', 'Smart TV', ?, ?, ?)", [newId("dev"), roomId, online ? "online" : "offline", detail.slice(0, 120), nowIso()]); } catch { /* raced */ }
+  }
+}
+
+/** Every minute: room TVs that stopped checking in go offline on the Rooms board; old advert plays are dropped. */
+async function tick() {
+  return tenant.system(async () => {
+    const stale = new Date(Date.now() - 3 * MIN).toISOString();
+    const rows = await db.all("SELECT s.id, s.room_id FROM tv_screens s JOIN room_devices d ON d.room_id = s.room_id AND d.kind = 'tv' WHERE s.removed_at IS NULL AND s.room_id IS NOT NULL AND d.status = 'online' AND (s.last_seen_at IS NULL OR s.last_seen_at < ?)", [stale]);
+    for (const r of rows) await markRoomTv(r.room_id, false, "Maiki TV not responding");
+    await db.run("DELETE FROM ad_plays WHERE at < ?", [new Date(Date.now() - 180 * DAY).toISOString()]);
+  });
+}
+
+// ------------------------------------------------------------------ demo
+const DEMO_CHANNELS = [
+  [1, "Maiki Welcome", "tv", "Welcome films, the property's facilities and offers."],
+  [2, "Movies & Shows", "tv", "Films and series from the property's library."],
+  [3, "Lobby screens", "signage", "Pictures and short videos for the lobby and restaurant monitors."],
+];
+/** Demo set-up for a property with no channels yet: settings, three channels, a scan of the media folder, and if the
+ *  folder holds demo files, playlists and two advert campaigns. Safe to run every start. */
+async function seedIfEmpty(pid) {
+  return tenant.system(async () => {
+    await ensureSettings(pid);
+    if (await db.get("SELECT id FROM tv_channels WHERE property_id = ? LIMIT 1", [pid])) return false;
+    await db.run("UPDATE media_settings SET welcome_title = ?, welcome_text = ? WHERE property_id = ? AND welcome_title = ''",
+      ["Karibu!", "Welcome to your room. Press the arrow keys to change channel, G for the guide.", pid]);
+    const ids = {};
+    for (const [n, name, kind, desc] of DEMO_CHANNELS) {
+      ids[n] = newId("chn");
+      await db.run("INSERT INTO tv_channels (id, property_id, number, name, kind, description, ads, image_secs, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, 10, ?)", [ids[n], pid, n, name, kind, desc, nowIso()]);
+    }
+    const res = await scan(pid, "system");
+    const items = await db.all("SELECT * FROM media_items WHERE property_id = ? AND removed_at IS NULL AND playable = 1 ORDER BY file_ref", [pid]);
+    let pos = 0;
+    const add = async (ch, it) => db.run("INSERT INTO tv_channel_items (id, property_id, channel_id, media_id, position) VALUES (?, ?, ?, ?, ?)", [newId("cpi"), pid, ch, it.id, pos++]);
+    for (const it of items.filter((i) => i.kind === "video")) await add(ids[1], it);
+    for (const it of items.filter((i) => i.kind === "film" || i.kind === "episode")) await add(ids[2], it);
+    for (const it of items.filter((i) => i.kind === "image" || i.kind === "video")) await add(ids[3], it);
+    const films = items.filter((i) => i.kind === "film");
+    if (films[0]) await db.run("INSERT INTO tv_slots (id, property_id, channel_id, media_id, days, start_min, created_at, created_by) VALUES (?, ?, ?, ?, '1234567', ?, ?, 'system')", [newId("slt"), pid, ids[2], films[0].id, 20 * 60, nowIso()]);
+    const today = localDay(Date.now());
+    for (const [i, ad] of items.filter((x) => x.kind === "advert").entries())
+      await db.run("INSERT INTO ad_campaigns (id, property_id, name, media_id, channel_ids, starts_on, weight, active, created_at, created_by) VALUES (?, ?, ?, ?, '[]', ?, ?, 1, ?, 'system')",
+        [newId("cmp"), pid, ad.title, ad.id, today, i === 0 ? 2 : 1, nowIso()]);
+    console.log(`[media] demo channels for ${pid}: ${res.note}`);
+    return true;
+  });
+}
+
+module.exports = {
+  parseIds,
+  mediaRoot, propertyFolder, validFolder, filePath, durationOf, sniff, guess, settings, ensureSettings, scan, startUpload, uploadOf, appendChunk, finishUpload, cancelUpload, maxUploadBytes, CHUNK_MAX,
+  signedUrl, checkSignature, context, buildDay, scheduleFor, onNow, localDay, dayStart, lengthMs, isSchedulable, isImage,
+  startPairing, pollPairing, findPairing, pairs, newScreenKey, screenByKey, messagesFor, channelsFor, markRoomTv, tick, seedIfEmpty, iso,
+  PLAYABLE, DEMO_CHANNELS,
+};

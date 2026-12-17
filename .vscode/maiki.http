@@ -1,0 +1,35 @@
+### Try the API from VS Code (needs the REST Client extension, and `npm run dev` running. Calls go straight to the API server on port 4000)
+@base = http://localhost:4000
+
+### 1. Demo sign-in (only works in demo mode)
+# @name login
+POST {{base}}/v1/auth/login
+Content-Type: application/json
+
+{ "userId": "u_manager" }
+
+###
+@token = {{login.response.body.token}}
+
+### 2. Who am I
+GET {{base}}/v1/me
+Authorization: Bearer {{token}}
+
+### 3. All 40 rooms
+GET {{base}}/v1/properties/prop_kilimani/rooms
+Authorization: Bearer {{token}}
+
+### 4. One room, with devices, amenities and open tickets
+GET {{base}}/v1/properties/prop_kilimani/rooms/204
+Authorization: Bearer {{token}}
+
+### 5. Support queue
+GET {{base}}/v1/properties/prop_kilimani/tickets
+Authorization: Bearer {{token}}
+
+### 6. Raise a ticket
+POST {{base}}/v1/properties/prop_kilimani/tickets
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{ "category": "network", "roomNumber": "305", "priority": "P3", "title": "Slow Wi-Fi in room 305", "description": "Guest says videos keep buffering." }

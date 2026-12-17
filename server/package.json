@@ -1,0 +1,26 @@
+﻿{
+  "name": "@maiki/server",
+  "version": "0.6.0",
+  "private": true,
+  "description": "Maiki OS API server: payments, network, rooms and facilities, support ticketing, sign-in with MFA, alerts",
+  "main": "server.js",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node --no-warnings server.js",
+    "dev": "node scripts/dev.js",
+    "dev:reset": "node scripts/dev.js --reset",
+    "demo": "node --no-warnings scripts/seed-demo.js",
+    "backup": "node --no-warnings db/backup.js",
+    "test": "node --no-warnings test/test_db.js && node --no-warnings test/test_support.js && node --no-warnings test/test_rooms.js && node --no-warnings test/test_auth.js && node --no-warnings test/test_notify.js && node --no-warnings test/test_guest.js && node --no-warnings test/test_room_states.js && node --no-warnings test/test_network.js && node --no-warnings test/test_audit.js && node --no-warnings test/test_access.js && node --no-warnings test/test_people.js && node --no-warnings test/test_security.js && node --no-warnings test/test_setup.js && node --no-warnings test/test_hardening.js && node --no-warnings test/test_properties.js && node --no-warnings test/test_isolation.js && node --no-warnings test/test_dispatch.js && node --no-warnings test/test_inbox.js && node --no-warnings test/test_bulk.js && node --no-warnings test/test_events.js && node --no-warnings test/test_guest_extras.js && node --no-warnings test/test_schedules.js && node --no-warnings test/test_reports.js && node --no-warnings test/test_push.js && node --no-warnings test/test_energy.js && node --no-warnings test/test_media.js && node --no-warnings test/test_vision.js",
+    "test:ui": "node --no-warnings test/test_ui.js",
+    "test:pg": "node -e \"process.env.DB_DRIVER='postgres';require('child_process').execSync('npm test',{stdio:'inherit',env:process.env})\""
+  },
+  "dependencies": {
+    "pg": "^8.16.3"
+  },
+  "devDependencies": {
+    "playwright": "^1.63.0"
+  }
+}

@@ -1,0 +1,648 @@
+@import "tailwindcss";
+
+/* Maiki palette and type. Use as bg-panel, text-mute, border-line, text-gold, bg-red/15 … */
+@theme {
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  /* Breakpoints: Tailwind's sm 640 · md 768 · lg 1024 · xl 1280 · 2xl 1536, plus small phones and very wide screens.
+     Portal shell: phones (< md) bottom tab bar · tablets (md–lg) icon rail · laptops and up (lg+) full sidebar. */
+  --breakpoint-xs: 25rem;   /* 400px: anything narrower is a small phone */
+  --breakpoint-3xl: 120rem; /* 1920px: large monitors and TVs */
+
+  --color-abyss: #07161c;  /* deepest water, bottom of the page */
+  --color-deep: #0b1f26;   /* page (named "deep", not "base": text-base is a font size) */
+  --color-surface: #0f3440;/* water just under the waves (must match the wave fill) */
+  --color-panel: #122a32;  /* cards */
+  --color-raised: #173540; /* hover, chips, selected */
+  --color-field: #0e2830;  /* inputs */
+  --color-line: #244650;   /* borders */
+  --color-fg: #f4efe6;     /* text */
+  --color-mute: #8fa3a9;   /* secondary text */
+  --color-edge: #ffffff;   /* hairlines and tints: edge/10 is a faint white line in dark, a faint navy one in light */
+  --color-ink: #16222a;    /* text on gold */
+  --color-gold: #c9a227;
+  --color-amber: #e08a3c;
+  --color-teal: #2e8fa6;
+  --color-aqua: #5cc3d6;   /* bright teal for numbers and charts */
+  --color-green: #5fb08a;
+  --color-red: #d8604c;
+  --color-violet: #8b7cf6; /* booked rooms */
+  /* Softer tints of the accents, for text on tinted chips */
+  --color-red-soft: #ff9d8d;
+  --color-amber-soft: #f3b27b;
+  --color-teal-soft: #7cc6da;
+  --color-green-soft: #cfeedd;
+  --color-slate-soft: #b7c4c8;
+  --color-toast-ok: #0d2a1f;
+  --color-toast-err: #2e1410;
+
+  --animate-toast-in: toast-in 0.22s ease-out;
+  @keyframes toast-in {
+    from { opacity: 0; transform: translateY(8px); }
+    to { opacity: 1; transform: none; }
+  }
+}
+
+/* ---------------------------------------------------------------- light theme
+   Follows the device (prefers-color-scheme) unless the person picked one: html[data-theme="light" | "dark"].
+   Only variables change here; every rule below reads them. */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --color-abyss: #e9f3f5;
+  --color-deep: #f3f8f9;
+  --color-surface: #cfe6ec;
+  --color-panel: #ffffff;
+  --color-raised: #e4eff2;
+  --color-field: #ffffff;
+  --color-line: #c6d8dd;
+  --color-fg: #0f2830;
+  --color-mute: #546e77;
+  --color-edge: #0f2830;
+  --color-gold: #a7820f;
+  --color-amber: #c2661b;
+  --color-teal: #23798d;
+  --color-aqua: #16829a;
+  --color-green: #2b8a5c;
+  --color-red: #c4452f;
+  --color-violet: #6656e0;
+  --color-red-soft: #b23a26;
+  --color-amber-soft: #9c5210;
+  --color-teal-soft: #176a7d;
+  --color-green-soft: #1d6a45;
+  --color-slate-soft: #4f6670;
+  --color-toast-ok: #e3f4ea;
+  --color-toast-err: #fbe6e2;
+  --glass-bg: rgb(255 255 255 / 0.74);
+  --glass-edge: rgb(15 40 48 / 0.09);
+  --glass-shadow: inset 0 1px 0 rgb(255 255 255 / 0.9), 0 12px 30px -18px rgb(15 50 60 / 0.35);
+  --glass-strong-bg: rgb(250 253 253 / 0.94);
+  --glass-sheen: rgb(255 255 255 / 0.6);
+  --uw-top: rgb(255 255 255 / 0.55);
+  --uw-mid1: #d9edf1;
+  --uw-mid2: #e2f1f4;
+  --uw-mid3: #e7f3f5;
+  --uw-caustic: 255 255 255;
+  --uw-caustic-opacity: 0.85;
+  --uw-ray: 255 255 255;
+  --uw-bubble-edge: rgb(22 110 130 / 0.25);
+  --uw-bubble-fill: rgb(255 255 255 / 0.7);
+  --uw-glow: rgb(255 255 255 / 0.5);
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    color-scheme: light;
+    --color-abyss: #e9f3f5;
+    --color-deep: #f3f8f9;
+    --color-surface: #cfe6ec;
+    --color-panel: #ffffff;
+    --color-raised: #e4eff2;
+    --color-field: #ffffff;
+    --color-line: #c6d8dd;
+    --color-fg: #0f2830;
+    --color-mute: #546e77;
+    --color-edge: #0f2830;
+    --color-gold: #a7820f;
+    --color-amber: #c2661b;
+    --color-teal: #23798d;
+    --color-aqua: #16829a;
+    --color-green: #2b8a5c;
+    --color-red: #c4452f;
+    --color-violet: #6656e0;
+    --color-red-soft: #b23a26;
+    --color-amber-soft: #9c5210;
+    --color-teal-soft: #176a7d;
+    --color-green-soft: #1d6a45;
+    --color-slate-soft: #4f6670;
+    --color-toast-ok: #e3f4ea;
+    --color-toast-err: #fbe6e2;
+    --glass-bg: rgb(255 255 255 / 0.74);
+    --glass-edge: rgb(15 40 48 / 0.09);
+    --glass-shadow: inset 0 1px 0 rgb(255 255 255 / 0.9), 0 12px 30px -18px rgb(15 50 60 / 0.35);
+    --glass-strong-bg: rgb(250 253 253 / 0.94);
+    --glass-sheen: rgb(255 255 255 / 0.6);
+    --uw-top: rgb(255 255 255 / 0.55);
+    --uw-mid1: #d9edf1;
+    --uw-mid2: #e2f1f4;
+    --uw-mid3: #e7f3f5;
+    --uw-caustic: 255 255 255;
+    --uw-caustic-opacity: 0.85;
+    --uw-ray: 255 255 255;
+    --uw-bubble-edge: rgb(22 110 130 / 0.25);
+    --uw-bubble-fill: rgb(255 255 255 / 0.7);
+    --uw-glow: rgb(255 255 255 / 0.5);
+  }
+}
+
+@layer base {
+  :root {
+    color-scheme: dark;
+    --glass-bg: rgb(18 42 50 / 0.72);
+    --glass-edge: rgb(255 255 255 / 0.06);
+    --glass-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 12px 32px -16px rgb(0 0 0 / 0.6);
+    --glass-strong-bg: rgb(13 34 42 / 0.9);
+    --glass-sheen: rgb(255 255 255 / 0.035);
+    --uw-top: rgb(92 195 214 / 0.16);
+    --uw-mid1: #0c2a34;
+    --uw-mid2: #0a2029;
+    --uw-mid3: #08191f;
+    --uw-caustic: 150 225 235;
+    --uw-caustic-opacity: 0.3;
+    --uw-ray: 170 230 240;
+    --uw-bubble-edge: rgb(200 240 250 / 0.28);
+    --uw-bubble-fill: rgb(255 255 255 / 0.35);
+    --uw-glow: rgb(92 195 214 / 0.16);
+  }
+  /* Clip sideways overflow: drifting waves and light must never widen the page on phones. */
+  html, body { background-color: var(--color-abyss); color: var(--color-fg); overflow-x: clip; }
+  body {
+    min-height: 100vh;
+    font-family: var(--font-sans);
+    font-size: 15px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--color-aqua); }
+  ::selection { background: rgb(201 162 39 / 0.35); }
+  input[type="checkbox"] { accent-color: var(--color-gold); }
+}
+
+/* ---------------------------------------------------------------- surfaces */
+/* Glass card: lets the underwater light show through a little. */
+@utility glass {
+  background-color: var(--glass-bg);
+  border-color: var(--glass-edge);
+  box-shadow: var(--glass-shadow);
+}
+/* Stronger glass for big fixed surfaces (sidebar, headers, tab bar). Deliberately no backdrop blur:
+   blurring moving water behind a large surface costs a full re-blur on every frame. */
+@utility glass-strong {
+  background-color: var(--glass-strong-bg);
+  background-image: linear-gradient(180deg, var(--glass-sheen), transparent 40%);
+  border-color: var(--glass-edge);
+}
+/* Frosted overlay for short-lived things on top (quick jump, bottom sheets): blur is fine there. */
+@utility glass-blur {
+  -webkit-backdrop-filter: blur(14px) saturate(1.2);
+  backdrop-filter: blur(14px) saturate(1.2);
+}
+
+/* Pages rise in; direct children follow one after another. */
+.rise > * { animation: rise-in 0.45s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+.rise > *:nth-child(2) { animation-delay: 0.04s; }
+.rise > *:nth-child(3) { animation-delay: 0.08s; }
+.rise > *:nth-child(4) { animation-delay: 0.12s; }
+.rise > *:nth-child(5) { animation-delay: 0.16s; }
+.rise > *:nth-child(n + 6) { animation-delay: 0.2s; }
+@keyframes rise-in {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* ---------------------------------------------------------------- the underwater scene */
+/* Fixed behind everything. Only transform and opacity animate, so motion stays on the GPU. */
+.uw { position: fixed; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; }
+.uw-depth {
+  position: absolute; inset: 0;
+  background:
+    radial-gradient(120% 60% at 50% -8%, var(--uw-top), transparent 60%),
+    linear-gradient(180deg, var(--color-surface) 0%, var(--uw-mid1) 18%, var(--uw-mid2) 48%, var(--uw-mid3) 75%, var(--color-abyss) 100%);
+}
+
+/* Caustics: soft light near the surface, fading with depth. One moving layer (cheap) holding two patterns;
+   the second is half the size of the first, so the loop stays seamless. */
+.uw-caustics {
+  position: absolute; top: -8%; left: -50%; width: 200%; height: 50%;
+  opacity: var(--uw-caustic-opacity);
+  -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 25%, transparent 100%);
+  mask-image: linear-gradient(180deg, #000 0%, #000 25%, transparent 100%);
+  background-image:
+    radial-gradient(60px 26px at 12% 20%, rgb(var(--uw-caustic) / 0.30), transparent 70%),
+    radial-gradient(90px 34px at 34% 42%, rgb(var(--uw-caustic) / 0.22), transparent 70%),
+    radial-gradient(70px 30px at 58% 18%, rgb(var(--uw-caustic) / 0.26), transparent 70%),
+    radial-gradient(110px 40px at 78% 48%, rgb(var(--uw-caustic) / 0.20), transparent 70%),
+    radial-gradient(50px 22px at 90% 26%, rgb(var(--uw-caustic) / 0.28), transparent 70%),
+    radial-gradient(40px 16px at 25% 70%, rgb(var(--uw-caustic) / 0.20), transparent 70%),
+    radial-gradient(56px 20px at 72% 30%, rgb(var(--uw-caustic) / 0.16), transparent 70%);
+  background-size: 640px 360px, 640px 360px, 640px 360px, 640px 360px, 640px 360px, 320px 180px, 320px 180px;
+  animation: caustic-drift 38s linear infinite;
+  will-change: transform;
+}
+@keyframes caustic-drift {
+  from { transform: translate3d(0, 0, 0); }
+  to { transform: translate3d(640px, 36px, 0); }
+}
+
+/* Light rays from the surface, slowly swaying. */
+.uw-ray {
+  position: absolute; top: -12%; width: 170px; height: 85vh;
+  background: linear-gradient(180deg, rgb(var(--uw-ray) / 0.12), rgb(var(--uw-ray) / 0.035) 55%, transparent);
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 45%, #000 55%, transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 45%, #000 55%, transparent);
+  transform-origin: 50% 0;
+  animation: ray-sway 14s ease-in-out infinite alternate;
+  will-change: transform, opacity;
+}
+@keyframes ray-sway {
+  0% { transform: rotate(14deg); opacity: 0.55; }
+  50% { opacity: 1; }
+  100% { transform: rotate(22deg); opacity: 0.6; }
+}
+
+/* Tiny bubbles drifting up. Position, size, speed and delay are set per bubble. */
+.uw-bubble {
+  position: absolute; bottom: -24px; border-radius: 9999px;
+  border: 1px solid var(--uw-bubble-edge);
+  background: radial-gradient(circle at 30% 30%, var(--uw-bubble-fill), rgb(255 255 255 / 0.04) 60%);
+  animation: bubble-rise linear infinite;
+  will-change: transform, opacity;
+}
+@keyframes bubble-rise {
+  0% { transform: translate3d(0, 0, 0); opacity: 0; }
+  8% { opacity: 0.8; }
+  50% { transform: translate3d(14px, -55vh, 0); }
+  85% { opacity: 0.5; }
+  100% { transform: translate3d(-6px, -112vh, 0); opacity: 0; }
+}
+
+/* The surface: a fixed band at the top. The colour band is static; the "water" below it is drawn as
+   three wave layers in the surface colour that drift sideways, so the colours never jump when they loop. */
+.surface { position: fixed; top: 0; right: 0; z-index: 30; pointer-events: none; height: var(--surface-h, 56px); }
+/* Everything that moves is clipped to the band, so drifting waves never spill over the sidebar or below. */
+.surface-clip { position: absolute; inset: 0; overflow: hidden; }
+.surface-band {
+  position: absolute; inset: 0;
+  background: linear-gradient(90deg, #2e8fa6 0%, #3aa0a8 22%, #5fb08a 45%, #9fb15a 58%, #c9a227 74%, #e08a3c 100%);
+}
+.surface-shine {
+  position: absolute; inset: 0;
+  background: linear-gradient(180deg, rgb(255 255 255 / 0.18), transparent 55%);
+  mix-blend-mode: overlay;
+}
+.surface-layer { position: absolute; inset: 0; }
+.surface-layer path { fill: var(--color-surface); }
+/* The water extends a little below the band so a bobbing layer never uncovers the colour band underneath. */
+.surface-layer svg {
+  position: absolute; bottom: -8px; left: 0; width: 200%; height: calc(100% + 8px);
+  animation: wave-drift 31s linear infinite, wave-bob 7s ease-in-out infinite alternate;
+  will-change: transform;
+}
+.surface-layer.l2 svg { animation-duration: 22s, 9s; animation-direction: reverse, alternate; }
+.surface-layer.l3 svg { animation-duration: 14s, 5.5s; }
+@keyframes wave-drift {
+  from { transform: translate3d(0, 0, 0); }
+  to { transform: translate3d(-50%, 0, 0); }
+}
+@keyframes wave-bob {
+  from { translate: 0 -2px; }
+  to { translate: 0 3px; }
+}
+/* Light coming through the surface, just under the wavy edge. */
+.surface-glow {
+  position: absolute; left: 0; right: 0; top: 100%; height: 90px;
+  background: linear-gradient(180deg, var(--uw-glow), transparent);
+  animation: glow-pulse 6s ease-in-out infinite alternate;
+}
+@keyframes glow-pulse { from { opacity: 0.55; } to { opacity: 1; } }
+
+/* Still water: the OS setting, or "Reduce motion" in My account (html[data-motion="off"]). */
+@media (prefers-reduced-motion: reduce) {
+  .uw *, .surface *, .rise > * { animation: none !important; }
+  .uw-bubble { display: none; }
+}
+html[data-motion="off"] .uw *, html[data-motion="off"] .surface *, html[data-motion="off"] .rise > * { animation: none !important; }
+html[data-motion="off"] .uw-bubble { display: none; }
+
+/* Visibility switch kept as a plain class: the technician app and the browser tests use it. */
+.hide { display: none !important; }
+
+/* ---- Charts (Reports). Series colours from the data-viz palette, validated for each surface:
+   dark default on the deep-teal cards (#122a32), light on white. Text never wears a series colour. */
+.viz { --viz-1: #338ced; --viz-2: #e76624; --viz-grid: rgb(255 255 255 / 0.08); --viz-axis: rgb(255 255 255 / 0.24); --viz-surface: #122a32; }
+:root[data-theme="light"] .viz { --viz-1: #257de0; --viz-2: #f47230; --viz-grid: #e7e7e7; --viz-axis: #c2c2c2; --viz-surface: #ffffff; }
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) .viz { --viz-1: #257de0; --viz-2: #f47230; --viz-grid: #e7e7e7; --viz-axis: #c2c2c2; --viz-surface: #ffffff; }
+}
+/* Maiki Energy: one colour per thing on every energy chart (validated sets: solar/battery/generator/mains stacked,
+   solar/use/mains as lines; dark on the page surface, light on white; light-mode WARNs relieved by legend, labels, tables). */
+.viz { --e-solar: #d28e05; --e-batt: #00a888; --e-gen: #e76624; --e-mains: #338ced; --e-use: #e24d8b; }
+:root[data-theme="light"] .viz { --e-solar: #f2a600; --e-batt: #00b894; --e-gen: #f47230; --e-mains: #257de0; --e-use: #ee7fac; }
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) .viz { --e-solar: #f2a600; --e-batt: #00b894; --e-gen: #f47230; --e-mains: #257de0; --e-use: #ee7fac; }
+}
+.flow-line { stroke-dasharray: 5 9; animation: flow-move 0.9s linear infinite; }
+.flow-line.rev { animation-direction: reverse; }
+/* Deye-style beads moving along the wires (power-flow summary); speed is set per wire from its power. */
+.flow-dots { stroke-dasharray: 0.01 16; animation: flow-beads 1.2s linear infinite; }
+.flow-dots.rev { animation-direction: reverse; }
+@keyframes flow-beads { to { stroke-dashoffset: -16.01; } }
+@keyframes flow-move { to { stroke-dashoffset: -14; } }
+@media (prefers-reduced-motion: reduce) { .flow-line, .flow-dots { animation: none; } }
+html[data-motion="off"] .flow-line, html[data-motion="off"] .flow-dots { animation: none; }
+.viz-tip { pointer-events: none; }
+.viz .hit:hover + .bar, .viz .hit:focus + .bar { filter: brightness(1.15); }
+.viz .hit:focus-visible { outline: 2px solid var(--viz-1); outline-offset: 1px; }
+
+/* ---- Print / Save as PDF: just the report, black on white, no glass, no water. */
+@media print {
+  @page { margin: 14mm; }
+  html, body { background: #fff !important; color: #111 !important; }
+  .uw, .surface, .side, .tabbar, .no-print, .toast, .freshness, .inbox-bell { display: none !important; }
+  .app { display: block !important; }
+  .main { max-width: none !important; width: 100% !important; padding: 0 !important; }
+  .viz, .viz * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .glass, .glass-strong, .card { background: #fff !important; border-color: #ccc !important; box-shadow: none !important; backdrop-filter: none !important; break-inside: avoid; }
+  .viz { --viz-1: #257de0; --viz-2: #f47230; --viz-grid: #e7e7e7; --viz-axis: #c2c2c2; --viz-surface: #ffffff;  --e-solar: #f2a600; --e-batt: #00b894; --e-gen: #f47230; --e-mains: #257de0; --e-use: #ee7fac; }
+  .text-mute { color: #555 !important; }
+  .rise > * { animation: none !important; opacity: 1 !important; transform: none !important; }
+  a { color: inherit !important; text-decoration: none !important; }
+  /* long tables print in full; charts and figures keep their colours; sections start cleanly */
+  .sim-table, .print-full { max-height: none !important; overflow: visible !important; }
+  .sim-table thead { position: static !important; }
+  .flow-dots, .flow-line { animation: none !important; }
+  .print-break { break-before: page; }
+  .print-only { display: block !important; }
+  .stat, .sys-tile, .chart-card { break-inside: avoid; }
+}
+.print-only { display: none; }
+
+/* ---------------------------------------------------------------- Maiki TV player (tv.html): full screen, readable from a sofa */
+.tv-body { margin: 0; background: #000; overflow: hidden; }
+.tv-root { position: fixed; inset: 0; background: #000; color: #fff; overflow: hidden; font-family: "Inter Variable", system-ui, sans-serif; }
+.tv-root.tv-idle { cursor: none; }
+.tv-video, .tv-picture { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+.tv-card, .tv-welcome, .tv-announce { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 4vw; }
+.tv-card { background: radial-gradient(circle at 30% 20%, #12343b, #020809 70%); }
+.tv-welcome { background: linear-gradient(160deg, rgba(4, 40, 46, .94), rgba(0, 0, 0, .92)); z-index: 20; }
+.tv-announce { background: linear-gradient(160deg, rgba(120, 24, 24, .96), rgba(20, 4, 4, .96)); z-index: 30; }
+.tv-top { position: absolute; top: 2.2vw; left: 2.6vw; right: 2.6vw; display: flex; justify-content: space-between; align-items: center; z-index: 10; pointer-events: none; }
+.tv-chip, .tv-clock { background: rgba(0, 0, 0, .55); border-radius: .6vw; padding: .5vw 1vw; font-size: 1.5vw; }
+.tv-chip b { margin-right: .4vw; }
+:root { --tv-gold: color-mix(in srgb, var(--color-gold) 70%, #fff); }
+.tv-ad { margin-right: 1vw; padding: .1vw .6vw; border-radius: .3vw; background: var(--tv-gold); color: #1a1300; font-size: 1vw; font-weight: 700; text-transform: uppercase; letter-spacing: .1em; }
+.tv-banner { position: absolute; left: 2.6vw; right: 2.6vw; bottom: 5.5vw; z-index: 10; max-width: 60vw; background: linear-gradient(90deg, rgba(0, 0, 0, .78), rgba(0, 0, 0, .35)); border-radius: 1vw; padding: 1.2vw 1.6vw; pointer-events: none; }
+.tv-progress { margin-top: .6vw; height: .35vw; border-radius: 1vw; background: rgba(255, 255, 255, .2); overflow: hidden; }
+.tv-progress span { display: block; height: 100%; background: var(--tv-gold); }
+.tv-ticker { position: absolute; left: 0; right: 0; bottom: 0; z-index: 12; height: 3.6vw; background: rgba(6, 22, 26, .88); border-top: .2vw solid var(--tv-gold); overflow: hidden; display: flex; align-items: center; }
+.tv-ticker-run { display: inline-flex; gap: 6vw; white-space: nowrap; padding-left: 100%; font-size: 1.6vw; animation: tv-ticker 40s linear infinite; }
+@keyframes tv-ticker { to { transform: translateX(-100%); } }
+.tv-guide { position: absolute; top: 0; right: 0; bottom: 0; width: 42vw; z-index: 15; background: rgba(2, 12, 14, .93); padding: 3vw 2.6vw; overflow: hidden; }
+.tv-guide-ch { padding: .5vw 1vw; border-radius: .5vw; background: rgba(255, 255, 255, .08); font-size: 1.2vw; color: #fff; cursor: pointer; }
+.tv-guide-ch.on { background: var(--tv-gold); color: #1a1300; }
+.tv-time { display: inline-block; width: 6vw; color: var(--tv-gold); font-variant-numeric: tabular-nums; }
+.tv-wifi { background: rgba(255, 255, 255, .08); border-radius: 1vw; padding: 1vw 1.6vw; }
+@media (prefers-reduced-motion: reduce) { .tv-ticker-run { animation-duration: 90s; } }
+
+/* ---------------------------------------------------------------- Maiki Vision camera wall */
+.cam-tile { position: relative; overflow: hidden; border-radius: .75rem; background: #050a0b; aspect-ratio: 16 / 9; }
+.cam-tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.cam-tile .cam-label { position: absolute; left: 0; right: 0; bottom: 0; display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding: .35rem .6rem; font-size: .75rem; color: #fff; background: linear-gradient(0deg, rgba(0, 0, 0, .75), transparent); }
+.cam-off { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; color: rgba(255, 255, 255, .7); font-size: .85rem; padding: 1rem; }
+
+/* ------------------------------------------------------------------ Maiki Cinema (TV & media, CCTV, Overview glances)
+   Follows the system theme: deep Maiki water in dark, white glass in light, gold as the one accent (as the active tab).
+   Pictures (the hero, card art, sheet previews, camera frames) are always a dark "screen": inside them the theme tokens
+   are switched back to their dark values, so any text-fg / text-mute there stays readable in both themes. */
+:root {
+  --cine-bg: #071a21;
+  --cine-bg-2: #0a2a33;
+  --cine-melt: var(--cine-bg);           /* what the hero fades into at the bottom */
+  --cine-screen: #04090c;                /* inside pictures */
+  --cine-lift: 0 26px 50px -22px rgb(0 0 0 / .9);
+  --cine-stage-shadow: 0 30px 80px -40px rgb(0 0 0 / .85);
+}
+:root[data-theme="light"] {
+  --cine-bg: #fbfdfd;
+  --cine-bg-2: #e6f1f4;
+  --cine-melt: var(--cine-screen);
+  --cine-lift: 0 22px 40px -22px rgb(15 50 60 / .45);
+  --cine-stage-shadow: 0 24px 60px -36px rgb(15 50 60 / .45);
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --cine-bg: #fbfdfd;
+    --cine-bg-2: #e6f1f4;
+    --cine-melt: var(--cine-screen);
+    --cine-lift: 0 22px 40px -22px rgb(15 50 60 / .45);
+    --cine-stage-shadow: 0 24px 60px -36px rgb(15 50 60 / .45);
+  }
+}
+.cine-stage, .cine-sheet, .glance-cinema, .cine-form, .roomtv-wrap, .vision-cams {
+  --cine-hair: color-mix(in srgb, var(--color-edge) 10%, transparent);
+  --cine-chip: color-mix(in srgb, var(--color-edge) 7%, transparent);
+  --cine-chip-hover: color-mix(in srgb, var(--color-edge) 13%, transparent);
+}
+/* dark screens: same tokens, dark values */
+.cine-billboard, .cine-sheet-hero, .cine-card-art, .glance-thumb, .glance-cams .cam-tile {
+  --color-fg: #f4efe6; --color-mute: #b4c4c9; --color-edge: #ffffff; --color-gold: #d9b13a; color: var(--color-fg);
+}
+
+.cine-stage { position: relative; border-radius: 1.25rem; overflow: hidden; isolation: isolate; color: var(--color-fg); padding-bottom: 1.25rem;
+  background: radial-gradient(70% 40% at 100% 100%, color-mix(in srgb, var(--color-gold) 9%, transparent), transparent 70%),
+              radial-gradient(80% 50% at 0% 100%, color-mix(in srgb, var(--color-teal) 14%, transparent), transparent 70%),
+              linear-gradient(180deg, var(--cine-bg) 0%, var(--cine-bg-2) 100%);
+  border: 1px solid var(--cine-hair); box-shadow: var(--cine-stage-shadow); }
+
+/* the hero */
+.cine-billboard { position: relative; min-height: clamp(340px, 46vw, 560px); display: flex; align-items: flex-end; overflow: hidden; background: var(--cine-screen); }
+.cine-billboard-art, .cine-billboard-art > * { position: absolute; inset: 0; width: 100%; height: 100%; }
+.cine-art { width: 100%; height: 100%; object-fit: cover; display: block; background: var(--cine-screen); }
+.cine-art-tint { display: grid; place-items: end start; padding: .9rem; }
+.cine-art-tint span { font-weight: 800; font-size: 1.05rem; line-height: 1.1; letter-spacing: -.01em; color: rgba(255, 255, 255, .92); text-shadow: 0 2px 12px rgba(0, 0, 0, .5); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.cine-vignette { position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(90deg, rgb(4 12 16 / .94) 0%, rgb(4 12 16 / .72) 36%, rgb(4 12 16 / .2) 62%, transparent 78%),
+              linear-gradient(0deg, var(--cine-melt) 0%, rgb(4 12 16 / .35) 30%, transparent 55%),
+              linear-gradient(180deg, rgb(0 0 0 / .45), transparent 22%); }
+/* a thin gold horizon where the screen meets the page, only in light (in dark the picture melts into the water) */
+.cine-billboard::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: linear-gradient(90deg, transparent, var(--color-gold), transparent); opacity: 0; pointer-events: none; }
+:root[data-theme="light"] .cine-billboard::after { opacity: .55; }
+@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) .cine-billboard::after { opacity: .55; } }
+.cine-billboard-body { position: relative; z-index: 1; width: min(46rem, 100%); padding: 2rem 2.25rem 2.25rem; }
+
+.cine-live { display: inline-flex; align-items: center; gap: .5rem; font-size: .72rem; font-weight: 700; letter-spacing: .18em; text-transform: uppercase; color: color-mix(in srgb, var(--color-fg) 85%, transparent); }
+.cine-dot { width: .55rem; height: .55rem; border-radius: 999px; background: var(--color-red); box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-red) 60%, transparent); animation: cine-pulse 1.8s infinite; }
+@keyframes cine-pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-red) 55%, transparent); } 70% { box-shadow: 0 0 0 10px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
+.cine-title { margin: .6rem 0 0; font-size: clamp(1.9rem, 4.4vw, 3.6rem); font-weight: 800; line-height: 1.02; letter-spacing: -.03em; text-wrap: balance; }
+.cine-billboard .cine-title { text-shadow: 0 4px 30px rgb(0 0 0 / .45); }
+.cine-meta { margin-top: .75rem; display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .75rem; font-size: .85rem; color: color-mix(in srgb, var(--color-fg) 78%, transparent); }
+.cine-meta .cine-rating { border: 1px solid color-mix(in srgb, var(--color-fg) 45%, transparent); border-radius: .3rem; padding: 0 .35rem; font-size: .72rem; font-weight: 700; }
+.cine-hd { background: var(--cine-chip, rgb(255 255 255 / .14)); border-radius: .3rem; padding: 0 .35rem; font-size: .7rem; font-weight: 700; letter-spacing: .04em; }
+.cine-billboard .cine-hd { background: rgb(255 255 255 / .14); }
+.cine-desc { margin-top: .8rem; max-width: 38rem; font-size: .95rem; line-height: 1.5; color: color-mix(in srgb, var(--color-fg) 84%, transparent); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.cine-timeline { margin-top: 1rem; display: flex; align-items: center; gap: .75rem; font-size: .78rem; font-variant-numeric: tabular-nums; color: color-mix(in srgb, var(--color-fg) 75%, transparent); max-width: 30rem; }
+.cine-bar { flex: 1; height: .25rem; border-radius: 999px; background: color-mix(in srgb, var(--color-edge) 16%, transparent); overflow: hidden; }
+.cine-bar span { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--color-amber), var(--color-gold)); transition: width 1s linear; }
+.cine-next { margin-top: .9rem; font-size: .8rem; color: color-mix(in srgb, var(--color-fg) 70%, transparent); }
+
+/* buttons: gold primary (Maiki's accent), glass secondary that reads on a picture or on the page */
+.cine-actions { margin-top: 1.2rem; display: flex; flex-wrap: wrap; gap: .6rem; }
+.cine-btn { display: inline-flex; align-items: center; gap: .5rem; height: 2.6rem; padding: 0 1.15rem; border-radius: .7rem; font-weight: 700; font-size: .92rem; cursor: pointer; color: var(--color-fg); background: var(--cine-chip, rgb(255 255 255 / .16)); border: 1px solid var(--cine-hair, rgb(255 255 255 / .14)); backdrop-filter: blur(10px); transition: transform .15s, background .15s, box-shadow .15s; }
+.cine-btn:hover { background: var(--cine-chip-hover, rgb(255 255 255 / .26)); }
+.cine-billboard .cine-btn { color: #fff; background: rgb(255 255 255 / .14); border-color: rgb(255 255 255 / .16); }
+.cine-billboard .cine-btn:hover { background: rgb(255 255 255 / .24); }
+.cine-btn:active { transform: scale(.97); }
+.cine-btn-primary, .cine-billboard .cine-btn-primary { background: linear-gradient(180deg, color-mix(in srgb, var(--color-gold) 82%, #fff), var(--color-gold)); color: var(--color-ink); border-color: transparent; box-shadow: 0 8px 24px -10px color-mix(in srgb, var(--color-gold) 80%, transparent); }
+.cine-btn-primary:hover, .cine-billboard .cine-btn-primary:hover { background: linear-gradient(180deg, color-mix(in srgb, var(--color-gold) 72%, #fff), color-mix(in srgb, var(--color-gold) 90%, #fff)); }
+.cine-btn:disabled { opacity: .5; cursor: default; }
+.cine-btn:focus-visible, .cine-pager button:focus-visible { outline: 2px solid var(--color-gold); outline-offset: 2px; }
+.cine-btn svg { width: 1.1rem; height: 1.1rem; }
+
+.cine-pager { position: absolute; z-index: 2; right: 1.5rem; bottom: 1.6rem; display: flex; gap: .4rem; }
+.cine-pager button { min-width: 2.1rem; height: 2.1rem; border-radius: .55rem; font-size: .8rem; font-weight: 700; color: rgb(255 255 255 / .85); background: rgb(0 0 0 / .35); border: 1px solid rgb(255 255 255 / .2); cursor: pointer; backdrop-filter: blur(8px); transition: background .15s; }
+.cine-pager button:hover { background: rgb(255 255 255 / .16); }
+.cine-pager button[aria-pressed="true"] { background: var(--color-gold); border-color: var(--color-gold); color: var(--color-ink); }
+
+/* the numbers strip, overlapping the bottom of the hero */
+.cine-strip { position: relative; z-index: 1; margin: -1rem 1.25rem 0; display: grid; gap: .6rem; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+.cine-strip .stat { background: var(--color-panel); border: 1px solid var(--cine-hair); color: var(--color-fg); box-shadow: var(--cine-lift); }
+.cine-strip .stat * { color: inherit; }
+.cine-strip .stat [class*="text-mute"], .cine-strip .stat small { color: var(--color-mute); }
+
+/* rails and cards */
+.cine-rail { margin-top: 1.6rem; }
+.cine-rail-head { display: flex; align-items: baseline; gap: .75rem; padding: 0 1.5rem; }
+.cine-rail-head h3 { font-size: 1.12rem; font-weight: 750; letter-spacing: -.01em; }
+.cine-rail-head h3::before { content: ""; display: inline-block; width: .22rem; height: .9em; margin-right: .55rem; border-radius: 99px; vertical-align: -.08em; background: linear-gradient(180deg, var(--color-gold), var(--color-amber)); }
+.cine-rail-sub { font-size: .8rem; color: var(--color-mute); }
+.cine-rail-wrap { position: relative; contain: inline-size; }
+.cine-row { display: flex; gap: .85rem; overflow-x: auto; scroll-snap-type: x mandatory; scroll-padding-inline: 1.5rem; padding: .8rem 1.5rem 1.1rem; scrollbar-width: none; }
+.cine-row::-webkit-scrollbar { display: none; }
+.cine-arrow { position: absolute; z-index: 3; top: .8rem; bottom: 3.2rem; width: 2.8rem; display: grid; place-items: center; color: var(--color-fg); cursor: pointer; opacity: 0; transition: opacity .2s; }
+.cine-arrow-l { left: 0; background: linear-gradient(90deg, var(--cine-bg-2), transparent); }
+.cine-arrow-r { right: 0; background: linear-gradient(-90deg, var(--cine-bg-2), transparent); }
+.cine-rail-wrap:hover .cine-arrow, .cine-arrow:focus-visible { opacity: 1; }
+@media (hover: none) { .cine-arrow { display: none; } }
+.cine-card { flex: none; scroll-snap-align: start; position: relative; outline: none; transition: transform .25s cubic-bezier(.2, .8, .2, 1); }
+.cine-wide { width: clamp(220px, 24vw, 300px); }
+.cine-tall { width: clamp(140px, 13vw, 180px); }
+.cine-card-art { position: relative; overflow: hidden; border-radius: .75rem; background: var(--cine-screen); box-shadow: 0 10px 26px -18px rgb(0 0 0 / .7); transition: box-shadow .25s; }
+.cine-wide .cine-card-art { aspect-ratio: 16 / 9; }
+.cine-tall .cine-card-art { aspect-ratio: 2 / 3; }
+.cine-card-art::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px rgb(255 255 255 / .08); pointer-events: none; }
+/* a soft light sweep on hover, like glass catching light */
+.cine-card-art::before { content: ""; position: absolute; inset: 0; z-index: 1; pointer-events: none; background: linear-gradient(115deg, transparent 30%, rgb(255 255 255 / .14) 45%, transparent 60%); transform: translateX(-120%); transition: transform .7s ease; }
+.cine-card:hover .cine-card-art::before, .cine-card:focus-visible .cine-card-art::before { transform: translateX(120%); }
+.cine-card:hover, .cine-card:focus-visible { transform: translateY(-4px) scale(1.045); z-index: 2; }
+.cine-card:hover .cine-card-art { box-shadow: var(--cine-lift); }
+.cine-card:focus-visible .cine-card-art { box-shadow: 0 0 0 3px var(--color-gold), var(--cine-lift); }
+.cine-card-text { padding: .55rem .15rem 0; }
+.cine-card-title { font-size: .9rem; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cine-card-meta { margin-top: .15rem; font-size: .74rem; color: var(--color-mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cine-badge { position: absolute; z-index: 2; left: .5rem; top: .5rem; display: inline-flex; align-items: center; gap: .35rem; padding: .15rem .45rem; border-radius: .4rem; font-size: .68rem; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: #fff; background: rgb(0 0 0 / .55); backdrop-filter: blur(6px); }
+.cine-badge .cine-dot { width: .42rem; height: .42rem; }
+.cine-progress { position: absolute; z-index: 2; left: .55rem; right: .55rem; bottom: .5rem; height: .2rem; border-radius: 999px; background: rgb(255 255 255 / .25); overflow: hidden; }
+.cine-progress span { display: block; height: 100%; background: linear-gradient(90deg, var(--color-amber), var(--color-gold)); }
+.cine-card .cine-reveal { max-height: 0; opacity: 0; overflow: hidden; transition: max-height .3s, opacity .25s; font-size: .74rem; color: var(--color-mute); }
+.cine-card:hover .cine-reveal, .cine-card:focus-visible .cine-reveal { max-height: 5rem; opacity: 1; }
+
+/* details sheet: picture on top, page colours below */
+.cine-sheet-back { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 1rem; background: rgb(3 12 16 / .62); backdrop-filter: blur(8px) saturate(1.2); animation: cine-fade .2s ease-out; }
+.cine-sheet { position: relative; width: min(56rem, 100%); max-height: calc(100dvh - 2rem); overflow-y: auto; border-radius: 1.1rem; background: var(--color-panel); color: var(--color-fg); border: 1px solid var(--cine-hair); box-shadow: 0 40px 120px -30px rgb(0 0 0 / .7); animation: cine-rise .28s cubic-bezier(.2, .8, .2, 1); }
+.cine-sheet-hero { position: relative; aspect-ratio: 16 / 9; background: var(--cine-screen); }
+.cine-sheet-hero .cine-vignette { background: linear-gradient(0deg, var(--color-panel) 0%, transparent 38%); }
+.cine-sheet-hero video[controls] + .cine-vignette { display: none; }
+.cine-sheet-body { padding: 1.1rem 1.75rem 1.75rem; position: relative; }
+.cine-sheet-close { position: absolute; z-index: 3; right: .8rem; top: .8rem; display: grid; place-items: center; width: 2.4rem; height: 2.4rem; border-radius: 999px; color: #fff; background: rgb(0 0 0 / .55); backdrop-filter: blur(6px); cursor: pointer; }
+.cine-sheet-close:focus-visible { outline: 2px solid var(--color-gold); outline-offset: 2px; }
+.cine-ep { display: flex; align-items: center; gap: .8rem; padding: .55rem .5rem; border-radius: .6rem; cursor: pointer; }
+.cine-ep:hover, .cine-ep[aria-current="true"] { background: var(--cine-chip); }
+.cine-ep[aria-current="true"] { box-shadow: inset 3px 0 0 var(--color-gold); }
+@keyframes cine-fade { from { opacity: 0; } }
+@keyframes cine-rise { from { opacity: 0; transform: translateY(18px) scale(.98); } }
+@media (max-width: 640px) {
+  /* Phones: picture on top, words underneath, so titles never sit on a busy frame */
+  .cine-billboard { display: block; min-height: 0; }
+  .cine-billboard-art { position: relative; inset: auto; height: auto; aspect-ratio: 16 / 9; }
+  .cine-billboard > .cine-vignette { inset: 0 0 auto 0; height: auto; aspect-ratio: 16 / 9; background: linear-gradient(0deg, var(--cine-screen) 0%, transparent 45%), linear-gradient(180deg, rgb(0 0 0 / .45), transparent 30%); }
+  .cine-billboard-body { padding: .4rem 1.1rem 1.75rem; margin-top: -1.5rem; }
+  .cine-desc { display: none; }
+  .cine-pager { right: .75rem; top: .75rem; bottom: auto; }
+  .cine-pager button { min-width: 1.85rem; height: 1.85rem; }
+  .cine-rail-head { padding: 0 1rem; }
+  .cine-row { padding-inline: 1rem; scroll-padding-inline: 1rem; }
+  .cine-strip { margin-inline: .75rem; }
+  .cine-sheet-body { padding: 1rem 1.1rem 1.25rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cine-card, .cine-card:hover, .cine-card:focus-visible { transform: none; transition: none; }
+  .cine-card-art::before { display: none; }
+  .cine-dot { animation: none; }
+  .cine-sheet, .cine-sheet-back { animation: none; }
+}
+/* Overview glances: ordinary cards in the theme, with a glow in the section's colour (teal for cameras, gold for TV) */
+.glance-cinema { position: relative; overflow: hidden; border-radius: 1rem; padding: 1.25rem; color: var(--color-fg); isolation: isolate;
+  background: var(--glass-bg, var(--color-panel)); border: 1px solid var(--glass-edge, var(--cine-hair)); box-shadow: var(--glass-shadow, none); backdrop-filter: blur(14px); }
+.glance-cinema::before { content: ""; position: absolute; z-index: -1; inset: -40% -20% auto auto; width: 70%; aspect-ratio: 1; border-radius: 50%; pointer-events: none; filter: blur(40px); opacity: .5; }
+.vision-glance::before { background: color-mix(in srgb, var(--color-teal) 45%, transparent); }
+.media-glance::before { background: color-mix(in srgb, var(--color-gold) 40%, transparent); }
+.glance-thumb { position: relative; flex: none; width: 5.5rem; aspect-ratio: 16 / 9; overflow: hidden; border-radius: .45rem; box-shadow: 0 6px 16px -10px rgb(0 0 0 / .6); }
+.glance-cams { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .4rem; }
+.glance-cams .cam-tile { border-radius: .55rem; }
+.cine-fadein { animation: cine-fade .4s ease-out; }
+.cine-loading { animation: cine-shimmer 1.4s ease-in-out infinite alternate; }
+@keyframes cine-shimmer { to { filter: brightness(1.35); } }
+@media (prefers-reduced-motion: reduce) { .cine-fadein, .cine-loading { animation: none; } }
+
+/* A card in a grid may shrink below its content's widest line (a table, a long label); its own content then wraps or
+   scrolls inside it instead of pushing the page sideways. */
+.grid > .card { min-width: 0; }
+
+/* ------------------------------------------------------------------ Maiki Cinema: edit panels (TV & media, CCTV) */
+.cine-edit { width: min(46rem, 100%); }
+.cine-edit .cine-sheet-body { padding-top: 1.4rem; padding-bottom: 0; }
+.cine-edit-head { padding-right: 2.5rem; }
+.cine-edit-title { font-size: 1.35rem; font-weight: 800; letter-spacing: -.02em; }
+.cine-edit-sub { margin-top: .2rem; font-size: .85rem; color: var(--color-mute); }
+.cine-edit-ro { margin-top: .5rem; display: inline-block; font-size: .75rem; padding: .15rem .5rem; border-radius: .4rem; background: var(--cine-chip); color: var(--color-mute); }
+.cine-edit-body { border: 0; margin: 0; padding: 0; min-width: 0; }
+.cine-edit-body:disabled { opacity: .85; }
+.cine-edit-sec { margin-top: 1.25rem; padding-top: 1.1rem; border-top: 1px solid var(--cine-hair); }
+.cine-edit-sec:first-child { border-top: 0; padding-top: .25rem; }
+.cine-edit-sec-title { font-size: .78rem; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; color: var(--color-mute); }
+.cine-edit-sec-title::before { content: ""; display: inline-block; width: .55rem; height: .55rem; margin-right: .5rem; border-radius: 2px; background: var(--color-gold); vertical-align: .05em; }
+.cine-edit-hint { margin-top: .3rem; font-size: .8rem; color: var(--color-mute); }
+.cine-edit-fields { margin-top: .75rem; display: grid; gap: .8rem; }
+.cine-edit-foot { position: sticky; bottom: 0; z-index: 2; margin: 1.25rem -1.75rem 0; padding: .85rem 1.75rem; display: flex; flex-wrap: wrap; align-items: center; gap: .5rem;
+  background: color-mix(in srgb, var(--color-panel) 92%, transparent); backdrop-filter: blur(8px); border-top: 1px solid var(--cine-hair); }
+.cine-edit-dirty { font-size: .75rem; color: var(--color-amber); }
+.cine-edit-dirty::before { content: "● "; }
+.cine-edit-ask { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: .5rem; font-size: .85rem; }
+.cine-edit-ask > span { flex: 1; min-width: 12rem; }
+.cine-btn-danger { color: var(--color-red); }
+.cine-btn-danger.is-armed { background: var(--color-red); color: #fff; border-color: transparent; }
+.cine-chips { display: flex; flex-wrap: wrap; gap: .35rem; }
+.cine-chip { cursor: pointer; padding: .3rem .65rem; border-radius: .5rem; font-size: .78rem; font-weight: 650; color: var(--color-mute); background: var(--cine-chip, rgb(255 255 255 / .06)); border: 1px solid transparent; }
+.cine-chip[aria-pressed="true"] { background: var(--color-gold); color: var(--color-ink); }
+.cine-chip:focus-visible { outline: 2px solid var(--color-gold); outline-offset: 2px; }
+.cine-segment { display: inline-flex; gap: .25rem; padding: .25rem; border-radius: .65rem; background: var(--cine-chip); }
+.cine-segment button { cursor: pointer; padding: .35rem .8rem; border-radius: .45rem; font-size: .82rem; font-weight: 700; color: var(--color-mute); }
+.cine-segment button[aria-selected="true"] { background: var(--color-panel); color: var(--color-fg); box-shadow: 0 1px 4px rgb(0 0 0 / .15); }
+@media (max-width: 640px) { .cine-edit-foot { margin-inline: -1.1rem; padding-inline: 1.1rem; } }
+
+/* Room TVs: one tile per room, floor by floor */
+.roomtv-floor { display: grid; grid-template-columns: 4.5rem 1fr; gap: .6rem; align-items: start; }
+.roomtv-floor + .roomtv-floor { margin-top: .6rem; }
+.roomtv-floor-label { padding-top: .55rem; font-size: .72rem; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--color-mute); }
+.roomtv-grid { display: grid; gap: .45rem; grid-template-columns: repeat(auto-fill, minmax(6.6rem, 1fr)); }
+.roomtv { cursor: pointer; position: relative; min-width: 0; text-align: left; padding: .5rem .6rem .55rem; border-radius: .7rem; border: 1px solid var(--cine-hair, rgb(255 255 255 / .08)); background: var(--color-panel); transition: transform .15s, box-shadow .15s; }
+.roomtv:hover, .roomtv:focus-visible { transform: translateY(-2px); box-shadow: 0 10px 24px -16px rgb(0 0 0 / .6); outline: none; }
+.roomtv:focus-visible { box-shadow: 0 0 0 2px var(--color-gold); }
+.roomtv-num { display: flex; align-items: center; gap: .35rem; font-weight: 800; font-variant-numeric: tabular-nums; }
+.roomtv-num::before { content: ""; width: .5rem; height: .5rem; border-radius: 999px; background: var(--color-mute); flex: none; }
+.roomtv-what { margin-top: .15rem; font-size: .7rem; color: var(--color-mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.roomtv[data-state="on"] { border-color: color-mix(in srgb, var(--color-green) 45%, transparent); }
+.roomtv[data-state="on"] .roomtv-num::before { background: var(--color-green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-green) 25%, transparent); }
+.roomtv[data-state="off"] .roomtv-num::before { background: var(--color-amber); }
+.roomtv[data-state="none"] { border-style: dashed; background: transparent; }
+.roomtv[data-state="none"] .roomtv-what { color: var(--color-gold); font-weight: 650; }
+.roomtv-warn { margin-top: .2rem; font-size: .66rem; font-weight: 700; color: var(--color-red-soft); }
+@media (max-width: 640px) { .roomtv-floor { grid-template-columns: 1fr; } .roomtv-floor-label { padding-top: 0; } }
+@media (prefers-reduced-motion: reduce) { .roomtv { transition: none; } .roomtv:hover { transform: none; } }
+
+/* Settings save bar: appears once something changed */
+.cine-savebar { position: sticky; bottom: 1rem; z-index: 5; margin-top: 1.25rem; display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding: .65rem .8rem;
+  border-radius: .9rem; border: 1px solid var(--cine-hair); background: var(--color-panel); box-shadow: 0 18px 40px -20px rgb(0 0 0 / .55); animation: cine-savebar-in .2s ease-out; }
+.cine-savebar-note { flex: 1; min-width: 8rem; font-size: .8rem; color: var(--color-amber); }
+.cine-savebar-note::before { content: "● "; }
+@keyframes cine-savebar-in { from { transform: translateY(8px); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .cine-savebar { animation: none; } }
+@media (max-width: 1023px) { .cine-savebar { bottom: 5.5rem; } }

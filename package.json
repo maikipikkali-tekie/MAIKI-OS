@@ -1,0 +1,25 @@
+{
+  "name": "maiki-os",
+  "version": "0.6.0",
+  "private": true,
+  "description": "Maiki OS: Africa's Smart Living Operating System. Monorepo: client (web apps) and server (API).",
+  "workspaces": [
+    "client",
+    "server"
+  ],
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "dev": "node scripts/dev.js",
+    "dev:reset": "node scripts/dev.js --reset",
+    "build": "npm run build -w client",
+    "start": "npm run build && npm run start -w server",
+    "preview": "npm run preview -w client",
+    "test": "npm test -w server",
+    "test:pg": "npm run test:pg -w server",
+    "test:ui": "npm run build && npm run test:ui -w server",
+    "browsers": "npx playwright install chromium",
+    "deps:latest": "npx npm-check-updates@latest -u --workspaces --root && npm install"
+  }
+}

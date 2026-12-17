@@ -1,0 +1,15 @@
+node_modules/
+client/dist/
+.env
+server/.env
+*.db
+*.db-wal
+*.db-shm
+server/db/backups/
+server/db/dev-guest-code.txt
+server/.maiki-dev-key
+server/.maiki-vapid.json
+server/test_push-vapid.json
+server/test_*.db*
+server/uploads/
+server/test_*-uploads/

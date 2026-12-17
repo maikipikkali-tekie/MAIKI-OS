@@ -1,0 +1,204 @@
+// One driver-agnostic interface — db.all(), db.get(), db.run() — so
+// repository.js is identical regardless of which database is behind it.
+// This sandbox has no network access to install `pg` or run a real
+// Postgres instance, so DB_DRIVER defaults to sqlite here. On the real
+// server: `npm install pg`, set DB_DRIVER=postgres and DATABASE_URL,
+// and nothing else in this codebase changes.
+
+const DRIVER = process.env.DB_DRIVER || "sqlite";
+const tenant = require("../lib/tenant");
+
+// ---- row-level security helpers (both drivers)
+// Tables that carry a property: a row read by a request whose scope does not include it is dropped.
+// (Child tables such as room_devices or ticket_events have no property column; they are protected on
+// write by triggers / policies that look up the parent, and on read by the parent check in each route.)
+const PROPERTY_TABLES = new Set(["properties", "property_secrets", "invoices", "isp_links", "failover_events", "rooms",
+  "maintenance_requests", "tickets", "room_types", "facilities", "support_teams", "dispatches", "inbox", "guest_requests", "maintenance_schedules",
+  "energy_settings", "energy_assets", "energy_loads", "room_energy", "energy_readings", "energy_days", "energy_events",
+  "media_settings", "media_items", "tv_channels", "tv_channel_items", "tv_slots", "ad_campaigns", "tv_screens", "tv_messages", "ad_plays", "vision_settings", "cameras", "camera_events", "camera_views"]);
+// SQLite has no row-level security, so reads get the next best thing: a security view per query. In a scoped
+// request every property table (and every child table, through its parent) is replaced by a filtered
+// sub-select, e.g. "FROM rooms r" -> "FROM (SELECT * FROM rooms WHERE maiki_can(property_id)) AS r", so the
+// rows of other properties never leave the database, whatever columns the query selects. Writes are guarded
+// by the triggers of migration 017. Requests with scope "*" (super admin, service desk, system) are untouched.
+const READ_FILTER = {
+  properties: "maiki_can(id)", property_secrets: "maiki_can(property_id)", invoices: "maiki_can(property_id)",
+  isp_links: "maiki_can(property_id)", failover_events: "maiki_can(property_id)", rooms: "maiki_can(property_id)",
+  maintenance_requests: "maiki_can(property_id)", tickets: "maiki_can(property_id)", room_types: "maiki_can(property_id)",
+  facilities: "maiki_can(property_id)", support_teams: "maiki_can(property_id)", dispatches: "maiki_can(property_id)", inbox: "maiki_can(property_id)", guest_requests: "maiki_can(property_id)", maintenance_schedules: "maiki_can(property_id)",
+  energy_settings: "maiki_can(property_id)", energy_assets: "maiki_can(property_id)", energy_loads: "maiki_can(property_id)", room_energy: "maiki_can(property_id)",
+  energy_readings: "maiki_can(property_id)", energy_days: "maiki_can(property_id)", energy_events: "maiki_can(property_id)",
+  media_settings: "maiki_can(property_id)", media_items: "maiki_can(property_id)", tv_channels: "maiki_can(property_id)", tv_channel_items: "maiki_can(property_id)", tv_slots: "maiki_can(property_id)", ad_campaigns: "maiki_can(property_id)", tv_screens: "maiki_can(property_id)", tv_messages: "maiki_can(property_id)", ad_plays: "maiki_can(property_id)", vision_settings: "maiki_can(property_id)", cameras: "maiki_can(property_id)", camera_events: "maiki_can(property_id)", camera_views: "maiki_can(property_id)",
+  room_amenities: "maiki_can((SELECT property_id FROM rooms WHERE id = x.room_id))",
+  room_devices: "maiki_can((SELECT property_id FROM rooms WHERE id = x.room_id))",
+  room_access_codes: "maiki_can((SELECT property_id FROM rooms WHERE id = x.room_id))",
+  room_type_amenities: "maiki_can((SELECT property_id FROM room_types WHERE id = x.room_type_id))",
+  ticket_events: "maiki_can((SELECT property_id FROM tickets WHERE id = x.ticket_id))",
+  attachments: "maiki_can((SELECT property_id FROM tickets WHERE id = x.ticket_id))",
+  isp_readings: "maiki_can((SELECT property_id FROM isp_links WHERE id = x.isp_link_id))",
+  payment_attempts: "maiki_can((SELECT property_id FROM invoices WHERE id = x.invoice_id))",
+};
+const NOT_ALIAS = new Set(["where", "join", "left", "right", "inner", "outer", "cross", "natural", "on", "using", "group", "order", "limit",
+  "having", "union", "except", "intersect", "window", "set", "values", "returning", "indexed", "not", "full"]);
+const TABLE_REF = new RegExp(`\\b(FROM|JOIN)\\s+(${Object.keys(READ_FILTER).join("|")})\\b(?:\\s+(?:AS\\s+)?([A-Za-z_][A-Za-z0-9_]*))?`, "gi");
+function scopeSql(sql) {
+  if (tenant.scope() === "*") return sql;
+  return String(sql).replace(TABLE_REF, (all, kw, table, alias) => {
+    const t = table.toLowerCase();
+    const keepAlias = alias && !NOT_ALIAS.has(alias.toLowerCase());
+    const name = keepAlias ? alias : t;
+    const view = `${kw} (SELECT * FROM ${t} x WHERE ${READ_FILTER[t]}) AS ${name}`;
+    return keepAlias ? view : view + (alias ? " " + alias : "");
+  });
+}
+/** The table a SELECT reads from (top level, ignoring sub-queries). */
+function mainTable(sql) {
+  let s = String(sql);
+  for (let i = 0; i < 8 && /\([^()]*\)/.test(s); i++) s = s.replace(/\([^()]*\)/g, "()");
+  const m = /\bFROM\s+([a-z_]+)/i.exec(s);
+  return m ? m[1].toLowerCase() : null;
+}
+let blockedSince = 0;
+function readGuard(sql, rows) {
+  const sc = tenant.scope();
+  if (sc === "*" || !rows.length) return rows;
+  const table = mainTable(sql);
+  if (!table || !PROPERTY_TABLES.has(table)) return rows;
+  const col = table === "properties" ? "id" : "property_id";
+  const kept = rows.filter((r) => !(col in r) || tenant.can(r[col]));
+  if (kept.length !== rows.length) {
+    const dropped = rows.length - kept.length;
+    console.warn(`[rls] dropped ${dropped} ${table} row(s) outside scope ${JSON.stringify(sc)}`);
+    // A route asked for another property's rows: raise it (at most once a second; never fails the request).
+    if (Date.now() - blockedSince > 1000) {
+      blockedSince = Date.now();
+      const ctx = require("../lib/reqctx").current();
+      tenant.system(() => require("../lib/threats").raise("cross_property", { ip: ctx && ctx.ip, detail: { table, dropped } }).catch(() => {}));
+    }
+  }
+  return kept;
+}
+/** A write refused by row-level security becomes a plain 404: the other property's row "does not exist". */
+function rlsError(e) {
+  if (e && /rls_denied|row-level security/i.test(String(e.message))) {
+    const { HttpError } = require("../lib/errors");
+    console.warn(`[rls] write refused outside scope ${JSON.stringify(tenant.scope())}`);
+    return new HttpError(404, "not_found");
+  }
+  return e;
+}
+
+let impl;
+
+if (DRIVER === "sqlite") {
+  const { DatabaseSync } = require("node:sqlite");
+  const fs = require("fs");
+  const path = require("path");
+
+  const DB_PATH = process.env.SQLITE_PATH || path.join(__dirname, "maiki.db");
+  const isNew = !fs.existsSync(DB_PATH);
+  const raw = new DatabaseSync(DB_PATH);
+  raw.exec("PRAGMA foreign_keys = ON;");
+  // Another process (a backup, a test tool, a second server) can hold the file for a moment: wait for it rather than fail.
+  raw.exec(`PRAGMA busy_timeout = ${Number(process.env.MAIKI_SQLITE_BUSY_MS || 3000)};`);
+  // Row-level security (lib/tenant.js): the triggers of migration 017 call this on every write to a
+  // property table. Synchronous, so it always sees the store of the request that is running the query.
+  raw.function("maiki_can", { deterministic: false, directOnly: false }, (p) => (tenant.can(p) ? 1 : 0));
+
+  if (isNew) {
+    const schema = fs.readFileSync(path.join(__dirname, "schema.sqlite.sql"), "utf8");
+    raw.exec(schema);
+    console.log(`[db] new SQLite database created at ${DB_PATH}, schema applied`);
+  } else {
+    console.log(`[db] reusing existing SQLite database at ${DB_PATH}`);
+  }
+
+  impl = {
+    driver: "sqlite",
+    async all(sql, params = []) {
+      return readGuard(sql, raw.prepare(scopeSql(sql)).all(...params));
+    },
+    async get(sql, params = []) {
+      const row = raw.prepare(scopeSql(sql)).get(...params);
+      return row === undefined ? row : readGuard(sql, [row])[0];
+    },
+    async run(sql, params = []) {
+      try {
+        const info = raw.prepare(sql).run(...params);
+        return { changes: info.changes };
+      } catch (e) { throw rlsError(e); }
+    },
+    async exec(sql) {
+      raw.exec(sql);
+    },
+    raw,
+  };
+} else if (DRIVER === "postgres") {
+  // Real production path. Requires `npm install pg` on the target server —
+  // deliberately not vendored into this prototype, since this sandbox
+  // can't reach npm's registry to install it or run Postgres itself.
+  // Prefer the standard `pg` package. If it is not installed, fall back to
+  // the bundled minimal client ONLY when MAIKI_PG_MINI=1 (test use; no TLS,
+  // no SCRAM). Production: `npm install pg`.
+  let Pool;
+  try {
+    ({ Pool } = require("pg"));
+    const { types } = require("pg");
+    types.setTypeParser(1700, (v) => Number(v)); // NUMERIC -> number, same as SQLite
+    types.setTypeParser(20, (v) => Number(v));   // BIGINT  -> number (COUNT etc.)
+  } catch {
+    if (process.env.MAIKI_PG_MINI === "1") ({ Pool } = require("./pgmini"));
+    else throw new Error("DB_DRIVER=postgres requires the 'pg' package. Run `npm install pg` on the server this is deployed to.");
+  }
+  const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+
+  // Postgres uses $1, $2... placeholders; sqlite uses ?. Repository code
+  // below always writes '?' — this driver rewrites them at call time so
+  // the same query string works against either backend.
+  function toPgPlaceholders(sql) {
+    let i = 0;
+    return sql.replace(/\?/g, () => `$${++i}`);
+  }
+
+  // Row-level security: every query runs in a short transaction that first tells Postgres the caller's
+  // scope (set_config(..., true) lasts only for that transaction), so the policies of migration 017 apply.
+  async function scoped(sql, params) {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT set_config('maiki.scope', $1, true)", [tenant.setting()]);
+      const result = await client.query(toPgPlaceholders(sql), params);
+      await client.query("COMMIT");
+      return result;
+    } catch (e) {
+      try { await client.query("ROLLBACK"); } catch { /* connection already broken */ }
+      throw rlsError(e);
+    } finally { client.release(); }
+  }
+
+  impl = {
+    driver: "postgres",
+    async all(sql, params = []) {
+      const { rows } = await scoped(sql, params);
+      return readGuard(sql, rows);
+    },
+    async get(sql, params = []) {
+      const { rows } = await scoped(sql, params);
+      return rows[0] === undefined ? undefined : readGuard(sql, [rows[0]])[0];
+    },
+    async run(sql, params = []) {
+      const result = await scoped(sql, params);
+      return { changes: result.rowCount };
+    },
+    async exec(sql) {
+      // Multi-statement scripts (migrations) run as one implicit transaction: give it the caller's scope first.
+      const scope = tenant.setting().replace(/'/g, "''");
+      await pool.query(`SELECT set_config('maiki.scope', '${scope}', true);\n${sql}`);
+    },
+  };
+} else {
+  throw new Error(`Unknown DB_DRIVER: ${DRIVER}`);
+}
+
+module.exports = impl;
+module.exports._scopeSql = typeof scopeSql === "function" ? scopeSql : null;

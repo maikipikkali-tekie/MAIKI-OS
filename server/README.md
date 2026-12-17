@@ -1,0 +1,294 @@
+# Maiki OS server (API), v0.6
+
+The API for payments, network, rooms and facilities, support ticketing, sign-in with MFA and SMS/WhatsApp alerts.
+Node 22.13+. Its only runtime dependency is `pg` (for PostgreSQL); the pilot runs on the built-in SQLite.
+In production it also serves the built web apps from `../client/dist` (or `MAIKI_CLIENT_DIST`).
+
+Run commands from the repository root (see the root README). From this folder:
+```
+npm start          # API on http://localhost:4000 (and the built web apps, if client/dist exists)
+npm run dev        # API in demo mode with sample tickets
+npm test           # 1217 API checks on throwaway databases (SQLite)
+npm run test:pg    # the same checks on a real PostgreSQL server
+npm run test:ui    # 202 browser checks (build the client first; needs Playwright + Chromium)
+```
+`MAIKI_DEV_LOGIN=1` lets anyone sign in with just a user ID. Demos and tests only, never on a real server.
+
+## Apps
+| URL | For | Notes |
+|---|---|---|
+| `/` | Front desk, managers, service desk, engineers, admin | queue, tickets, rooms, facilities, alerts settings, MFA, admin tools |
+| `/tech` | On-site technicians | phone layout, big buttons, works offline (saves actions on the phone, sends when signal returns), installable |
+| `/guest` | Guests | room code from reception; own room, guest facilities, report and follow problems |
+| `/tv` | TVs and monitors (Maiki TV) | paired once with a 6-digit code from **TV & media → Screens**; plays the property's own channels, adverts, announcements and ticker full screen; remote keys ↑/↓, digits, **G** guide |
+
+## Settings (environment variables)
+| Variable | Purpose | Default |
+|---|---|---|
+| `PORT` | HTTP port | 4000 |
+| `DB_DRIVER` / `DATABASE_URL` / `SQLITE_PATH` | `sqlite` (default) or `postgres` | sqlite, `db/maiki.db` |
+| `MAIKI_SESSION_SECRET` | signs sessions; set it or everyone is signed out on restart | random per boot |
+| `MAIKI_MASTER_KEY` | encrypts MFA secrets at rest (32+ random characters). Keep OUT of the database and backups | dev key file |
+| `MAIKI_SEED_PASSWORD` | initial password for seeded users | random, printed once |
+| `MAIKI_MFA_ROLES` | roles that must use MFA | manager,admin,technician |
+| `MAIKI_MAX_FAILED_LOGINS` / `MAIKI_LOCKOUT_MINUTES` | lockout | 5 / 15 |
+| `MAIKI_SESSION_HOURS` | absolute session limit (token itself lasts 15 min and refreshes) | 8 |
+| `MAIKI_LOGIN_RATE` / `MAIKI_TICKET_RATE` / `MAIKI_API_RATE` / `MAIKI_GUEST_TICKET_RATE` | rate limits | 20/min/IP, 20/10min/user, 600/min/IP, 3/30min/room |
+| `NOTIFY_SMS_PROVIDER` | `log` (prints only) or `africastalking` | log |
+| `AT_USERNAME`, `AT_API_KEY`, `AT_SENDER_ID`, `AT_BASE_URL` | Africa's Talking SMS | |
+| `NOTIFY_WHATSAPP_PROVIDER` | `log` or `meta` | log |
+| `WA_PHONE_ID`, `WA_TOKEN`, `WA_TEMPLATE`, `WA_LANG`, `WA_BASE_URL` | WhatsApp Cloud API (needs an approved template with one body variable) | template `maiki_ticket_alert` |
+| `MAIKI_NOTIFY_INTERVAL_MS` | alert delivery cycle | 15000 |
+| `MAIKI_STEPUP_SECONDS` | how long a password / code check counts as "fresh" for dangerous admin actions | 300 |
+| `MAIKI_WEBHOOK_WINDOW_MS` | how old a signed payment callback may be | 300000 |
+| `MAIKI_PAYMENT_SIMULATOR` | `0` stops the built-in M-Pesa / Airtel simulator from sending its own callback after a payment starts | on |
+| `MAIKI_HEADERS_TIMEOUT_MS` / `MAIKI_REQUEST_TIMEOUT_MS` / `MAIKI_KEEPALIVE_TIMEOUT_MS` / `MAIKI_SOCKET_TIMEOUT_MS` | HTTP time limits (slow-loris) | 10000 / 30000 / 5000 / 60000 |
+| `MAIKI_LIVE_PER_IP` / `MAIKI_LIVE_PER_USER` / `MAIKI_LIVE_HEARTBEAT_MS` | live update streams | 40 / 5 / 25000 |
+| `MAIKI_SCHEDULE_INTERVAL_MS` | how often routine maintenance is checked | 60000 |
+| `MAIKI_GUEST_REQUEST_RATE` | housekeeping requests per room | 6 / 30 min |
+| `MAIKI_VAPID_PUBLIC_KEY` / `MAIKI_VAPID_PRIVATE_KEY` / `MAIKI_VAPID_SUBJECT` | phone alert keys (base64url P-256) and a `mailto:` or `https:` contact for the push services. Without keys a pair is made on first start and kept next to the dev key, the private half sealed with the master key | generated |
+| `MAIKI_PUSH` | `off` stops phone alerts | on |
+| `MAIKI_ENERGY_INTERVAL_MS` | how often energy readings are brought up to date | 60000 |
+| `MAIKI_ENERGY_STEP_MS` / `MAIKI_ENERGY_BACKFILL_HOURS` / `MAIKI_ENERGY_KEEP_HOURS` | reading interval, history made on first view, how long raw readings are kept (daily totals are kept) | 600000 / 2160 / 192 |
+| `MAIKI_ENERGY_SIM_GRID` | `up` or `down` forces the simulated mains (tests and demos) | simulated |
+| `MAIKI_MEDIA_DIR` | the media root: each property's films, shows and adverts are in `<root>/<property id>` (or the folder chosen in TV settings) | `server/media` |
+| `MAIKI_MEDIA_MAX_MB` / `MAIKI_MEDIA_UPLOAD_RATE` | largest upload (sent in 8 MB chunks) / uploads started per person per minute | 2048 / 20 |
+| `MAIKI_MEDIA_RATE` | requests per minute per address for video files, upload chunks, camera pictures and the TV player (kept apart from the API limit) | 6000 |
+| `MAIKI_MEDIA_INTERVAL_MS` | how often room TVs that stopped checking in are marked offline | 60000 |
+| `MAIKI_MEDIA_DEMO` / `MAIKI_VISION_DEMO` | `0` skips the demo TV channels / the 8 simulated demo cameras for Kilimani | on |
+| `MAIKI_VISION_INTERVAL_MS` / `MAIKI_VISION_BACKFILL_HOURS` | how often cameras are checked and events made / demo history made at first start | 60000 / 24 |
+| `MAIKI_VISION_SIM_OUTAGES` | `0` stops demo cameras from going offline now and then (tests) | on |
+| `MAIKI_CAMERA_ALLOW_LOOPBACK` / `MAIKI_CAMERA_ALLOW_ANY_ADDRESS` | let cameras be on this machine / on any address. Tests and special set-ups only: by default cameras must be on a private network address | off / off |
+| `MAIKI_SQLITE_BUSY_MS` | how long SQLite waits for a busy database before giving up | 3000 |
+| `MAIKI_MAX_CONN_PER_IP` | open connections per address (this machine is exempt; `MAIKI_CONN_CAP_LOOPBACK=1` only in tests) | 60 |
+
+## What is in it
+- **Support**: tickets MKI-00xxxx, P1-P4 deadlines, tiers L1/L2/L3 + site teams, dispatch, escalation, pause while waiting on customer,
+  80% warning, breach + auto-escalate, auto-close after 72 h, reopen, resolution codes, **priority change** (re-derives deadlines, keeps pause credit).
+- **Guests**: reception issues a per-stay room code (shown once, stored hashed, one live code per room). The guest swaps it for a one-room, 4 h session
+  and can report (always P3), reply, confirm or say "not fixed". Guests never see staff names, internal notes, priorities or deadlines.
+- **Sign-in**: scrypt passwords, forced change of temporary passwords, lockout, TOTP (RFC 6238, verified against the RFC test vectors),
+  replay protection, 8 single-use recovery codes, admin reset of MFA/password, sliding session with an absolute limit.
+- **Alerts**: outbox table + worker; retries at 1/5/15/60 min then `failed`; P3/P4 held until 07:00 Nairobi at night; one alert per event;
+  internal notes and escalation reasons are never sent; phone numbers masked in every API output.
+- **Rooms & facilities**: types, amenities, device health, open-now (Nairobi time), status changes audited, guest-safe views.
+- **Network (Maiki Connect)**: links with their latest reading, `GET …/network/links/:id/readings?limit=` (up to 48, oldest first;
+  simulated probes only top up missing history, so viewing never grows the table), failover history with who switched (by name),
+  manual failover for managers/admins of that property. Network data is for the property's staff only.
+- **People**: `GET/POST /v1/admin/users`, `POST /v1/admin/users/:id` (name, role, property, phone), `…/disable`, `…/enable`
+  (admins only, `users.manage`). A new account gets a temporary password shown once and must change it at first sign-in.
+  `lib/userstate.js` keeps each account's live role, property and switched-off state in memory, so a change applies on the
+  person's next request (not when their 15-minute token runs out). You cannot switch off or demote yourself; the last active
+  super admin always stays. Audited as `user.created` / `user.updated` / `user.disabled` / `user.enabled`.
+- **Super admin and property admins** (`lib/scope.js`): an admin with no property is the **super admin**: oversees every
+  property and alone holds the system-wide powers (`SUPER_ONLY` in `lib/permissions.js`: audit trail, roles & access, alerts),
+  adds properties and creates or edits admins. An admin tied to one property is a **property admin**: full powers there
+  (prices & setup, rooms, tickets, people), nothing elsewhere. A property admin only sees and manages non-admin staff of their own
+  property (other accounts answer 404), cannot place people at another property and cannot make admins. Every property route
+  checks `scope.canReach(auth, propertyId)`. The last active super admin always stays. `GET /v1/me` returns `superAdmin`.
+- **Row-level security between properties** (`lib/tenant.js`, `db/connection.js`, migration `017_rls`): every request
+  carries a property scope, set by `requireAuth` — `*` for the super admin and the Maiki service desk, the person's own
+  property for property staff and guests, the properties of their active dispatches for a Maiki technician, and **nothing**
+  before sign-in (fail closed). Work outside requests (start-up, SLA sweep, alert delivery) is the system. Enforced in the
+  database layer, not per route: on **Postgres** by real `ROW LEVEL SECURITY` policies (`FORCE`d, `maiki_can()` reading
+  `set_config('maiki.scope')`, set per query in a short transaction); on **SQLite** by `BEFORE INSERT/UPDATE/DELETE` triggers
+  calling the `maiki_can()` function for writes, and for reads by turning every property table (and child table, through its
+  parent) into a filtered sub-select. A refused write is a 404. Pre-sign-in handlers narrow themselves to the property they
+  name (`tenant.narrow`: guest room codes, signed payment callbacks). Route checks (`scope.canReach`) stay as a second layer.
+  `test_isolation.js` sweeps every endpoint as every role of one property against another, and hits the database layer directly.
+- **Maiki technicians and dispatch** (`routes/dispatch.js`, migration `018_dispatch`): technicians belong to Maiki OS (no
+  property; only the super admin adds them). `GET /v1/technicians` (the pool, with jobs and where they are now),
+  `POST /v1/tickets/:id/dispatch { technicianId, note? }` and `POST /v1/tickets/:id/recall` — by the super admin, the ticket
+  property's admin or manager, or a service-desk lead. A dispatch assigns the job and lets the technician reach that property
+  until the ticket is resolved, closed, cancelled, handed to someone else or recalled (`dispatches` table, cached in
+  `lib/userstate.js`, survives restarts). Audited `ticket.dispatched` / `ticket.recalled` / `ticket.dispatch_ended`.
+  Tickets carry `propertyName` and `dispatch`. `GET /v1/admin/tickets?propertyId&status&priority&q` gives admins every ticket
+  they oversee with counts per status and property. The dispatched technician reports `POST /v1/tickets/:id/progress
+  { step: "on_the_way" | "arrived" }` (migration `020`): shown on the ticket, in its history, and sent to whoever dispatched
+  them plus the property's front desk and managers; arriving starts the work.
+- **Inbox (the bell)** (`lib/inbox.js`, migration `019_inbox`): every alert to a person also lands in their in-app inbox,
+  whatever their SMS / WhatsApp setting — new / assigned / escalated / overdue tickets, fixes to confirm, a room ready for
+  today's arrival, a technician on the way, serious security alerts (super admins). `GET /v1/me/inbox[?unread=1]`,
+  `POST /v1/me/inbox/read { ids | all }` (your own rows only). Rows carry their property and obey RLS; a Maiki technician's
+  own rows carry none (they keep reading them after a dispatch ends). Pruned after 60 days.
+- **Undo** (`lib/undo.js`): routine room and facility changes (book, check in, start / finish cleaning, send for cleaning,
+  daily service, facility status and cleaning) answer an `undo` token. `POST /v1/undo { token }` restores the previous values:
+  same person, within 30 s, once, and only if nobody changed the row since (409). Check-out is not undoable. Audited.
+- **Bulk** (`routes/bulk.js`): `POST /v1/properties/:id/rooms/bulk { numbers, action }` (housekeeping actions) and
+  `POST /v1/tickets/bulk { ids, op: assign | priority | status, … }`, up to 100. Each item runs through the same single-item
+  handler (same permissions, RLS, validation, audit) and gets its own result.
+- **Live updates** (`lib/live.js`, `lib/events.js`): `POST /v1/events/ticket` gives staff a one-time stream ticket (30 s, bound
+  to the caller's address); `GET /v1/events?t=` holds a server-sent event stream (heartbeat, ends when the session does).
+  Ticket, room, facility, guest-request and inbox changes are published as ids only and each is checked against the
+  connection's *current* scope (dispatch changes apply at once); the page then re-fetches through the normal API.
+  At most `MAIKI_LIVE_PER_IP` streams per address and `MAIKI_LIVE_PER_USER` per person (the oldest closes).
+- **Guest extras** (migration `021_guest_extras`): `GET /v1/guest/stay` (Wi-Fi name and password, the room's requests),
+  `POST /v1/guest/requests { kind: towels | cleaning | toiletries | water, note? }` (one open request per kind, rate-limited;
+  housekeeping get it in their inbox and on the Cleaning page: `GET /v1/properties/:id/guest-requests`,
+  `POST /v1/guest-requests/:id/done`), `POST /v1/guest/tickets/:id/rate { stars 1-5, comment? }` once a fix is done
+  (closes it; 2 stars or fewer tell the managers). Wi-Fi details: `POST /v1/properties/:id/guest-info` (`property.setup`, step-up).
+- **Routine maintenance** (`routes/schedules.js`, migration `022_schedules`): `GET/POST /v1/properties/:id/schedules`,
+  `POST /v1/schedules/:id`, `POST /v1/schedules/:id/delete` (`property.setup`, step-up). A sweep every
+  `MAIKI_SCHEDULE_INTERVAL_MS` raises one "Routine: …" ticket per due schedule (never a second while the last is open) and
+  moves the due date on; missed rounds are skipped, not stacked.
+- **Reports** (`routes/reports.js`, permission `reports.view`): `GET /v1/reports?propertyId=<id>|all&from&to` (Nairobi dates,
+  default last 30 days, at most 366): raised / resolved per day, share fixed on time, median fix time by kind of problem,
+  rooms with repeat problems, technicians, guest ratings and internet uptime. `all` (super admin) adds a side-by-side comparison.
+- **Language**: `POST /v1/me/lang { lang: "en" | "sw" }` (migration `023_user_lang`) keeps each person's choice on their
+  account; `GET /v1/me` returns `lang`. Guests choose on their own phone.
+- **Phone alerts (Web Push)** (`lib/webpush.js`, migration `024_push`): RFC 8291 encryption and RFC 8292 (VAPID) signing with
+  Node's crypto only. `GET /v1/me/push` (the server's public key, your phone count), `POST /v1/me/push` (a browser
+  `PushSubscription`), `POST /v1/me/push/delete { endpoint }`. Every inbox item also goes to the person's phones with a short
+  line and a path on this site only (never a guest's own words). Only HTTPS push services on an allow-list are accepted, so a
+  subscription cannot point the server at an internal address. Gone phones (404/410) and phones that keep failing are
+  dropped; "sign out everywhere", a password change and switching someone off forget their phones (a phone still signed in
+  re-subscribes itself). At most 10 phones per person.
+- **Setup checklist**: `GET /v1/properties/:id/checklist` — rates, rooms, facilities, manager, front desk, housekeeping,
+  internet monitoring, first guest code; for admins and people who set up the property.
+- **Properties** (`routes/properties.js`): `GET /v1/properties` (super admin: every property with live health — rooms,
+  occupancy, open / overdue / critical tickets, staff, leads, primary internet link — plus whole-system totals; others: their own);
+  `POST /v1/properties` (super admin, step-up) `{ name, kind, city, address?, phone?, links?: ["starlink", …],
+  starter?: { floors, roomsPerFloor, roomType, nightlyRateKes } }` creates the property with random payment webhook secrets,
+  an on-site technician team, its internet links (first is primary) and starter rooms numbered by floor (101…, 201…) with a
+  TV, Wi-Fi point and smart lock each (400 at most); `POST /v1/properties/:id` edits details (super admin or that property's
+  admin). Audited `property.created` / `property.updated`.
+- **Cleaning**: room actions `start_cleaning`, `mark_clean`, `needs_cleaning` (empty room back to cleaning) and `service_done`
+  (occupied room serviced) record who is cleaning now and the last clean (`rooms.cleaning_started_*`, `last_cleaned_*`).
+  `POST /v1/facilities/:id/cleaning { step: "start" | "done" }` does the same for facilities without opening or closing them
+  (`facilities.cleaning`); guests see "being cleaned", not who.
+- **Roles & access**: one catalog of permissions with defaults per role in `lib/permissions.js`; every route asks
+  `perms.can(auth, "key")` instead of listing roles. Admins can change a role's permissions (`GET/POST /v1/admin/access`,
+  `POST /v1/admin/access/reset`); only differences from the defaults are stored (`role_permissions`), each change is audited
+  (`access.granted` / `access.revoked` / `access.reset`) and applies at once. Fixed: admins always have everything; guests never
+  get a staff permission; platform powers (audit trail, access rules, account help, alert outbox) are admin-only and cannot be
+  granted. `GET /v1/me` lists the person's `permissions` so the apps can show only what they may use. Ticket work (queue, status,
+  assign) still follows support-team membership.
+- **Audit trail**: every entry records when (UTC), who (account ID plus the name and role at the time) and which machine:
+  network address, a readable device name ("Chrome on Windows (computer)"), the raw browser string and the per-browser device ID
+  the web apps send (`X-Maiki-Device`, a hint, not proof). The request context is carried by `lib/reqctx.js`, so `repo.audit()`
+  stamps it everywhere. `X-Forwarded-For` is only believed from a local proxy or with `MAIKI_TRUST_PROXY=1`.
+  `GET /v1/audit-log?limit=&actor=&action=&q=&since=&until=` (admins only, up to 500). Demo sign-ins and attempts on a
+  locked account are audited too.
+- **Room states**: occupied, booked (a vacant room with an expected arrival, `rooms.arrival_at`), vacant, cleaning, maintenance.
+  `POST /v1/properties/:id/rooms/:number/action` with `book` (+ `arrivalAt`), `cancel_booking`, `check_in`, `check_out` (also cancels the guest's
+  room code), `mark_clean`, `start_maintenance`, `end_maintenance`. Role rules and allowed moves are in `db/property.js` (`ROOM_ACTIONS`);
+  a move that does not fit the room's state is a 409, every action is audited. The room list adds each room's state, arrival, open-ticket
+  and device-problem counts.
+- **Photos on tickets**: `POST /v1/tickets/:id/photos` and `POST /v1/guest/tickets/:id/photos` with `{ image: "data:image/jpeg;base64,…", caption?, internal? }`
+  (5 MB request limit on these two routes only; 3 MB per photo). The apps shrink photos to 1600px JPEG first, which drops EXIF/GPS; the server
+  still checks the file by its first bytes (JPEG, PNG, WebP only), strips EXIF/XMP/IPTC/text blocks itself, and stores it in `attachments`
+  with its SHA-256. The picture itself is a **file** (`server/uploads/photos/<2 hex>/<id>.jpg`, or `MAIKI_UPLOADS_DIR`), written atomically;
+  the database keeps only the record. Every read is checked against the stored hash (a changed or missing file answers 410), photos stored
+  in the database by earlier versions are moved to files at start-up, and `node db/backup.js` copies the uploads folder too.
+  `GET /v1/attachments/:id` serves it only to someone who may see the ticket (guests: their own room, never internal photos),
+  with the sniffed type, `nosniff` and a sandbox CSP. The apps fetch it with the sign-in and show it as a `blob:` image (allowed in the page CSP).
+- **Prices & setup** (permission `property.setup`: admins, grantable to managers): `GET /v1/properties/:id/setup` (room types with rates and rooms,
+  every facility including removed ones), `POST /v1/room-types/:id {nightlyRateKes?, name?, description?, beds?, maxGuests?, sizeSqm?}`,
+  `POST /v1/properties/:id/facilities` (add), `POST /v1/facilities/:id/edit`, `/remove {reason?}` (hidden, history kept; 409 while open tickets),
+  `/restore`. `POST /v1/properties/:id/room-types {name, beds, maxGuests, sizeSqm, nightlyRateKes, description?, amenities?}` adds a type;
+  `POST /v1/room-types/:id/delete` only while no rooms use it; `amenities` on a type edit updates every room of that type (`room_type_amenities`).
+  `POST /v1/properties/:id/rooms {number, roomTypeId, floor?, devices?}` adds a vacant room (floor read from 501 / 1203 / G02 if not given)
+  with its type's amenities and the chosen devices. Facilities have `priceKes` (null = free) and `priceUnit` (per_visit, per_person, per_hour, per_day, per_night, per_kg, per_item);
+  everyone, guests included, sees facility prices; room rates stay staff-only. Hours may run past midnight (18:00-02:00). Price changes are
+  audited as `price.room_rate` / `price.facility` with before and after.
+- **Threat detection** (`lib/threats.js`): every audit entry and every refused request (401/403/429) goes through detectors mapped to MITRE ATT&CK:
+  password guessing on one account (T1110.001), password spraying (T1110.003), guest-code guessing, sign-in right after failures (T1078, critical),
+  privileged sign-in from a new device and address, admin sign-in 00:00-05:00 EAT, probing bursts (T1595), opening tickets without access (T1213),
+  permission changes and admin promotion (T1098), new admin accounts (T1136), forged payment callbacks (T1190), repeated manual failovers (T1489).
+  Alerts are stored in `security_alerts` (repeats raise a count). Alerts per source are linked into an **attack path** along the kill chain
+  (reconnaissance → credential access → initial access → discovery → privilege escalation → persistence → collection → impact) with a 0-100 risk score,
+  the stage reached, the usual next stage and advice. Spraying and guest-code guessing block the address for 30 minutes (`blocked_ips`, checked before
+  any route; the server's own address is never blocked). `GET /v1/security/threats`, `POST /v1/security/alerts/:id {status}`,
+  `POST /v1/security/blocks {ip, minutes?, reason?}`, `POST /v1/security/unblock {ip}` (admins only, all audited).
+  **Traps**: paths only scanners ask for (`/.env`, `/.git/config`, `/wp-login.php`, `/phpmyadmin`, `/v1/admin/debug`, … in `threats.HONEYPOTS`)
+  answer a normal 404, raise `honeypot` (T1595.003) and block the address. **Decoy accounts** (`root`, `administrator`, `u_sysadmin`, … in
+  `threats.CANARY`) do not exist; any sign-in attempt on one raises `canary_account` (T1078, critical) and blocks the address. This machine is never blocked.
+- **Sessions you can end**: every account has a token version (`users.token_version`, cached in `lib/userstate.js`); each token carries it
+  (`tv`) and `requireAuth` refuses older ones with 401 `session_revoked`. It goes up on a password change (the device that changed it gets a new
+  token), an authenticator or password reset by an admin, a role or property change, switching the account off, `POST /v1/auth/signout-all`
+  (My account → **Sign out all my devices**) and `POST /v1/admin/users/:id/signout` (People → **Sign out**, `users.manage`, audited `auth.signout_all`).
+- **Step-up** (`lib/stepup.js`): adding or changing people, switching accounts off/on, password and authenticator resets, role permissions,
+  unblocking an address, and every Prices & setup change need a password (+ authenticator code when the person has one) checked in the last
+  `MAIKI_STEPUP_SECONDS` (token claim `sat`). Otherwise the answer is **428** `step_up_required` (not 403, so it never counts as probing);
+  the web app shows **Confirm it's you**, calls `POST /v1/auth/step-up {password, code?}` (wrong answers count toward the lockout; audited
+  `auth.step_up`) and retries. Protective actions (blocking, signing someone out) stay one click. Permission checks come first: no permission
+  is still 403. **Demo sign-ins** (`MAIKI_DEV_LOGIN=1`, token `amr: ["dev"]`) count as fresh, because there is no password to ask for; that
+  mode is for demos and tests only.
+- **Choosing a password** (`lib/passwords.js`): besides length, refuses the passwords attackers try first (compared after removing digits,
+  symbols and look-alike swaps, so `P@ssw0rd2026!` and `Welcome#1` are caught), keyboard runs, your user ID or name, the system's name, and
+  your last 5 passwords (`password_history`, hashes only).
+- **Payment callbacks**: HMAC signature compared in constant time on fixed-length digests; the payload must be a payment, dated within
+  `MAIKI_WEBHOOK_WINDOW_MS` (and not more than a minute ahead), never accepted before (same bytes = `replayed`), for the invoice and provider
+  of its payment attempt (`mismatch`), and a settled payment ignores a second, different result. Each refusal is audited `webhook.rejected`
+  with its reason and raises `webhook_forgery`.
+- **Tamper-evident audit trail** (`lib/auditchain.js`): every new entry carries a sequence number, the previous entry's hash and its own
+  SHA-256 over all its fields. `GET /v1/security/audit-verify` (admins; Audit & security → **Verify integrity**) walks the chain and returns
+  `{ok, checked, legacy, brokenAt, reason}`: an edited entry, a removed one or a broken link is named by its position. Entries from before
+  this version (`legacy`) are not chained. This is on top of the database triggers that refuse UPDATE / DELETE.
+- **HTTP layer**: 16 KB header limit (431), at most 100 headers, header / request / keep-alive / idle time limits against slow-loris,
+  a cap on open connections per address, 414 for URLs over 2048 characters, 405 for methods other than GET / HEAD / POST,
+  415 for bodies that are not `application/json` (stops cross-site form posts), and bodies parsed by `lib/safejson.js`: `__proto__` /
+  `constructor` / `prototype` keys dropped, at most 8 levels deep and 2000 values (400 `too_complex`).
+- **Security**: one access function for tickets, 404 for tickets you may not see, tenant isolation, append-only ticket history and audit log
+  (database triggers), CHECK/FK constraints, input validation, 100 KB body cap, rate limits, Permissions-Policy, COOP/CORP same-origin, HSTS behind HTTPS, strict CSP on the web apps (no inline scripts/styles,
+  all user text rendered as text), path-traversal-safe static serving.
+
+- **Maiki Energy** (`lib/energy.js`, `routes/energy.js`, migration `025_energy`): equipment (solar arrays, batteries, inverters, generator,
+  mains, EV chargers, solar water heaters, smart meters), loads with priority (essential / comfort / can wait) and smart switches, per-room
+  meters and energy savers, readings every 10 min, daily totals (source mix, self-sufficiency, green share, cost and savings, diesel,
+  CO₂ emitted and avoided, outages), events, settings (tariff, diesel price, battery reserve, load-shedding and generator thresholds,
+  grid CO₂ and renewable share). Until hardware is connected, readings come from a deterministic simulator driven by the equipment
+  and the rooms board; `physics()` is pure and unit-tested (energy balance, reserve, shedding order, generator). Automatic load shedding
+  in outages; mains lost / shedding / restored go to managers' and admins' messages; battery low or a blackout raises a P1 power ticket,
+  a hot inverter a P3, equipment set to fault/offline a P2/P3. Permissions `energy.view` (manager, technician), `energy.control`
+  (manager), `energy.setup` (admins; needs a fresh sign-in check). Every table is property-scoped under row-level security.
+  `GET /v1/properties/:id/energy` (+ `/history`, `/days`, `/events`, `/loads`, `/rooms`, `/assets`), `POST …/loads`, `…/loads/typical`,
+  `/v1/energy/loads/:id/switch`, `…/rooms/saver`, `…/assets`, `…/settings`, `…/panels-cleaned`, `…/insights/:key/ticket`, `GET /v1/energy/portfolio`.
+- **Maiki Media / IPTV** (`lib/media.js`, `routes/media.js`, migration `026_media`): the property's own TV channels from files kept on the
+  premises (until a Jellyfin or Plex server is added). **Library**: the media folder is scanned (no symlinks, 5 levels, 5000 files); kinds
+  are guessed from names and folders (`Adverts/` → advert, `S01E02` → episode, `Title (2021)` → film); lengths are read from the MP4
+  (`mvhd`) or WebM header, so no ffmpeg is needed; MKV/AVI/MOV are listed as "needs converting to MP4". Uploads come in 8 MB chunks
+  (`start → chunk?offset= … → finish`), are typed by their first bytes, hashed and stored under `uploads/media/`. Files play only through
+  **signed, expiring links** (`/v1/media/file/:id?e=&s=`, HMAC, with Range/206 for seeking). **Channels** (TV or signage) loop a playlist;
+  **programmes** are fixed times on set weekdays; **advert campaigns** (dates, channels, weight) fill breaks every `ad_every_min`; the
+  running order is computed from the clock (East Africa Time), so every TV agrees without a scheduler. **Screens** pair with a 6-digit
+  code (`POST /v1/tv/pair` → staff `POST …/media/screens {code}` → `POST /v1/tv/pair/poll` hands a `scr_` key over once; only its SHA-256
+  is stored); a screen key (`X-Maiki-Screen`) reaches only `/v1/tv/*` for its own property. Room TVs show a welcome page (with Wi-Fi) and
+  let guests switch TV channels unless locked; they feed the room's TV status on the Rooms board. The media overview also lists
+  **every room's TV** (`roomTvs`: rooms joined to their `room_devices` TV row, with any paired screens; `roomTvsConnected` / `roomTvsTotal`),
+  so rooms appear in TV & media before anyone pairs them, and the Media page refreshes on room events too. **Announcements** and **ticker** lines
+  go to all screens, some places or chosen screens. TVs report advert plays (proof of play, de-duplicated) for the Adverts tab.
+  Permissions `media.view` (manager, front desk), `media.manage` (manager), `media.setup` (admins, fresh sign-in: pairing, removing
+  screens, the folder). `scripts/make-demo-media.js` makes the demo films (needs Playwright).
+- **Maiki Vision / CCTV** (`lib/vision.js`, `routes/vision.js`, migrations `027_vision`, `028_camera_ticket`): cameras in shared areas only
+  (no guest-room zone). Real cameras are generic IP cameras read by their **snapshot address** (Hikvision `/ISAPI/Streaming/channels/101/picture`,
+  Dahua `/cgi-bin/snapshot.cgi`, …) with Basic or Digest sign-in, fetched by the server: private addresses only (10/8, 172.16/12,
+  192.168/16, 100.64/10, fc00::/7; never 169.254 or public), the resolved address pinned, redirects not followed, 5 s and 8 MB limits.
+  Address, user and password are sealed with the master key and never sent back; a saved sign-in is only ever sent to the camera's own
+  address (changing the address needs the password typed again). One fetch serves all viewers for 0.8 s. Demo cameras
+  draw a moving scene that follows the clock. **Events**: offline / back online and snapshots for every camera; movement, people,
+  vehicles and after hours (critical, in watched areas) come from demo cameras only for now (no detection on snapshot cameras yet), snapshots (real pictures kept with a SHA-256, refused if changed on disk); acknowledge, "mark all seen", raise a CCTV
+  ticket. A real camera dark for `offline_ticket_min` gets one P2 monitoring ticket; two or more real cameras (and a third of them) dark within 5 minutes
+  raise the `cctv_blackout` threat (MITRE TA0005, defence evasion) and tell the managers. Every look at a camera is in the **viewing
+  log** (once per 10 minutes per person and camera) and the audit log. Pictures are served with a sandboxing CSP (`default-src 'none'; sandbox`). Staff see ticket numbers and names, never internal ids.
+  Demo cameras' planned outages never raise a ticket, alert or threat. Permissions
+  `vision.view` and `vision.events` (manager), `vision.setup` (admins: cameras, settings and the viewing log; adding or changing anything needs a fresh sign-in).
+
+## PostgreSQL
+Tested on PostgreSQL 16 with the bundled test client (`db/pgmini.js`: trust/md5 auth, no TLS, no SCRAM) against all 270 checks.
+For production use the standard driver:
+1. `pg` is already a dependency of this workspace (installed by `npm install` at the repository root), and the server uses it automatically.
+2. Create a database and apply the base schema: `psql -f db/schema.postgres.sql`.
+3. Start with `DB_DRIVER=postgres DATABASE_URL=postgresql://user:pass@host/db`. Migrations 002-007 apply themselves, each in one transaction.
+To run the suite on your own Postgres: `server/scripts/pg-fresh.sh <dbname>` creates a fresh database (set `PGHOST/PGPORT/PGUSER`, and `PG_TEST_URL`), then `npm run test:pg`.
+The pg driver path (`pg` package, TLS, SCRAM) is the one thing I could not run here; the SQL, migrations and application logic are what was tested.
+
+## Known limits (honest list)
+- Sign-outs, step-up freshness and the connection cap are per server process: the token version is stored in the database, but with several processes behind a balancer the others only see a bump when they reload the account (restart). Use one process, or add a shared cache, before scaling out.
+- Rate limits and guest-code attempt counters live in memory (reset on restart; per process).
+- Real SMS/WhatsApp delivery is tested against mock providers only. You need provider accounts, an approved WhatsApp template, and a live test.
+- MFA enrolment shows the key and an `otpauth://` link, not a QR image.
+- Technician offline mode saves actions (note, status, resolve) and re-sends them; if someone else changed the ticket meanwhile, the server may refuse the replay and the app says so. It does not sync a full offline copy of the database.
+- A property that loses internet cannot reach the central service desk until the link returns (local work continues). Edge-to-cloud sync is not built.
+- Energy readings are simulated; no inverter or meter protocol (Modbus, SunSpec, vendor clouds) is connected yet, and load and room switching changes Maiki's records only, not real relays.
+- Not built: on-call rotations and business-hours deadlines, hash-chained audit log, per-tenant encryption keys, data-retention purge, payment webhook source verification beyond the HMAC already there, listing/inviting users (accounts are seeded).

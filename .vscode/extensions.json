@@ -1,0 +1,10 @@
+{
+  "recommendations": [
+    "dbaeumer.vscode-eslint",
+    "esbenp.prettier-vscode",
+    "bradlc.vscode-tailwindcss",
+    "qwtel.sqlite-viewer",
+    "humao.rest-client",
+    "EditorConfig.EditorConfig"
+  ]
+}

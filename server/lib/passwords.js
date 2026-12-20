@@ -57,8 +57,7 @@ function choiceProblem(pw, user = {}) {
 
 /** True when `pw` matches the current hash or one of the account's recent password hashes. */
 async function reused(pw, hashes) {
-  for (const h of hashes) if (h && (await S.verifyPassword(pw, h))) return true;
-  return false;
+  return (await Promise.all(hashes.filter(Boolean).map((h) => S.verifyPassword(pw, h)))).some(Boolean);
 }
 
 module.exports = { choiceProblem, reused, core };

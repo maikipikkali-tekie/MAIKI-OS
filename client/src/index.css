@@ -646,3 +646,5 @@ html[data-motion="off"] .flow-line, html[data-motion="off"] .flow-dots { animati
 @keyframes cine-savebar-in { from { transform: translateY(8px); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .cine-savebar { animation: none; } }
 @media (max-width: 1023px) { .cine-savebar { bottom: 5.5rem; } }
+/* let editor rows shrink to fit a phone */
+.cine-edit-fields > * { min-width: 0; }

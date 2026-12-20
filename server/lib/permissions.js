@@ -9,6 +9,7 @@
 // so nobody can lock admins out or quietly give themselves the keys.
 // Ticket *work* (queue, status, assign, escalate) is not here: it follows support-team membership.
 const db = require("../db/connection");
+const modules = require("./modules");
 
 const EDITABLE_ROLES = ["manager", "frontdesk", "housekeeping", "technician"];
 const ALL_ROLES = ["admin", ...EDITABLE_ROLES];
@@ -63,7 +64,9 @@ const CATALOG = [
   ["users.manage", "Platform", "Add people and change their accounts", "Create accounts, change role or property, switch an account off.", [], true],
   ["users.help", "Platform", "Reset someone's password or authenticator", "Help a person who is locked out.", [], true],
   ["alerts.manage", "Platform", "See and run the alert outbox, and the deadline check", "SMS / WhatsApp delivery and the SLA sweep.", [], true],
-].map(([key, group, label, description, defaults, adminOnly]) => ({ key, group, label, description, defaults, adminOnly: !!adminOnly }));
+].map(([key, group, label, description, defaults, adminOnly]) => ({ key, group, label, description, defaults, adminOnly: !!adminOnly }))
+  // a module paused on this deployment (MAIKI_MODULES_OFF) has no permissions, so nobody can reach it and no app shows it
+  .filter((p) => { const m = modules.ofPermission(p.key); return !m || modules.on(m); });
 
 const BY_KEY = new Map(CATALOG.map((p) => [p.key, p]));
 

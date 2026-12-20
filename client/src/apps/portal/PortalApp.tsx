@@ -132,7 +132,8 @@ function Portal({ me, isSupport, pid, properties, setPid, reloadProperties, fac,
     me, setMe, isSupport, fac, pid, properties, setPid, reloadProperties, openChangePassword,
     propertyName: me.propertyId ? me.propertyName : properties.find((p) => p.id === pid)?.name || null,
     // The server's list already leaves out the super-admin-only powers for a property admin.
-    can: (p: Permission) => !!me.superAdmin || (me.permissions || []).includes(p),
+    // the server's list is the truth: it already gives the super admin everything, minus modules paused on this deployment
+    can: (p: Permission) => (me.permissions || []).includes(p),
     setFacilities: (list) => setFac(facilityMap(list)),
   }), [me, setMe, isSupport, fac, setFac, pid, properties, setPid, reloadProperties, openChangePassword]);
 

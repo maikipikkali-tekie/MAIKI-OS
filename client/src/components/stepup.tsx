@@ -3,7 +3,8 @@
 // portal; the API client calls it and retries the action when it resolves true.
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ShieldCheck } from "lucide-react";
-import { ApiError, post, setStepUpHandler, setToken } from "../api/client";
+import { ApiError, errText, post, setStepUpHandler, setToken } from "../api/client";
+import { PasswordInput } from "./password";
 import { Button, Input, Label } from "./ui";
 
 export function StepUpDialog() {
@@ -38,7 +39,7 @@ export function StepUpDialog() {
       finish(true);
     } catch (err) {
       if (err instanceof ApiError && err.code === "code_required") { setNeedCode(true); setError(null); }
-      else setError(err instanceof Error ? err.message : "That did not work");
+      else setError(errText(err));
     } finally { setBusy(false); }
   }
 
@@ -52,7 +53,7 @@ export function StepUpDialog() {
         </div>
         <p className="mb-4 text-[13px] text-mute">This is a sensitive change. Enter your password{needCode ? " and the code from your authenticator app" : ""} to continue.</p>
         <Label htmlFor="stepup-pw">Password</Label>
-        <Input id="stepup-pw" type="password" autoComplete="current-password" autoFocus value={password} onChange={(e) => setPassword(e.target.value)} required />
+        <PasswordInput id="stepup-pw" autoComplete="current-password" autoFocus value={password} onChange={(e) => setPassword(e.target.value)} required />
         {needCode && (
           <div className="mt-3">
             <Label htmlFor="stepup-code">Authenticator code</Label>

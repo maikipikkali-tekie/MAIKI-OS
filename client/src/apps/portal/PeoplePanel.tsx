@@ -110,7 +110,7 @@ export function PeoplePanel() {
               </div>
               <div className="flex w-full flex-wrap gap-1.5 sm:w-56">
                 {u.disabled ? <StatusPill tone="red">Switched off</StatusPill> : <StatusPill tone="green">Active</StatusPill>}
-                {u.mustChangePassword && !u.disabled && <StatusPill tone="amber">New password due</StatusPill>}
+                {u.mustChangePassword && !u.disabled && (u.tempPasswordExpired ? <StatusPill tone="red">Temporary password expired</StatusPill> : <StatusPill tone="amber">New password due</StatusPill>)}
                 {u.locked && <StatusPill tone="red">Locked</StatusPill>}
                 {u.mfa && <StatusPill tone="aqua">2-step</StatusPill>}
               </div>
@@ -156,7 +156,7 @@ function SecretBox({ secret, onClose }: { secret: Secret; onClose: () => void })
       <div className="flex items-start justify-between gap-3">
         <div>
           <b>{secret.title}</b>
-          <p className="text-[13px] text-mute">Give these to the person in private. The password is shown only now; they choose their own at first sign-in.</p>
+          <p className="text-[13px] text-mute">Give these to the person in private. The password is shown only now and works for a few days; they choose their own at first sign-in.</p>
         </div>
         <Button variant="subtle" size="sm" onClick={onClose} aria-label="Close"><X className="size-4" /></Button>
       </div>

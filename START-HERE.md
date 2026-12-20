@@ -41,10 +41,12 @@ The terminal prints the links and a guest room code.
 | New property checklist | **Overview** shows what a new property still needs (rates, rooms, staff, a first guest code…), and **Admin → Properties** shows it per property. |
 | Separate properties | Switch between Kilimani and WaterVibe with **Viewing property**: each shows only its own rooms, tickets, facilities, prices and payments. The separation is enforced by the database itself (row-level security), not only by the pages. |
 | Admin › People | As **Platform Admin**: **Add person** (name, role, property), copy the one-time password; edit role or property, issue a new password, **Switch off** an account (signed out at once), **Sign out** a person on every device (lost phone, left the job). |
+| Admin › Teams | Below People: each support team with its people and **Lead**. **Add someone…** offers only who fits (technicians for the central L1/L2/L3 teams, the property's own staff for its on-site team); **Make lead**, or remove (their open tickets go back to the team's queue). A property admin sees only their own on-site team. |
 | Cleaning | As **Grace (Housekeeping)**: rooms to clean (guests arriving soonest first) with **Start** and **Done**, daily service for occupied rooms, and facilities. Everyone sees who cleaned what and when. |
 | Prices & setup | As **Platform Admin**: **Add room type** (name, beds, guests, size, price per night, what the rooms come with), then **Add room** (number, type, floor read from the number, devices); the room appears on the board, empty and ready to book. Delete a type once no rooms use it. Change each room type's **price per night** (shows the change in % and asks twice for very big changes), set facility prices (**Free** or **Guests pay**: KES and per visit / person / hour / day / night / kg / item), **Add facility**, **Edit**, **Remove** (hidden but kept; refused while it has open tickets) and **Restore**. Admins can give this to managers under Roles & access. |
 | Roles & access | As **Platform Admin**: a grid of what each role (Manager, Front desk, Housekeeping, Technician) may see and do. Flip a switch, review, **Save changes**; it applies at once and is audited. Admin and Guest are fixed. Sign in as **Grace (Housekeeping)** to see a smaller menu: no Network, no guest codes. |
 | Audit & security | Sign in as **Platform Admin**. At the top, **Threats**: a live threat level, each attacker's **attack path** along the MITRE ATT&CK kill chain (how far they got, what usually comes next, what to do now), detections with their ATT&CK technique, and blocked addresses. Attackers guessing passwords or guest codes are blocked for 30 minutes automatically; **Block address**, **Unblock**, **Switch off** an account, **Acknowledge** or **Resolve** from here. Below: every sensitive action with the exact time, the person, what changed and the machine it came from (device, network address, device ID). Filter by period, category, person or address; failed sign-ins are flagged red; **Export CSV**; **Verify integrity** re-checks the audit trail's hash chain and names the first entry that was edited or removed. |
+| Forgot password? | On the sign-in page: your user ID, the 6-digit code from your authenticator app and one saved recovery code let you choose a new password. No authenticator? An admin gives you a temporary password under People; it works for 7 days. |
 | My account | **Sign out all my devices** ends every sign-in of yours at once (this one too). Changing your password does the same for your other devices. Passwords attackers try first, your name or user ID, and your last 5 passwords are refused. |
 | Confirm it's you | Signed in with a password, the most dangerous admin changes (people, password resets, role permissions, unblocking, prices & setup) ask for your password again (and your authenticator code) if you last proved it more than 5 minutes ago. The one-click demo sign-in skips this. |
 | Live | Open the same page in two windows (say **Rooms** as Amina and **Cleaning** as Grace). Mark a room clean in one: the other shows it within a second, marked **Live**. A new urgent ticket pops up as a message with **Open**. |
@@ -103,7 +105,7 @@ maiki-os/
 | Command | What it does |
 |---|---|
 | `npm run dev:reset` | wipe the local data and start fresh |
-| `npm test` | 1217 automated API checks |
+| `npm test` | 1369 automated API checks |
 | `npm run build` | build the web apps into `client/dist` |
 | `npm start` | build, then run like a real server: everything on http://localhost:4000 |
 | `npm run browsers`, then `npm run test:ui` | browser checks (installs Chromium once) |
@@ -123,7 +125,7 @@ technician and guest headers, and on the sign-in page). The choice is kept per b
 `border-edge/10` …) rather than fixed ones like `white/10`.
 
 ## 7. Be aware
-- **Demo mode is for your computer only**: anyone can click a name and sign in. A real server runs `npm start` without `MAIKI_DEV_LOGIN` and with strong secrets (see `server/README.md`).
+- **Demo mode is for your computer only**: anyone can click a name and sign in. A real server follows [`DEPLOY.md`](DEPLOY.md): `NODE_ENV=production`, PostgreSQL and strong secrets. It refuses to start with demo sign-in on, and a new database starts clean (only the platform admin, no demo property). For the pilot, TV & media and CCTV are paused with `MAIKI_MODULES_OFF=media,vision`. To let testers reach the test VM over the internet, see "Test on the internet from the VM" there; if your own address gets blocked after failed sign-ins, see "Blocked?"; if the VM has no internet, see "VM has no internet?".
 - Room device status (lock, TV, Wi-Fi) is sample data until it's connected to the MikroTik and access points.
 - Payments (M-Pesa, Airtel) and network failover are simulated.
 - **Energy readings are simulated** from each property's equipment, loads and rooms (sun, Nairobi rainy seasons, dust, mains outages) until the inverters and meters are connected. The first visit to Energy fills in 90 days of history, which takes a few seconds.

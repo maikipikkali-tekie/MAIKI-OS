@@ -1,0 +1,49 @@
+# Maiki OS on one server: the app behind Caddy (HTTPS). See DEPLOY.md.
+#   cd deploy && cp .env.production.example .env.production      (fill it in)
+#   docker compose --env-file .env.production up -d --build
+# With a managed PostgreSQL, point DATABASE_URL at it. For a staging box with its own database add the profile
+# (and DATABASE_URL=postgresql://maiki_app:<MAIKI_APP_PASSWORD>@db:5432/maiki?sslmode=disable):
+#   docker compose --env-file .env.production --profile local-db up -d --build
+# --env-file fills in the ${...} below; only the app container gets the whole file.
+services:
+  app:
+    build: { context: .., dockerfile: Dockerfile }
+    image: maiki-os:latest
+    restart: always
+    env_file: .env.production
+    volumes:
+      - maiki-data:/data            # ticket photos, push keys (back this up)
+    expose: ["4000"]
+    # one copy only: live updates, timers and rate limits are kept in this process
+
+  caddy:
+    image: caddy:2-alpine
+    restart: always
+    ports: ["80:80", "443:443", "443:443/udp", "127.0.0.1:8088:8088"]   # 8088: go-online.sh, this machine only
+    environment:
+      MAIKI_DOMAIN: ${MAIKI_DOMAIN:?set MAIKI_DOMAIN, e.g. maiki.example.co.ke}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on: [app]
+
+  db:
+    profiles: ["local-db"]
+    image: postgres:16-alpine
+    restart: always
+    environment:
+      POSTGRES_DB: maiki
+      POSTGRES_USER: maiki_owner
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      MAIKI_APP_PASSWORD: ${MAIKI_APP_PASSWORD:-}
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - ../server/db/schema.postgres.sql:/maiki/schema.postgres.sql:ro
+      - ./pg-init.sh:/docker-entrypoint-initdb.d/10-maiki.sh:ro
+
+volumes:
+  maiki-data:
+  caddy-data:
+  caddy-config:
+  pg-data:

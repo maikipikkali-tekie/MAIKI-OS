@@ -13,3 +13,9 @@ server/test_push-vapid.json
 server/test_*.db*
 server/uploads/
 server/test_*-uploads/
+# production settings hold secrets; only the example belongs in git
+deploy/.env*
+!deploy/.env.production.example
+
+# local record written by deploy/fix-vm-network.ps1 (addresses of this PC)
+deploy/fix-vm-network.log

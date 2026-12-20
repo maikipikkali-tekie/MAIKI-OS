@@ -1,0 +1,23 @@
+# Keep databases, uploads, keys, secrets and local tooling out of the image
+**/node_modules
+client/dist
+.git
+.claude
+.fallow
+.vscode
+.env
+**/.env
+deploy/.env*
+!deploy/.env.production.example
+*.db
+*.db-*
+server/db/backups
+server/db/dev-guest-code.txt
+server/.maiki-dev-key
+server/.maiki-vapid.json
+server/*-vapid.json
+server/uploads
+server/test_*
+server/test-*
+server/media
+graphify-out

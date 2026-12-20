@@ -5,7 +5,7 @@
 // Usage: node --no-warnings test/test_energy.js
 const http = require("http");
 const path = require("path");
-const { spawn } = require("child_process");
+const { spawn, execFileSync } = require("child_process");
 const TD = require("../lib/testdb");
 const ROOT = path.join(__dirname, "..");
 process.chdir(ROOT);
@@ -22,6 +22,11 @@ const call = (method, p, body, token) => new Promise((resolve, reject) => {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const K = "/v1/properties/prop_kilimani";
 let srv;
+/** Set the battery level the next step starts from: after a sunny day it is nearly full, and would never reach the shedding level here. */
+function setBattery(pct) {
+  execFileSync("node", ["--no-warnings", "-e", `const db=require('./db/connection'),tenant=require('./lib/tenant');
+    tenant.system(()=>db.run("UPDATE energy_readings SET soc_pct = ? WHERE property_id = 'prop_kilimani'",[${Number(pct)}])).then(()=>process.exit(0),(e)=>{console.error(e.message);process.exit(1)})`], { env: ENV, cwd: ROOT, stdio: ["ignore", "ignore", "inherit"] });
+}
 
 (async () => {
   // ================= the simulator on its own
@@ -169,7 +174,10 @@ let srv;
 
   // ---- a live outage (mains forced off for live steps): shed, alerts
   let shed = null;
-  for (let i = 0; i < 30 && !shed; i++) { await sleep(500); const x = (await call("GET", `${K}/energy`, null, mgr)).j; if (x.shedNow && x.shedNow.length) shed = x; }
+  for (let i = 0; i < 30 && !shed; i++) {
+    if (i % 10 === 0) try { setBattery(60); } catch { /* the database was busy: tried again in 5 s */ }
+    await sleep(500); const x = (await call("GET", `${K}/energy`, null, mgr)).j; if (x.shedNow && x.shedNow.length) shed = x;
+  }
   T("mains off and the battery under the shedding level: flexible loads switch off by themselves", !!shed, shed ? shed.shedNow.join(", ") : "");
   if (shed) {
     T("only smart flexible (and comfort) loads, never essential ones", shed.shedNow.includes("Pool pump") && !shed.shedNow.includes("Kitchen") && !shed.shedNow.includes("Lifts"));

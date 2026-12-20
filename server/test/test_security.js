@@ -3,12 +3,12 @@
 // Attacker addresses are simulated with X-Forwarded-For, which the server trusts from loopback only.
 // Usage: node --no-warnings test/test_security.js
 const http = require("http");
-const { spawn } = require("child_process");
+const { spawn, execFileSync } = require("child_process");
 const TD = require("../lib/testdb");
 const ROOT = require("path").join(__dirname, "..");
 process.chdir(ROOT);
 const PORT = 4300;
-const ENV = { ...process.env, ...TD.fresh("test_security"), PORT: String(PORT), MAIKI_DEV_LOGIN: "1", MAIKI_NOTIFY_INTERVAL_MS: "3600000", MAIKI_API_RATE: "5000", MAIKI_LOGIN_RATE: "5000" };
+const ENV = { ...process.env, ...TD.fresh("test_security"), PORT: String(PORT), MAIKI_DEV_LOGIN: "1", MAIKI_NOTIFY_INTERVAL_MS: "3600000", MAIKI_API_RATE: "5000", MAIKI_LOGIN_RATE: "5000", MAIKI_NEVER_BLOCK: "198.18.0.0/24, 192.0.2.120" };
 let pass = 0, fail = 0;
 const T = (n, c, x = "") => { c ? pass++ : fail++; console.log(`${c ? "PASS" : "FAIL"}  ${n}${x ? "  " + x : ""}`); };
 const call = (method, p, body, token, headers = {}) => new Promise((resolve, reject) => {
@@ -66,6 +66,8 @@ const dataUrl = (buf, mime = "image/jpeg") => `data:${mime};base64,${buf.toStrin
   const big = Buffer.concat([jpegWithGps().subarray(0, 2), Buffer.alloc(3.2 * 1024 * 1024, 1)]);
   T("a photo over 3 MB is refused (413)", (await call("POST", `/v1/tickets/${tid}/photos`, { image: dataUrl(big) }, mgr)).s === 413);
   T("other requests keep the small 100 KB body limit", (await call("POST", `/v1/tickets/${tid}/comments`, { body: "x".repeat(150 * 1024) }, mgr)).s === 413);
+  const bigOnes = []; for (let i = 0; i < 30; i++) bigOnes.push(await call("POST", `/v1/tickets/${tid}/comments`, { body: "x".repeat([150, 1000, 4000][i % 3] * 1024) }, mgr).then((x) => x.s, (e) => e.code));
+  T("and the sender always gets that answer, never a cut connection", bigOnes.every((x) => x === 413), [...new Set(bigOnes)].join(","));
 
   // guest photos
   r = await call("POST", `${P}/rooms/204/access-code`, { hours: 24 }, front);
@@ -91,7 +93,22 @@ const dataUrl = (buf, mime = "image/jpeg") => `data:${mime};base64,${buf.toStrin
   for (const u of ["u_frontdesk", "u_manager", "u_admin"]) await call("POST", "/v1/auth/login", { userId: u, password: "Winter2026!" }, null, from(spray));
   r = await call("GET", "/v1/health", null, null, from(spray));
   T("password spraying from one address gets it blocked automatically", r.s === 403 && r.j.error === "ip_blocked", r.s);
+  T("the refusal says when the block ends", typeof r.j.until === "string" && new Date(r.j.until).getTime() > Date.now() + 25 * 60000 && r.j.detail.includes(r.j.until), JSON.stringify(r.j));
   T("other addresses are unaffected", (await call("GET", "/v1/health", null, null, from("203.0.113.8"))).s === 200);
+  // MAIKI_NEVER_BLOCK: the owner's own addresses are never blocked automatically, but the attack is still raised
+  const own = "198.18.0.5";
+  for (const u of ["u_ghost_a", "u_ghost_b", "u_ghost_c"]) await call("POST", "/v1/auth/login", { userId: u, password: "Winter2026!" }, null, from(own)); // made-up IDs: real accounts would lock
+  T("spraying from an exempt address (a listed range) blocks nothing", (await call("GET", "/v1/health", null, null, from(own))).s === 200);
+  T("...but is still raised as an alert", ((await call("GET", "/v1/security/threats", null, admin)).j.alerts || []).some((a) => a.kind === "password_spray" && a.ip === own));
+  { const near = "198.18.1.5"; // just outside the range
+    for (const u of ["u_ghost_a", "u_ghost_b", "u_ghost_c"]) await call("POST", "/v1/auth/login", { userId: u, password: "Winter2026!" }, null, from(near));
+    T("an address outside the exempt range is still blocked", (await call("GET", "/v1/health", null, null, from(near))).s === 403); }
+  r = await call("POST", "/v1/security/blocks", { ip: "192.0.2.120", minutes: 60, reason: "exempt, but blocked by hand" }, admin);
+  T("an admin can still block an exempt address by hand", r.s === 201 && (await call("GET", "/v1/health", null, null, from("192.0.2.120"))).s === 403);
+  await call("POST", "/v1/security/unblock", { ip: "192.0.2.120" }, admin);
+  { const out = execFileSync("node", ["--no-warnings", "-e", "const t=require('./lib/threats');console.log(['192.168.144.1','172.28.240.1','10.0.0.9','fd00::1','41.90.64.10','100.101.1.1'].map(t.exempt).join())"],
+      { env: { ...ENV, MAIKI_NEVER_BLOCK: "private" }, cwd: ROOT }).toString().trim().split("\n").pop();
+    T("\"private\" covers the private networks and nothing public", out === "true,true,true,true,false,false", out); }
   let o = (await call("GET", "/v1/security/threats", null, admin)).j;
   const sprayAlert = (o.alerts || []).find((a) => a.kind === "password_spray" && a.ip === spray);
   T("the spray is an alert mapped to MITRE ATT&CK T1110.003 (credential access)", !!sprayAlert && sprayAlert.technique === "T1110.003" && sprayAlert.tactic === "credential_access" && sprayAlert.tacticId === "TA0006");
@@ -121,7 +138,11 @@ const dataUrl = (buf, mime = "image/jpeg") => `data:${mime};base64,${buf.toStrin
   const pr = "203.0.113.80";
   const mgrP = await tok("u_manager", from(pr));
   for (let i = 0; i < 10; i++) await call("GET", "/v1/security/threats", null, mgrP, from(pr));
-  o = (await call("GET", "/v1/security/threats", null, admin)).j;
+  for (let i = 0; i < 20; i++) { // the alert is saved just after the refused answer goes out
+    o = (await call("GET", "/v1/security/threats", null, admin)).j;
+    if (o.alerts.some((a) => a.kind === "probing" && a.ip === pr)) break;
+    await new Promise((done) => setTimeout(done, 100));
+  }
   T("a burst of refused requests is flagged as probing (T1595, reconnaissance)", o.alerts.some((a) => a.kind === "probing" && a.ip === pr && a.tactic === "reconnaissance"));
 
   // privilege changes

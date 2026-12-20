@@ -57,17 +57,22 @@ const SEED_MEMBERS = [
   ["team_site_kilimani", "u_manager", 1],
 ];
 
-async function seedSupportIfEmpty() {
+/**
+ * The support desk's set-up: the central L1/L2/L3 teams, SLA deadlines and the ticket counter. The demo (default)
+ * also gets sample service-desk people and Kilimani's site team; a clean production start ({ demo: false }) gets
+ * only the set-up, and real people are added from the People page.
+ */
+async function seedSupportIfEmpty({ demo = true } = {}) {
   const exists = await db.get("SELECT COUNT(*) AS c FROM support_teams");
   if (Number(exists.c) > 0) return false;
-  for (const u of SEED_USERS) {
+  if (demo) for (const u of SEED_USERS) {
     if (!(await repo.findUser(u[0]))) await db.run("INSERT INTO users (id, role, name, property_id) VALUES (?, ?, ?, ?)", u);
   }
-  for (const t of SEED_TEAMS) await db.run("INSERT INTO support_teams (id, name, kind, tier, property_id) VALUES (?, ?, ?, ?, ?)", t);
+  for (const t of SEED_TEAMS.filter((x) => demo || !x[4])) await db.run("INSERT INTO support_teams (id, name, kind, tier, property_id) VALUES (?, ?, ?, ?, ?)", t);
   for (const p of SEED_SLA) await db.run("INSERT INTO sla_policies (priority, response_minutes, resolve_minutes) VALUES (?, ?, ?)", p);
-  for (const m of SEED_MEMBERS) await db.run("INSERT INTO team_members (team_id, user_id, is_lead) VALUES (?, ?, ?)", m);
+  if (demo) for (const m of SEED_MEMBERS) await db.run("INSERT INTO team_members (team_id, user_id, is_lead) VALUES (?, ?, ?)", m);
   await db.run("INSERT INTO counters (name, value) VALUES ('ticket', 1000)");
-  console.log("[db] seeded support teams, SLA policies, service-desk staff");
+  console.log(demo ? "[db] seeded support teams, SLA policies, service-desk staff" : "[db] set up the support desk (teams and SLA deadlines; add its people from the People page)");
   return true;
 }
 
@@ -85,6 +90,73 @@ async function listTeams() {
 async function getTeam(teamId) { return db.get("SELECT * FROM support_teams WHERE id = ?", [teamId]); }
 async function isMember(teamId, userId) {
   return !!(await db.get("SELECT 1 AS x FROM team_members WHERE team_id = ? AND user_id = ?", [teamId, userId]));
+}
+
+// ------------------------------------------------------------ team membership (Admin › People › Teams)
+// Central teams (L1 service desk, L2 engineers, L3 platform) are Maiki's own technicians: joining one lets the person
+// work tickets at every property. A property's on-site team is that property's own manager, front desk and housekeeping.
+// A lead assigns work to the others and gets the escalations and deadline warnings, so a team with people keeps a lead.
+const SITE_ROLES = ["manager", "frontdesk", "housekeeping"];
+
+/** Why this person cannot be in this team (a sentence for the admin), or null when they can. */
+function whyNotMember(team, user) {
+  if (!user || user.role === "guest") return "unknown person";
+  if (user.disabled_at) return `${user.name}'s account is switched off`;
+  if (team.kind === "central") return user.role === "technician" ? null : "only Maiki technicians (service desk and engineers) join the central teams";
+  if (!SITE_ROLES.includes(user.role)) return "only the property's manager, front desk and housekeeping join its on-site team";
+  return user.property_id === team.property_id ? null : "that person works at another property";
+}
+
+async function membersOfTeam(teamId) {
+  return db.all("SELECT m.user_id, m.is_lead, u.name FROM team_members m JOIN users u ON u.id = m.user_id WHERE m.team_id = ?", [teamId]);
+}
+
+/** Refuses a change that would leave people in the team without a lead. */
+function keepsALead(members, change) {
+  const after = change(members.map((m) => ({ user_id: m.user_id, is_lead: Number(m.is_lead) === 1 })));
+  if (after.length && !after.some((m) => m.is_lead)) throw new HttpError(409, "needs_lead", "make someone else the team lead first: a team with people needs a lead for escalations");
+}
+
+/** Adds someone to a team, or changes whether they lead it. Returns what changed: "added", "lead", or null. */
+async function setMember(team, user, lead) {
+  const why = whyNotMember(team, user);
+  if (why) throw new HttpError(400, "invalid_request", why);
+  const members = await membersOfTeam(team.id);
+  const was = members.find((m) => m.user_id === user.id);
+  const wantLead = lead === undefined ? (was ? Number(was.is_lead) === 1 : !members.some((m) => Number(m.is_lead) === 1)) : !!lead;
+  if (was && (Number(was.is_lead) === 1) === wantLead) return null;
+  keepsALead(members, (ms) => (was ? ms.map((m) => (m.user_id === user.id ? { ...m, is_lead: wantLead } : m)) : [...ms, { user_id: user.id, is_lead: wantLead }]));
+  if (was) await db.run("UPDATE team_members SET is_lead = ? WHERE team_id = ? AND user_id = ?", [wantLead ? 1 : 0, team.id, user.id]);
+  else await db.run("INSERT INTO team_members (team_id, user_id, is_lead) VALUES (?, ?, ?)", [team.id, user.id, wantLead ? 1 : 0]);
+  await userstate.loadTeams(); // central membership decides which properties a person reaches: take effect now
+  return was ? "lead" : "added";
+}
+
+/** Takes someone out of a team. Their open tickets in that team go back to the team's queue. Returns how many. */
+async function removeMember(team, userId, actorId, { force = false } = {}) {
+  const members = await membersOfTeam(team.id);
+  const was = members.find((m) => m.user_id === userId);
+  if (!was) return null;
+  if (!force) keepsALead(members, (ms) => ms.filter((m) => m.user_id !== userId));
+  await db.run("DELETE FROM team_members WHERE team_id = ? AND user_id = ?", [team.id, userId]);
+  const open = await db.all(`SELECT id, status FROM tickets WHERE team_id = ? AND assignee_id = ? AND status IN (${OPEN.map(() => "?").join(",")})`, [team.id, userId, ...OPEN]);
+  for (const t of open) {
+    await touch(t.id, { assignee_id: null, ...(t.status === "assigned" ? { status: "new" } : {}) });
+    await addEvent(t.id, actorId, "assigned", "internal", `${was.name} left ${team.name}; the ticket is back in the team's queue`, { teamId: team.id, assigneeId: null, leftTeam: userId });
+  }
+  await userstate.loadTeams();
+  return { name: was.name, handedBack: open.length };
+}
+
+/** After a role or property change: leave every team the person no longer qualifies for. Returns the team names. */
+async function pruneMemberships(user, actorId) {
+  const left = [];
+  for (const m of await membershipsOf(user.id)) {
+    const team = await getTeam(m.team_id);
+    // A switched-off account keeps its places (switching it back on restores the person); only role/property count here.
+    if (team && whyNotMember(team, { ...user, disabled_at: null })) { await removeMember(team, user.id, actorId, { force: true }); left.push(team.name); }
+  }
+  return left;
 }
 
 // What may this person do on this ticket? One function, used everywhere.
@@ -509,7 +581,7 @@ async function recall({ ticket, actor }) {
 module.exports = {
   dispatch, recall, endDispatch, progress,
   PRIORITIES, CATEGORIES, CHANNELS, STATUSES, RESOLUTION_CODES, TRANSITIONS, OPEN, AUTO_CLOSE_HOURS,
-  seedSupportIfEmpty, membershipsOf, listTeams, getTeam, accessFor,
+  seedSupportIfEmpty, membershipsOf, listTeams, getTeam, accessFor, whyNotMember, membersOfTeam, setMember, removeMember, pruneMemberships,
   createTicket, getTicket, getTicketByNumber, listTickets, timeline, shape, sortByUrgency, slaState,
   addComment, addPhoto, getAttachment, assign, changeStatus, escalate, changePriority, reopen, slaSweep, stats, raiseMonitoringTicket,
 };

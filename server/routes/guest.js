@@ -55,7 +55,7 @@ async function startSession(req, res, params, body) {
 }
 async function checkCode(req, res, pid, body) {
   const num = V.text(String(body.roomNumber ?? ""), { field: "roomNumber", required: true, max: 8 });
-  const ip = req.socket.remoteAddress || "unknown"; const rid = roomIdOf(pid, num);
+  const ip = require("../lib/reqctx").clientIp(req); const rid = roomIdOf(pid, num);
   for (const [k, lim] of [[`gcode:${ip}:${rid}`, 8], [`gcode:room:${rid}`, 30]]) {
     const h = rl.hit(k, lim, 15 * 60 * 1000);
     if (!h.allowed) { res.setHeader("Retry-After", String(h.retryAfterSec)); throw new HttpError(429, "rate_limited", "too many attempts; ask reception for help"); }

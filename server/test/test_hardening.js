@@ -157,6 +157,18 @@ const P = "/v1/properties/prop_kilimani";
   T("password + a fresh code works", r.s === 200 && !!r.j.token);
   T("step-ups are audited", (await call("GET", "/v1/audit-log?action=auth.step_up", null, A)).j.entries.length >= 2);
 
+  // setting up an authenticator from a session: a stolen session must not be able to attach the thief's phone
+  const hkTok = (await call("POST", "/v1/auth/login", { userId: "u_housekeeping", password: PW })).j.token;
+  const hkNew = (await chg(PW, "Marble-Quiet-Ferry-36", hkTok)).j.token;
+  T("right after signing in, a person can set up an authenticator", (await call("POST", "/v1/auth/mfa/enroll", {}, hkNew)).s === 200);
+  await sleep(STEPUP_S * 1000 + 600);
+  r = await call("POST", "/v1/auth/mfa/enroll", {}, hkNew);
+  T("later the password is asked for first (428)", r.s === 428 && r.j.error === "step_up_required");
+  T("…for turning it on too", (await call("POST", "/v1/auth/mfa/confirm", { code: "123456" }, hkNew)).s === 428);
+  r = await call("POST", "/v1/auth/mfa/enroll", {}, hkTok);
+  T("a session that was ended cannot set one up at all", r.s === 401 && r.j.error === "session_revoked");
+  T("nor can a session passed off as a set-up step", (await call("POST", "/v1/auth/mfa/enroll", { setupToken: hkNew })).j.error === "signin_expired");
+
   // ================================================================ 5. session revocation
   let ft = await dev("u_frontdesk");
   r = await call("POST", "/v1/auth/signout-all", {}, ft);

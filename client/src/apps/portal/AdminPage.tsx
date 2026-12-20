@@ -9,6 +9,7 @@ import { cx, eat } from "../../lib/format";
 import { usePortal } from "./context";
 import { PeoplePanel } from "./PeoplePanel";
 import { PropertiesPanel } from "./PropertiesPanel";
+import { TeamsPanel } from "./TeamsPanel";
 import { TicketsButton } from "./TicketsDrawer";
 
 export function AdminPage() {
@@ -21,6 +22,7 @@ export function AdminPage() {
         <PageHeader eyebrow="Property admin" title="Admin" sub={`Details, tickets and people of ${propertyName || "your property"}.`} actions={<TicketsButton />} />
         <PropertiesPanel />
         <PeoplePanel />
+        <TeamsPanel />
       </>
     );
   }
@@ -57,6 +59,7 @@ function AdminTools() {
       <PageHeader eyebrow="Super admin" title="Admin" sub="Every property, its tickets, people, alerts and oversight." actions={<TicketsButton />} />
       <PropertiesPanel />
       <PeoplePanel />
+      <TeamsPanel />
       <div className="mb-4 grid gap-4 lg:grid-cols-2">
         <Card>
           <Title icon={<Timer className="size-4" />}>Deadlines</Title>

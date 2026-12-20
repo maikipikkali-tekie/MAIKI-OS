@@ -504,24 +504,26 @@ function ChannelEditor({ ch, d, items, onClose, onSaved }: { ch: TvChannel | nul
         <EditSection title="Playlist" hint={`Plays in this order, then starts again. One loop lasts ${len(total)}.`}>
           <ol className="divide-y divide-edge/10 rounded-lg border border-edge/10">
             {list.map((p, i) => { const it = byId.get(p.mediaId); return (
-              <li key={`${p.mediaId}-${i}`} className="flex items-center gap-2 px-3 py-2 text-sm">
+              <li key={`${p.mediaId}-${i}`} className="flex flex-wrap items-center gap-2 px-3 py-2 text-sm">
                 <span className="w-5 text-right text-xs tabular-nums text-mute">{i + 1}</span>
                 <div className="glance-thumb !w-14"><Artwork url={it?.playable ? it.url : null} image={!!it && isImage(it)} title={it ? it.title : "?"} at={8} /></div>
-                <span className="min-w-0 flex-1 truncate">{it ? titleOf(it) : "Removed item"}{it?.needs && <span className="ml-2 text-xs text-amber">{NEEDS[it.needs]}</span>}</span>
+                <span className="min-w-0 flex-1 basis-28 truncate">{it ? titleOf(it) : "Removed item"}{it?.needs && <span className="ml-2 text-xs text-amber">{NEEDS[it.needs]}</span>}</span>
                 {it && isImage(it) ? (
                   <Select aria-label="Seconds on screen" className="!w-24" value={String(p.secs || "")} onChange={(e) => setList(list.map((x, k) => (k === i ? { ...x, secs: e.target.value ? Number(e.target.value) : null } : x)))}>
                     <option value="">{f.imageSecs} s</option>{[5, 8, 10, 15, 20, 30, 60].map((n) => <option key={n} value={String(n)}>{n} s</option>)}
                   </Select>
                 ) : <span className="text-xs tabular-nums text-mute">{it ? len(it.durationSec) : ""}</span>}
-                <Button size="sm" variant="ghost" aria-label="Move up" disabled={i === 0} onClick={() => move(i, -1)}><ArrowUp className="size-4" /></Button>
-                <Button size="sm" variant="ghost" aria-label="Move down" disabled={i === list.length - 1} onClick={() => move(i, 1)}><ArrowDown className="size-4" /></Button>
-                <Button size="sm" variant="ghost" aria-label="Take out of the playlist" onClick={() => setList(list.filter((_, k) => k !== i))}><X className="size-4" /></Button>
+                <span className="ml-auto flex">
+                  <Button size="sm" variant="ghost" aria-label="Move up" disabled={i === 0} onClick={() => move(i, -1)}><ArrowUp className="size-4" /></Button>
+                  <Button size="sm" variant="ghost" aria-label="Move down" disabled={i === list.length - 1} onClick={() => move(i, 1)}><ArrowDown className="size-4" /></Button>
+                  <Button size="sm" variant="ghost" aria-label="Take out of the playlist" onClick={() => setList(list.filter((_, k) => k !== i))}><X className="size-4" /></Button>
+                </span>
               </li>
             ); })}
             {!list.length && <li className="px-3 py-4 text-center text-sm text-mute">Empty: this channel shows nothing until you add something.</li>}
           </ol>
           <div className="flex flex-wrap items-end gap-2">
-            <div className="min-w-56 flex-1"><Label>Add from the library</Label><Select value={pick} onChange={(e) => setPick(e.target.value)}><option value="">Choose…</option>{options.map((i) => <option key={i.id} value={i.id}>{KIND[i.kind]}: {titleOf(i)}</option>)}</Select></div>
+            <div className="min-w-0 flex-1 basis-56"><Label>Add from the library</Label><Select value={pick} onChange={(e) => setPick(e.target.value)}><option value="">Choose…</option>{options.map((i) => <option key={i.id} value={i.id}>{KIND[i.kind]}: {titleOf(i)}</option>)}</Select></div>
             <Button variant="ghost" disabled={!pick} onClick={() => { setList([...list, { mediaId: pick, secs: null }]); setPick(""); }}><Plus className="size-4" />Add</Button>
           </div>
         </EditSection>

@@ -35,7 +35,16 @@ const dev = async (u) => (await api("POST", "/v1/auth/login", { userId: u })).j.
   await fd.fill("#pw", PW0); await fd.click("button:has-text('Continue')");
   await fd.waitForSelector("text=Choose a new password");
   T("a temporary password forces a change before anything else", true);
-  await fd.fill("input[name=cur]", PW0); await fd.fill("input[name=nw]", PW1); await fd.click("button:has-text('Save')");
+  await fd.fill("input[name=cur]", PW0); await fd.fill("input[name=nw]", PW1); await fd.fill("input[name=again]", PW1 + "x"); await fd.click("button:has-text('Save')");
+  await fd.waitForSelector("text=The two new passwords are not the same");
+  T("two different new passwords are not saved", (await fd.locator("input[name=nw]").count()) === 1);
+  await fd.click(".pw-toggle >> nth=1");
+  T("the eye button shows what was typed", (await fd.locator("input[name=nw]").getAttribute("type")) === "text" && (await fd.locator("input[name=nw]").inputValue()) === PW1 && (await fd.locator("input[name=cur]").getAttribute("type")) === "password");
+  // this used to drop the person back at the sign-in page, as if the new password had been saved
+  await fd.fill("input[name=again]", PW1); await fd.fill("input[name=cur]", "not-the-temporary-one"); await fd.click("button:has-text('Save')");
+  await fd.waitForSelector(".cur-err");
+  T("a wrong current password is explained and the screen stays", (await fd.locator(".cur-err").innerText()).includes("Nothing was changed") && (await fd.locator("#uid").count()) === 0 && (await fd.locator("input[name=nw]").inputValue()) === PW1);
+  await fd.fill("input[name=cur]", PW0); await fd.click("button:has-text('Save')");
   await fd.waitForSelector("h1:has-text('Good')");
   T("front desk lands on the Overview after changing password", await fd.locator(".nav a.on").innerText() === "Overview");
   T("the animated water surface is on the portal", (await fd.locator(".surface .surface-layer").count()) === 3 && (await fd.locator(".uw").count()) === 1);
@@ -51,7 +60,7 @@ const dev = async (u) => (await api("POST", "/v1/auth/login", { userId: u })).j.
   const xss1 = await fd.evaluate(() => window.__xss);
   T("a ticket raised in the form opens its page", /#\/ticket\//.test(fd.url()));
   T("hostile text is shown as plain text and never runs", xss1 === undefined && (await fd.locator("h1").innerText()).includes("<img src=x"));
-  await fd.goto(BASE + "/#/support"); await fd.waitForSelector("text=MKI-");
+  await fd.goto(BASE + "/#/support"); await fd.waitForSelector("tbody tr:has-text('MKI-')");
   T("the new ticket is in the list", (await fd.locator("tbody tr").count()) === 1 && (await fd.evaluate(() => window.__xss)) === undefined);
 
   // rooms: open 204, see details, issue a guest code
@@ -131,13 +140,15 @@ const dev = async (u) => (await api("POST", "/v1/auth/login", { userId: u })).j.
   await sign(sd, "u_l1_lead", PW0); await sd.waitForSelector("text=Set up your authenticator");
   const key = (await sd.locator(".keybox").innerText()).replace(/\s/g, "");
   T("a lead must set up an authenticator before getting in", /^[A-Z2-7]{32}$/.test(key));
+  T("the key is also a QR code to scan", (await sd.locator("svg.auth-qr path").getAttribute("d")).length > 2000);
   await sd.fill("#code", "000000"); await sd.click("button:has-text('Turn on')"); await sd.waitForSelector("text=didn't match");
   await sd.fill("#code", totp.hotp(key, totp.stepOf())); await sd.click("button:has-text('Turn on')"); await sd.waitForSelector("text=Save your recovery codes");
   const rcodes = await sd.locator(".codes span").allInnerTexts(); T("eight recovery codes are shown once", rcodes.length === 8);
   await sd.click("button:has-text('I have saved them')"); await sd.waitForSelector("text=Choose a new password");
-  await sd.fill("input[name=cur]", PW0); await sd.fill("input[name=nw]", PW1); await sd.click("button:has-text('Save')");
+  await sd.fill("input[name=cur]", PW0); await sd.fill("input[name=nw]", PW1); await sd.fill("input[name=again]", PW1); await sd.click("button:has-text('Save')");
   await sd.waitForSelector(".nav a.on:has-text('Overview')"); await sd.click(".nav a:has-text('Support')");
   await sd.waitForSelector("text=Service desk queue");
+  await sd.locator("tbody tr").nth(1).waitFor(); // the heading shows before the tickets have loaded
   T("the lead reaches the service desk queue", (await sd.locator("text=Unassigned").count()) > 0 && (await sd.locator("tbody tr").count()) >= 2);
   T("the guest's report is marked as coming from a guest", (await sd.locator("text=reported by guest").count()) === 1);
   T("the hostile ticket title is inert in the queue", (await sd.evaluate(() => window.__xss)) === undefined);
@@ -267,7 +278,7 @@ const dev = async (u) => (await api("POST", "/v1/auth/login", { userId: u })).j.
   T("opening an entry shows the exact time, address, device ID and browser string",
     (await ad.locator(".audit-detail:has-text('EAT'):has-text('(UTC)'):has-text('Network address'):has-text('Browser string')").count()) === 1 && /^d[0-9a-f]{18}$/.test(await ad.evaluate(() => localStorage.getItem("maiki.device"))));
   await ad.click("button:has-text('Everything by this person')"); await ad.waitForSelector("text=Person: Brian");
-  await ad.waitForTimeout(400);
+  await ad.locator(".audit-row:not(:has-text('Brian (Front Desk)'))").first().waitFor({ state: "detached", timeout: 10000 }).catch(() => {}); // the filtered list has arrived
   T("filtering by a person shows only their actions", (await ad.locator(".audit-row").count()) > 0 && (await ad.locator(".audit-row").count()) === (await ad.locator(".audit-row:has-text('Brian (Front Desk)')").count()));
   // ---------- roles & access: the menu follows the role, and an admin can change it
   const hctx = await browser.newContext({ viewport: { width: 1360, height: 860 } }); const hk = await hctx.newPage(); watch(hk, "housekeeping");
@@ -300,6 +311,20 @@ const dev = async (u) => (await api("POST", "/v1/auth/login", { userId: u })).j.
   const np = await (await browser.newContext()).newPage(); watch(np, "new-person");
   await sign(np, "u_neema_achieng", tempPw); await np.waitForSelector("text=Choose a new password");
   T("the new person signs in with it and must choose their own", true);
+
+  // ---------- teams: the admin puts the new housekeeper in Kilimani's on-site team and makes her a lead
+  await ad.goto(BASE + "/#/admin"); await ad.reload(); await ad.waitForSelector(".team-card[data-team=team_site_kilimani]");
+  const kt = ad.locator(".team-card[data-team=team_site_kilimani]");
+  T("the Admin page shows the support teams with their leads", (await ad.locator(".team-card[data-team=team_l1]").count()) === 1 && (await kt.locator(".team-member[data-member=u_manager] .team-lead-pill").count()) === 1);
+  await kt.locator(".team-add-pick select").selectOption("u_neema_achieng"); await kt.locator("button.team-add").click();
+  await ad.waitForSelector(".team-card[data-team=team_site_kilimani] .team-member[data-member=u_neema_achieng]");
+  T("an admin adds a person to a team", (await kt.locator(".team-member[data-member=u_neema_achieng] .team-lead-pill").count()) === 0);
+  await kt.locator(".team-member[data-member=u_neema_achieng] .team-lead-toggle").click();
+  await ad.waitForSelector(".team-card[data-team=team_site_kilimani] .team-member[data-member=u_neema_achieng] .team-lead-pill");
+  T("…and makes them a lead", true);
+  await kt.locator(".team-member[data-member=u_neema_achieng] .team-remove").click(); await kt.locator(".team-remove-confirm").click();
+  await ad.waitForSelector(".team-card[data-team=team_site_kilimani] .team-member[data-member=u_neema_achieng]", { state: "detached" });
+  T("removing asks once, then takes them out", (await kt.locator(".team-member").count()) >= 1);
 
   // ---------- cleaning: the housekeeper starts and finishes a room
   await hk.goto(BASE + "/#/cleaning"); await hk.reload(); await hk.waitForSelector(".clean-room");
@@ -535,7 +560,7 @@ const dev = async (u) => (await api("POST", "/v1/auth/login", { userId: u })).j.
   await api("POST", `/v1/media/channels/${tvChannels[0].id}`, { name: tvChannels[0].name }, await dev("u_admin"));
   await ad.click("[data-tab=ads]"); await ad.waitForSelector(".media-campaigns [data-campaign]");
   await ad.locator(".media-campaigns [data-campaign]").first().click(); await ad.waitForSelector(".media-campaign-editor[role=dialog]");
-  await ad.selectOption(".media-campaign-editor .media-campaign-weight", "5"); await ad.click(".media-campaign-editor .cine-edit-save");
+  await ad.selectOption(".media-campaign-editor .media-campaign-weight select", "5"); await ad.click(".media-campaign-editor .cine-edit-save");
   await ad.waitForSelector(".media-campaign-editor", { state: "detached" }); await ad.waitForSelector('.media-campaigns [data-campaign]:has-text("weight 5")', { timeout: 10000 });
   T("the campaign editor changes how often an advert plays", true);
   await ad.click("[data-tab=guide]"); await ad.waitForSelector(".media-guide li", { timeout: 15000 });
@@ -651,6 +676,29 @@ const dev = async (u) => (await api("POST", "/v1/auth/login", { userId: u })).j.
   const fdAudit = await fd.evaluate(() => fetch("/v1/audit-log", { headers: { authorization: "Bearer " + sessionStorage.getItem("maiki.token") } }).then((r) => r.status));
   T("front desk cannot read the audit trail", fdAudit === 403, String(fdAudit));
 
+  // ---------- forgotten password: authenticator code + recovery code, then a normal sign-in
+  const fm = (await api("POST", "/v1/admin/users", { name: "Lydia Chebet", role: "technician" }, await dev("u_admin"))).j;
+  const fe = (await api("POST", "/v1/auth/login", { userId: fm.user.id, password: fm.temporaryPassword })).j;
+  const fk = (await api("POST", "/v1/auth/mfa/enroll", { setupToken: fe.setupToken })).j.secret, fs0 = totp.stepOf();
+  const fc = (await api("POST", "/v1/auth/mfa/confirm", { setupToken: fe.setupToken, code: totp.hotp(fk, fs0) })).j;
+  const fp = await (await browser.newContext({ viewport: { width: 390, height: 844 } })).newPage(); watch(fp, "forgot");
+  await fp.goto(BASE + "/"); await fp.fill("#uid", fm.user.id); await fp.click(".forgot"); await fp.waitForSelector(".forgot-form");
+  T("'Forgot password?' opens with the user ID filled in", (await fp.locator("#fuid").inputValue()) === fm.user.id);
+  T("it fits a phone", await fp.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  const FPW = "Pebble-Orchard-Tide-83";
+  await fp.fill("#fcode", totp.hotp(fk, fs0 + 1)); await fp.fill("#frc", "aaaaa-bbbbb"); await fp.fill("input[name=nw]", FPW); await fp.fill("input[name=again]", FPW);
+  await fp.click("button:has-text('Set new password')"); await fp.waitForSelector("text=Those details didn't match");
+  T("a wrong recovery code is refused without saying which part was wrong", true);
+  await fp.fill("#frc", fc.recoveryCodes[0]); await fp.click("button:has-text('Set new password')"); await fp.waitForSelector(".signin-notice");
+  T("with both right, it goes back to sign-in and says what to do next", (await fp.locator(".signin-notice").innerText()).includes("Password changed") && (await fp.locator("#uid").inputValue()) === fm.user.id);
+  await fp.fill("#pw", FPW); await fp.click("button:has-text('Continue')"); await fp.waitForSelector("text=Enter your authenticator code");
+  T("the new password leads to the authenticator code", true);
+  await fp.click(".back-signin"); await fp.waitForSelector("#pw");
+  T("'Back to sign-in' leaves the code step", (await fp.locator("#code").count()) === 0);
+  await fp.fill("#uid", fm.user.id); await fp.fill("#pw", FPW); await fp.click("button:has-text('Continue')"); await fp.waitForSelector("#code");
+  await fp.fill("#code", fc.recoveryCodes[1]); await fp.click("button:has-text('Sign in')"); await fp.waitForSelector("#code", { state: "detached" });
+  T("and then in", (await fp.locator("#uid").count()) === 0 && (await fp.evaluate(() => !!sessionStorage.getItem("maiki.token"))));
+
   // ---------- hardening: audit integrity, step-up before dangerous actions, signing out everywhere
   await ad.goto(BASE + "/#/audit"); await ad.waitForSelector("#audit-verify");
   await ad.click("#audit-verify"); await ad.waitForSelector(".audit-verify-result");
@@ -663,7 +711,7 @@ const dev = async (u) => (await api("POST", "/v1/auth/login", { userId: u })).j.
   await sx.fill("#code", totp.hotp(akey, totp.stepOf())); await sx.click("button:has-text('Turn on')"); await sx.waitForSelector("text=Save your recovery codes");
   await sx.click("button:has-text('I have saved them')"); await sx.waitForSelector("text=Choose a new password");
   const APW = "Harbour-Lights-Evening-58";
-  await sx.fill("input[name=cur]", made.temporaryPassword); await sx.fill("input[name=nw]", APW); await sx.click("button:has-text('Save')");
+  await sx.fill("input[name=cur]", made.temporaryPassword); await sx.fill("input[name=nw]", APW); await sx.fill("input[name=again]", APW); await sx.click("button:has-text('Save')");
   await sx.waitForSelector(".nav a.on:has-text('Overview')");
   await sx.goto(BASE + "/#/admin"); await sx.waitForSelector(".people");
   await sx.waitForTimeout(8600); // let the 8-second test step-up window lapse
@@ -701,9 +749,22 @@ const dev = async (u) => (await api("POST", "/v1/auth/login", { userId: u })).j.
   T("the pages carry a strict content-security policy", /script-src 'self'/.test(hdr) && /frame-ancestors 'none'/.test(hdr) && !/unsafe-inline/.test(hdr));
   T("path traversal is refused", (await fetch(BASE + "/../server.js")).status === 404 && (await fetch(BASE + "/%2e%2e/server.js")).status === 404 && (await fetch(BASE + "/js/../../db/schema.sqlite.sql")).status === 404);
   T("database and source files are not served", (await fetch(BASE + "/server.js")).status === 404 && (await fetch(BASE + "/package.json")).status === 404);
+  // ---------- a deployment with TV & media and CCTV paused (MAIKI_MODULES_OFF): the portal simply has no such pages
+  const OFF = "http://localhost:4801";
+  const offSrv = spawn("node", ["--no-warnings", "server.js"], { env: { ...ENV, ...TD.fresh("test_ui_off"), PORT: "4801", MAIKI_MODULES_OFF: "media,vision" }, cwd: ROOT, stdio: "ignore" });
+  await TD.waitReady(4801, 30000);
+  const off = await (await browser.newContext({ viewport: { width: 1360, height: 860 } })).newPage(); watch(off, "modules-off");
+  await off.goto(OFF + "/"); await off.getByText("Platform Admin").first().click(); await off.waitForSelector("#view .rise", { timeout: 20000 });
+  await off.goto(OFF + "/#/overview"); await off.waitForSelector("#view .rise", { timeout: 20000 }); await off.waitForSelector(".nav a:has-text('Rooms')", { state: "attached" }); await off.waitForTimeout(2500);
+  T("with media and vision paused, the nav has no Media or Vision", (await off.locator(".nav a:has-text('Media')").count()) === 0 && (await off.locator(".nav a:has-text('Vision')").count()) === 0 && (await off.locator(".nav a:has-text('Rooms')").count()) === 1);
+  T("...and the Overview shows no TV or camera glance", (await off.locator(".media-glance, .vision-glance").count()) === 0 && (await off.locator(".nav a:has-text('Energy')").count()) === 1);
+  await off.goto(OFF + "/#/media"); await off.waitForTimeout(800);
+  T("...and opening #/media explains it is not available instead of failing", (await off.locator(".media-billboard").count()) === 0);
+  T("...and the TV player page is not served", (await fetch(OFF + "/tv")).status === 404 && (await fetch(OFF + "/tv.html")).status === 404);
+  offSrv.kill("SIGKILL");
   T("no script errors or security-policy violations in any page", problems.length === 0, problems.slice(0, 3).join(" | "));
 
   await browser.close(); srv.kill("SIGKILL");
   console.log(`\n${pass} passed, ${fail} failed`);
-  TD.cleanup("test_ui"); process.exit(fail ? 1 : 0);
+  TD.cleanup("test_ui"); TD.cleanup("test_ui_off"); process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

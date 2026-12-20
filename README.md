@@ -24,9 +24,9 @@ them and the API from one port, under a strict content-security policy.
 | `npm run build` | type-check, then build the web apps into `client/dist` |
 | `npm run typecheck -w client` | type-check the web apps only |
 | `npm start` | build, then run the server like production on http://localhost:4000 |
-| `npm test` | 1217 API checks (SQLite) |
+| `npm test` | 1369 API checks (SQLite) |
 | `npm run test:pg` | the same on PostgreSQL (see `server/README.md`) |
-| `npm run browsers` then `npm run test:ui` | install Chromium once, then 202 browser checks against the built apps |
+| `npm run browsers` then `npm run test:ui` | install Chromium once, then 232 browser checks against the built apps |
 | `npm run deps:latest` | bump every dependency to its newest release and reinstall |
 
 ## Dependencies
@@ -42,3 +42,5 @@ them and the API from one port, under a strict content-security policy.
 | `playwright` | server (dev) | browser tests |
 
 Server settings (port, database, secrets, SMS/WhatsApp providers): `server/.env.example` and `server/README.md`.
+
+**Going live:** see [`DEPLOY.md`](DEPLOY.md): one Docker image, Caddy for HTTPS, managed PostgreSQL, and a server that refuses to start with demo settings.

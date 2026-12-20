@@ -2,9 +2,9 @@ import { useState, type ReactNode } from "react";
 import { BellRing, KeyRound, Languages, LogOut, ShieldCheck, SunMoon, Waves } from "lucide-react";
 import { errText, get, post, setToken } from "../../api/client";
 import type { MfaConfirmResult, MfaEnrollment, Me, NotifyChannel } from "../../api/types";
-import { groupKey } from "../../auth/LoginScreen";
+import { AuthenticatorKey } from "../../auth/LoginScreen";
 import { useToast } from "../../components/toast";
-import { AsyncButton, Button, Card, Input, KeyBox, Label, LoadError, Loading, PageHeader, RecoveryCodes, Select } from "../../components/ui";
+import { AsyncButton, Button, Card, Input, Label, LoadError, Loading, PageHeader, RecoveryCodes, Select } from "../../components/ui";
 import { useAsync } from "../../hooks";
 import { usePortal } from "./context";
 import { isMotionOff, setMotionOff } from "../../components/underwater";
@@ -154,9 +154,8 @@ function MfaSetup({ me }: { me: Me }) {
   if (en) {
     return (
       <>
-        <p className="text-sm text-mute">Add this key in your authenticator app:</p>
-        <KeyBox className="my-2">{groupKey(en.secret)}</KeyBox>
-        <p className="text-sm"><a href={en.otpauthUri}>Open in authenticator app</a></p>
+        <p className="text-sm text-mute">Scan this with your authenticator app:</p>
+        <AuthenticatorKey en={en} />
         <Input className="mt-2" placeholder="6-digit code" inputMode="numeric" value={code} onChange={(e) => setCode(e.target.value)} />
         <AsyncButton
           size="sm"

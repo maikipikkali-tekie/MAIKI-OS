@@ -28,6 +28,10 @@ function getDeviceId(): string | null {
   return deviceId;
 }
 
+// 401s that mean "what you typed is wrong", not "you are signed out". The screen that asked shows them; signing the
+// person out instead would look as if, say, a password change had worked.
+const WRONG_ANSWER = new Set(["invalid_credentials", "wrong_current_password", "invalid_recovery", "signin_expired", "temp_password_expired"]);
+
 interface ErrorBody { error?: string; detail?: string }
 
 export class ApiError extends Error {
@@ -70,7 +74,7 @@ export async function api<T>(method: "GET" | "POST", path: string, body?: unknow
   if (res.status === 428 && (json as ErrorBody)?.error === "step_up_required" && stepUpHandler && !retried) {
     if (await stepUpHandler()) return api<T>(method, path, body, true);
   }
-  if (res.status === 401 && token && !/auth\/(login|mfa|step-up)/.test(path)) {
+  if (res.status === 401 && token && !WRONG_ANSWER.has((json as ErrorBody)?.error || "")) {
     setToken(null);
     document.dispatchEvent(new Event(SIGNED_OUT_EVENT));
   }
@@ -110,6 +114,16 @@ export const get = <T>(path: string) => api<T>("GET", path);
 export const post = <T = unknown>(path: string, body?: unknown) => api<T>("POST", path, body ?? {});
 
 export function errText(e: unknown): string {
+  // The server gives the end of a lock in UTC; show it on this person's clock.
+  if (e instanceof ApiError && e.code === "account_locked") {
+    const at = /\d{4}-\d\d-\d\dT[\d:.]+Z/.exec(e.message);
+    return "Too many failed attempts. " + (at ? `Try again after ${new Date(at[0]).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.` : "Try again in a few minutes.");
+  }
+  if (e instanceof ApiError && e.code === "ip_blocked") {
+    const at = /\d{4}-\d\d-\d\dT[\d:.]+Z/.exec(e.message);
+    return at ? `Too many failed sign-ins from this network. Try again after ${new Date(at[0]).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}, or ask whoever runs the server to lift the block.`
+      : "This network is blocked. Ask whoever runs the server to lift the block.";
+  }
   return e instanceof Error && e.message ? e.message : "Something went wrong";
 }
 

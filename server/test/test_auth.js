@@ -108,6 +108,76 @@ const P = "/v1/properties/prop_kilimani/rooms";
   T("refresh needs a token", (await call("POST", "/v1/auth/refresh", {})).s === 401);
   T("an old challenge token cannot be used as a session", (await call("GET", P, null, l2.j.challenge)).s === 401);
 
+  // --- the current password, when changing it
+  const cw = await call("POST", "/v1/auth/password", { current: "not-my-current-one", next: "Quiet-Harbour-Lamp-31" }, A);
+  T("a wrong current password says so, and is not mistaken for being signed out", cw.s === 401 && cw.j.error === "wrong_current_password" && (await call("GET", "/v1/me", null, A)).s === 200);
+
+  // --- unknown IDs lock like real ones (otherwise the lock would reveal which accounts exist)
+  const tries = async (userId, n) => { const out = []; for (let i = 0; i < n; i++) out.push(await call("POST", "/v1/auth/login", { userId, password: "wrong-password-" + i })); return out; };
+  const ghost = await tries("u_nobody_at_all", 6), real = await tries("u_housekeeping", 6);
+  const look = (rs) => rs.map((x) => `${x.s} ${x.j.error} ${String(x.j.detail).replace(/\d{4}-.*Z/, "<time>")}`).join("|");
+  T("an unknown ID locks after the same tries with the same answers as a real account", look(ghost) === look(real) && ghost[5].s === 423, look(ghost).slice(-70));
+  sql("UPDATE users SET locked_until = NULL, failed_logins = 0 WHERE id = 'u_housekeeping'");
+
+  // --- guesses sent at the same time
+  await Promise.all(Array.from({ length: 20 }, (_, i) => call("POST", "/v1/auth/login", { userId: "u_l3_eng", password: "parallel-guess-" + i })));
+  T("20 guesses sent at once still lock the account", (await call("POST", "/v1/auth/login", { userId: "u_l3_eng", password: PW })).s === 423);
+  sql("UPDATE users SET locked_until = NULL, failed_logins = 0 WHERE id = 'u_l3_eng'");
+  await Promise.all(Array.from({ length: 20 }, (_, i) => call("POST", "/v1/auth/login", { userId: "u_nobody_parallel", password: "parallel-guess-" + i })));
+  T("and lock an unknown ID just the same", (await call("POST", "/v1/auth/login", { userId: "u_nobody_parallel", password: PW })).s === 423);
+
+  // --- older, weaker hashes are replaced at the next sign-in
+  const nodeCrypto = require("crypto"), salt = nodeCrypto.randomBytes(16);
+  const oldHash = `scrypt$16384$8$1$${salt.toString("base64")}$${nodeCrypto.scryptSync(PW, salt, 32, { N: 16384, r: 8, p: 1 }).toString("base64")}`;
+  const hashOf = (u) => sql("SELECT password_hash FROM users WHERE id = ?", [u]).rows[0].password_hash;
+  sql("UPDATE users SET password_hash = ? WHERE id = 'u_housekeeping'", [oldHash]);
+  T("a wrong password leaves an old hash alone", (await tries("u_housekeeping", 1))[0].s === 401 && hashOf("u_housekeeping") === oldHash);
+  T("the right one signs in and upgrades it", (await call("POST", "/v1/auth/login", { userId: "u_housekeeping", password: PW })).s === 200 && hashOf("u_housekeeping").startsWith("scrypt$32768$8$3$"));
+  T("and the password still works afterwards", (await call("POST", "/v1/auth/login", { userId: "u_housekeeping", password: PW })).s === 200);
+
+  // --- forgotten password: authenticator code + recovery code
+  const E = "u_l2_eng", login = (password) => call("POST", "/v1/auth/login", { userId: E, password });
+  const e1 = await login(PW), e2 = await call("POST", "/v1/auth/mfa/enroll", { setupToken: e1.j.setupToken });
+  const s1 = totp.stepOf(), e3 = await call("POST", "/v1/auth/mfa/confirm", { setupToken: e1.j.setupToken, code: totp.hotp(e2.j.secret, s1) });
+  const own = await call("POST", "/v1/auth/password", { current: PW, next: "Copper-Window-Rain-52" }, e3.j.token);
+  const codes = e3.j.recoveryCodes, good = totp.hotp(e2.j.secret, s1 + 1), wrongCode = good === "000000" ? "111111" : "000000", NEXT = "Velvet-Anchor-Mango-64";
+  const rec = (o) => call("POST", "/v1/auth/recover", { userId: E, code: good, recoveryCode: codes[0], next: NEXT, ...o });
+  const no = [await rec({ code: wrongCode }), await rec({ recoveryCode: "aaaaa-bbbbb" }), await rec({ userId: "u_not_here" }), await rec({ userId: "u_frontdesk" })];
+  T("recovery refuses a wrong code, a wrong recovery code, an unknown ID and an account without an authenticator, all alike", no.every((x) => x.s === 401 && JSON.stringify(x.j) === JSON.stringify(no[0].j)), no.map((x) => x.s).join());
+  T("recovery needs every field", (await call("POST", "/v1/auth/recover", { userId: E, next: NEXT })).s === 400);
+  const weak = await rec({ next: "Welcome#2026" }), reuse = await rec({ next: "Copper-Window-Rain-52" });
+  T("recovery refuses a weak or reused new password", weak.j.error === "weak_password" && reuse.j.error === "weak_password");
+  T("the old session works until then", (await call("GET", "/v1/me", null, own.j.token)).s === 200);
+  const pend = await login("Copper-Window-Rain-52"); // someone part-way through signing in with the old password
+  const okr = await rec({});
+  T("a refused choice did not use up the codes: recovery then works", okr.s === 200 && okr.j.recoveryCodesLeft === 7, JSON.stringify(okr.j));
+  T("recovery does not sign the person in by itself", !okr.j.token);
+  T("recovery ends every old session", (await call("GET", "/v1/me", null, own.j.token)).j.error === "session_revoked");
+  const late = await call("POST", "/v1/auth/mfa/verify", { challenge: pend.j.challenge, code: codes[1] });
+  T("a sign-in begun with the old password dies too", late.s === 401 && late.j.error === "signin_expired");
+  T("the old password is gone, the new one leads to the code step", (await login("Copper-Window-Rain-52")).s === 401 && (await login(NEXT)).j.mfaRequired === true);
+  T("the same codes cannot be used again", (await rec({ next: "Another-Good-Phrase-77" })).s === 401);
+  const l6 = await login(NEXT), v6 = await call("POST", "/v1/auth/mfa/verify", { challenge: l6.j.challenge, code: codes[1] });
+  T("the person then signs in normally", v6.s === 200 && !!v6.j.token && v6.j.mustChangePassword === false);
+  T("they are told in their inbox", ((await call("GET", "/v1/me/inbox", null, v6.j.token)).j.items || []).some((i) => i.title === "Your password was reset"));
+  for (let i = 0; i < 5; i++) await rec({ code: wrongCode });
+  T("wrong recovery tries lock the account, sign-in included", (await rec({})).s === 423 && (await login(NEXT)).s === 423);
+  T("recovery is audited", (await call("GET", "/v1/audit-log?action=auth.password_recovered", null, A)).j.entries.length === 1);
+
+  // --- temporary passwords run out
+  const tp = await call("POST", "/v1/admin/users/u_frontdesk/reset-password", {}, A);
+  const days = (new Date(sql("SELECT temp_password_expires_at AS t FROM users WHERE id='u_frontdesk'").rows[0].t) - Date.now()) / 86400000;
+  T("a temporary password from an admin lasts 7 days", days > 6.9 && days <= 7, days.toFixed(2));
+  sql("UPDATE users SET temp_password_expires_at = ? WHERE id = 'u_frontdesk'", [new Date(Date.now() - 1000).toISOString()]);
+  const ex = await call("POST", "/v1/auth/login", { userId: "u_frontdesk", password: tp.j.temporaryPassword });
+  T("after that it no longer signs in, and says why", ex.s === 401 && ex.j.error === "temp_password_expired" && !ex.j.token);
+  T("someone guessing learns nothing from it", (await call("POST", "/v1/auth/login", { userId: "u_frontdesk", password: "some-other-guess" })).j.error === "invalid_credentials");
+  T("People shows it as expired", (await call("GET", "/v1/admin/users", null, A)).j.users.find((u) => u.id === "u_frontdesk").tempPasswordExpired === true);
+  const tp2 = await call("POST", "/v1/admin/users/u_frontdesk/reset-password", {}, A);
+  const tl = await call("POST", "/v1/auth/login", { userId: "u_frontdesk", password: tp2.j.temporaryPassword });
+  await call("POST", "/v1/auth/password", { current: tp2.j.temporaryPassword, next: "Lantern-Bridge-Olive-29" }, tl.j.token);
+  T("a chosen password does not expire", sql("SELECT temp_password_expires_at AS t FROM users WHERE id='u_frontdesk'").rows[0].t === null && (await call("POST", "/v1/auth/login", { userId: "u_frontdesk", password: "Lantern-Bridge-Olive-29" })).s === 200);
+
   srv.kill("SIGKILL");
   console.log(`\n${pass} passed, ${fail} failed`);
   TD.cleanup("test_auth");

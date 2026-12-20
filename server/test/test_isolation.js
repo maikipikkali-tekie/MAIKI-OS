@@ -28,6 +28,8 @@ function dbAs(scopeList, code) {
   { env: { ...ENV, S: JSON.stringify(scopeList) }, cwd: ROOT }).toString();
   return JSON.parse(out.split("\n").find((l) => l.startsWith("@@")).slice(2));
 }
+/** A write to another property's rows was stopped. SQLite triggers refuse it (404); Postgres policies hide the rows, so it must change exactly none. */
+const untouched = (r) => (TD.PG && r.err === undefined ? !!r.ok && r.ok.changes === 0 : r.err === 404);
 const A = "prop_kilimani", B_ID = "prop_watervibe_test", B = `/v1/properties/${B_ID}`, K = `/v1/properties/${A}`;
 let srv;
 
@@ -122,27 +124,27 @@ let srv;
   const ROOMS_OF_B = `(await db.all("SELECT id FROM rooms WHERE property_id = ?", ["${B_ID}"])).length`;
   T("system jobs see every property", dbAs("system", `return ${ROOMS_OF_B};`).ok === 6);
   T("a Kilimani request reads no B rows, even asking for them by id", dbAs([A], `return [${ROOMS_OF_B}, (await db.all("SELECT * FROM rooms")).every((r) => r.property_id === "${A}"), await db.get("SELECT * FROM tickets WHERE id = ?", ["${bt.id}"]) || null];`).ok.join() === "0,true,");
-  T("...cannot update B rows", dbAs([A], `return db.run("UPDATE rooms SET status = 'maintenance' WHERE property_id = ?", ["${B_ID}"]);`).err === 404);
-  T("...cannot delete B rows", dbAs([A], `return db.run("DELETE FROM room_amenities WHERE room_id = ?", ["room_${B_ID}_101"]);`).err === 404);
+  T("...cannot update B rows", untouched(dbAs([A], `return db.run("UPDATE rooms SET status = 'maintenance' WHERE property_id = ?", ["${B_ID}"]);`)));
+  T("...cannot delete B rows", untouched(dbAs([A], `return db.run("DELETE FROM room_amenities WHERE room_id = ?", ["room_${B_ID}_101"]);`)));
   T("...cannot insert into B", dbAs([A], `return db.run("INSERT INTO tickets (id, number, property_id, category, title, priority, status, channel, team_id, tier, response_due, resolve_due, created_at, updated_at) VALUES ('tk_x','T-X','${B_ID}','other','x','P4','new','app','team_l1',1,'2030-01-01','2030-01-01','2030-01-01','2030-01-01')");`).err === 404);
   T("...cannot add a device to a B room (child table)", dbAs([A], `return db.run("INSERT INTO room_devices (id, room_id, kind, label, status, updated_at) VALUES ('dev_x','room_${B_ID}_102','tv','x','online','2030-01-01')");`).err === 404);
   T("...cannot move a Kilimani row into B", dbAs([A], `return db.run("UPDATE facilities SET property_id = ? WHERE property_id = ?", ["${B_ID}", "${A}"]);`).err === 404);
-  T("before sign-in a request touches nothing", dbAs([], `return [(await db.all("SELECT id FROM rooms")).length, (await db.run("UPDATE rooms SET status = status").catch((e) => e.status))];`).ok.join() === "0,404");
+  T("before sign-in a request touches nothing", dbAs([], `return [(await db.all("SELECT id FROM rooms")).length, (await db.run("UPDATE rooms SET status = status").then((x) => x.changes, (e) => e.status))];`).ok.join() === (TD.PG ? "0,0" : "0,404"));
   // guest housekeeping requests (migration 021) obey the same walls
   dbAs("system", `return db.run("INSERT INTO guest_requests (id, property_id, room_id, kind, created_at) VALUES ('greq_iso','${B_ID}','room_${B_ID}_101','towels','2030-01-01')");`);
   T("a Kilimani request cannot read B's guest requests", dbAs([A], `return (await db.all("SELECT id FROM guest_requests")).length;`).ok === 0 && dbAs([B_ID], `return (await db.all("SELECT id FROM guest_requests")).length;`).ok === 1);
   T("...nor add one to a B room", dbAs([A], `return db.run("INSERT INTO guest_requests (id, property_id, room_id, kind, created_at) VALUES ('greq_x','${B_ID}','room_${B_ID}_102','water','2030-01-01')");`).err === 404);
-  T("...nor mark B's done", dbAs([A], `return db.run("UPDATE guest_requests SET done_at = 'x' WHERE id = 'greq_iso'");`).err === 404);
+  T("...nor mark B's done", untouched(dbAs([A], `return db.run("UPDATE guest_requests SET done_at = '2030-01-01' WHERE id = 'greq_iso'");`)));
   dbAs("system", `return db.run("INSERT INTO maintenance_schedules (id, property_id, title, category, priority, every_days, next_due, created_at) VALUES ('sch_iso','${B_ID}','Pump','other','P3',7,'2030-01-01','2030-01-01')");`);
   T("a Kilimani request cannot read B's routine jobs", dbAs([A], `return (await db.all("SELECT id FROM maintenance_schedules")).length;`).ok === 0);
-  T("...nor pause one", dbAs([A], `return db.run("UPDATE maintenance_schedules SET active = 0 WHERE id = 'sch_iso'");`).err === 404);
+  T("...nor pause one", untouched(dbAs([A], `return db.run("UPDATE maintenance_schedules SET active = 0 WHERE id = 'sch_iso'");`)));
   // energy (migration 025): equipment, loads, readings and room savers obey the same walls
   dbAs("system", `return db.run("INSERT INTO energy_assets (id, property_id, kind, name, capacity, quantity, status, created_at) VALUES ('ena_iso','${B_ID}','battery','B battery',10,1,'ok','2030-01-01')");`);
   dbAs("system", `return db.run("INSERT INTO energy_loads (id, property_id, name, kind, rated_kw, priority, smart, is_on, shed, updated_at) VALUES ('enl_iso','${B_ID}','B pump','pool_pump',3,'deferrable',1,1,0,'2030-01-01')");`);
   T("a Kilimani request cannot read B's energy equipment or loads", dbAs([A], `return (await db.all("SELECT id FROM energy_assets WHERE property_id = '${B_ID}'")).length + (await db.all("SELECT id FROM energy_loads WHERE property_id = '${B_ID}'")).length;`).ok === 0
     && dbAs([B_ID], `return (await db.all("SELECT id FROM energy_assets")).length;`).ok === 1);
-  T("...nor switch B's loads off", dbAs([A], `return db.run("UPDATE energy_loads SET is_on = 0 WHERE id = 'enl_iso'");`).err === 404);
-  T("...nor mark B's battery faulty", dbAs([A], `return db.run("UPDATE energy_assets SET status = 'fault' WHERE id = 'ena_iso'");`).err === 404);
+  T("...nor switch B's loads off", untouched(dbAs([A], `return db.run("UPDATE energy_loads SET is_on = 0 WHERE id = 'enl_iso'");`)));
+  T("...nor mark B's battery faulty", untouched(dbAs([A], `return db.run("UPDATE energy_assets SET status = 'fault' WHERE id = 'ena_iso'");`)));
   T("...nor write B's readings or settings", dbAs([A], `return db.run("INSERT INTO energy_readings (id, property_id, at, solar_kw, load_kw, battery_kw, soc_pct, grid_kw, gen_kw, grid_up) VALUES ('enr_x','${B_ID}','2030-01-01',0,0,0,50,0,0,1)");`).err === 404
     && dbAs([A], `return db.run("INSERT INTO energy_settings (property_id, updated_at) VALUES ('${B_ID}','2030-01-01')");`).err === 404);
   T("...nor turn on the saver in a B room", dbAs([A], `return db.run("INSERT INTO room_energy (room_id, property_id, saver_on, updated_at) VALUES ('room_${B_ID}_101','${B_ID}',1,'2030-01-01')");`).err === 404);
@@ -153,7 +155,7 @@ let srv;
   T("a Kilimani request cannot read B's channels, library, screens, cameras or camera events",
     dbAs([A], `let n = 0; for (const t of ["tv_channels", "media_items", "tv_screens", "tv_messages", "cameras", "camera_events", "media_settings", "vision_settings", "tv_channel_items", "tv_slots", "ad_campaigns", "ad_plays", "camera_views"]) n += (await db.all("SELECT * FROM " + t + " WHERE property_id = '${B_ID}'")).length; return n;`).ok === 0
     && dbAs([B_ID], `return (await db.all("SELECT id FROM cameras")).length + (await db.all("SELECT id FROM tv_channels")).length;`).ok === 2);
-  T("...nor rename B's channel or switch B's screen", dbAs([A], `return db.run("UPDATE tv_channels SET name = 'x' WHERE id = '${bCh.id}'");`).err === 404 && dbAs([A], `return db.run("UPDATE tv_screens SET channel_id = NULL WHERE id = 'scr_iso'");`).err === 404);
+  T("...nor rename B's channel or switch B's screen", untouched(dbAs([A], `return db.run("UPDATE tv_channels SET name = 'x' WHERE id = '${bCh.id}'");`)) && untouched(dbAs([A], `return db.run("UPDATE tv_screens SET channel_id = NULL WHERE id = 'scr_iso'");`)));
   T("...nor plant a camera, an event, a screen or a play in B", dbAs([A], `return db.run("INSERT INTO cameras (id, property_id, name, zone, kind, source, status, position, created_at) VALUES ('cam_x','${B_ID}','x','lobby','dome','simulated','online',0,'2030-01-01')");`).err === 404
     && dbAs([A], `return db.run("INSERT INTO camera_events (id, property_id, camera_id, kind, severity, at) VALUES ('cev_x','${B_ID}','${bCam.id}','motion','info','2030-01-01')");`).err === 404
     && dbAs([A], `return db.run("INSERT INTO tv_screens (id, property_id, name, place, token_hash, paired_at) VALUES ('scr_x','${B_ID}','x','lobby','h_x','2030-01-01')");`).err === 404

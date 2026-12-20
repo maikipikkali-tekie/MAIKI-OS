@@ -305,6 +305,7 @@ export interface AdminUser {
   propertyName: string | null;
   phone: string | null;
   mustChangePassword: boolean;
+  tempPasswordExpired: boolean;
   locked: boolean;
   disabled: boolean;
   disabledAt: string | null;
@@ -600,3 +601,12 @@ export interface CameraEvent {
   byUser: string | null; ackAt: string | null; ackBy: string | null; ackByName: string | null; ticketId: string | null; ticketNumber: string | null;
 }
 export interface CameraView { id: string; cameraId: string; camera: string; userId: string; user: string; role: string | null; at: string; ip: string | null }
+
+/** Admin › Teams: a support team, its people and who may join it. */
+export interface TeamMember { userId: string; name: string; role: Role | null; isLead: boolean; disabled: boolean }
+export interface SupportTeam {
+  id: string; name: string; kind: "central" | "site"; tier: number | null;
+  propertyId: string | null; propertyName: string | null;
+  members: TeamMember[]; hasLead: boolean;
+  eligible: { userId: string; name: string; role: Role }[];
+}

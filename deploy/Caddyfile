@@ -1,0 +1,50 @@
+# HTTPS in front of Maiki OS. Caddy gets and renews the certificate by itself (ports 80 and 443 must reach this
+# server, and MAIKI_DOMAIN must point at it in DNS).
+{
+	# Only the tunnel entrance (8088, see below) may say who the visitor is. On 443 whatever a visitor claims is ignored.
+	servers :8088 {
+		trusted_proxies static private_ranges
+	}
+}
+
+(maiki) {
+	# compress pages and JSON, but never the live-update stream (text/event-stream must go out event by event)
+	encode {
+		zstd
+		gzip
+		match {
+			header Content-Type text/html*
+			header Content-Type text/css*
+			header Content-Type text/javascript*
+			header Content-Type application/json*
+			header Content-Type application/manifest+json*
+			header Content-Type image/svg+xml*
+		}
+	}
+
+	reverse_proxy app:4000 {
+		# live updates are a stream (Server-Sent Events): pass each event on at once, never buffer
+		flush_interval -1
+		# Caddy sets X-Forwarded-For / -Proto itself (and drops any a visitor sends). The app believes them from this
+		# proxy because MAIKI_TRUST_PROXY=1: rate limits, the audit trail and threat detection see the real visitor.
+	}
+
+	# keep access logs out of the app's own logs; the app already audits what matters
+	log {
+		output file /data/access.log {
+			roll_size 20MiB
+			roll_keep 5
+		}
+	}
+}
+
+# the public web address
+{$MAIKI_DOMAIN} {
+	import maiki
+}
+
+# the tunnel entrance for tests from the VM (deploy/go-online.sh). Published on 127.0.0.1 only (docker-compose.yml):
+# the tunnel program on this machine does the HTTPS and passes the visitor's address on.
+http://:8088 {
+	import maiki
+}

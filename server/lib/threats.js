@@ -77,6 +77,30 @@ const T = {
 
 // Never block the server's own address, or the operator locks themselves out of the console.
 const NEVER_BLOCK = new Set(["127.0.0.1", "::1", "localhost"]);
+// MAIKI_NEVER_BLOCK: addresses the detectors never block by themselves (alerts and account lockouts still apply; an admin
+// can still block them by hand). Addresses and ranges, comma-separated ("192.168.1.0/24, 41.90.1.2"), or "private"
+// for every private-network address: the owner's own PC on a test VM, whose address changes with each restart.
+const net = require("net");
+const ipType = (v) => (net.isIP(v) === 6 ? "ipv6" : net.isIP(v) === 4 ? "ipv4" : null);
+const exemptList = (() => {
+  const list = new net.BlockList();
+  let any = false;
+  for (const raw of String(process.env.MAIKI_NEVER_BLOCK || "").split(",").map((x) => x.trim()).filter(Boolean)) {
+    if (raw === "private") {
+      for (const [a, p, t] of [["10.0.0.0", 8, "ipv4"], ["172.16.0.0", 12, "ipv4"], ["192.168.0.0", 16, "ipv4"], ["fc00::", 7, "ipv6"]]) list.addSubnet(a, p, t);
+      any = true; continue;
+    }
+    const [a, p] = raw.split("/"), type = ipType(a);
+    if (!type || (p !== undefined && !(/^\d+$/.test(p) && Number(p) <= (type === "ipv4" ? 32 : 128)))) { console.warn(`[threats] MAIKI_NEVER_BLOCK: "${raw}" is not an address or range; ignored`); continue; }
+    if (p === undefined) list.addAddress(a, type); else list.addSubnet(a, Number(p), type);
+    any = true;
+  }
+  return any ? list : null;
+})();
+function exempt(ip) {
+  const v = String(ip || "").replace(/^::ffff:/, ""), type = ipType(v);
+  return !!exemptList && !!type && exemptList.check(v, type);
+}
 
 // ---------------------------------------------------------------- sliding windows
 const windows = new Map(); // key -> [{t, v}]
@@ -97,12 +121,18 @@ function peek(key, winMin) {
 const blocked = new Map(); // ip -> { reason, expiresAt (ms or null) }
 async function loadBlocks() {
   blocked.clear();
-  const rows = await db.all("SELECT ip, reason, expires_at FROM blocked_ips");
+  const rows = await db.all("SELECT ip, reason, expires_at, auto FROM blocked_ips");
   for (const r of rows) {
     const exp = r.expires_at ? new Date(r.expires_at).getTime() : null;
     if (exp && exp < Date.now()) continue;
+    if (Number(r.auto) === 1 && exempt(r.ip)) continue; // made before the address was exempted
     blocked.set(r.ip, { reason: r.reason, expiresAt: exp });
   }
+}
+/** When the block on this address ends (ISO), or null if it lasts until an admin lifts it. */
+function blockedUntil(ip) {
+  const b = blocked.get(ip);
+  return b && b.expiresAt ? new Date(b.expiresAt).toISOString() : null;
 }
 function isBlocked(ip) {
   if (!ip) return false;
@@ -114,10 +144,10 @@ function isBlocked(ip) {
 async function block(ip, { reason, by = null, minutes = null, auto = false }) {
   if (!ip || NEVER_BLOCK.has(ip)) return false;
   const expires = minutes ? new Date(Date.now() + minutes * MIN).toISOString() : null;
+  blocked.set(ip, { reason, expiresAt: expires ? new Date(expires).getTime() : null }); // at once: a scanner's next requests do not wait for the database
   await db.run("DELETE FROM blocked_ips WHERE ip = ?", [ip]);
   await db.run("INSERT INTO blocked_ips (ip, reason, blocked_by, auto, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
     [ip, reason, by, auto ? 1 : 0, now(), expires]);
-  blocked.set(ip, { reason, expiresAt: expires ? new Date(expires).getTime() : null });
   return true;
 }
 async function unblock(ip) {
@@ -166,7 +196,7 @@ async function raise(kind, { ip = null, actorId = null, detail = {}, severity } 
 }
 
 async function autoBlock(ip, why) {
-  if (!ip || NEVER_BLOCK.has(ip) || isBlocked(ip)) return;
+  if (!ip || NEVER_BLOCK.has(ip) || exempt(ip) || isBlocked(ip)) return;
   if (await block(ip, { reason: why, minutes: T.blockMinutes, auto: true })) {
     // Written straight to the audit table (not through repo.audit) so it can't loop back here.
     await require("./auditchain").append({ id: id("audit"), actor_id: "system", action: "security.auto_block",
@@ -274,8 +304,8 @@ function isHoneypot(pathname) {
   return HONEYPOTS.some((h) => p === h || p.startsWith(h + "/"));
 }
 async function honeypot(ip, pathname) {
-  await raise("honeypot", { ip, detail: { path: String(pathname).slice(0, 120) } });
-  await autoBlock(ip, "touched a trap path");
+  const blocking = autoBlock(ip, "touched a trap path");
+  await Promise.all([blocking, raise("honeypot", { ip, detail: { path: String(pathname).slice(0, 120) } })]);
 }
 
 /** Called by the server when a request is refused (401/403) or throttled (429). */
@@ -367,4 +397,4 @@ async function setStatus(alertId, status, by) {
 
 function _reset() { windows.clear(); } // tests
 
-module.exports = { honeypot, isHoneypot, HONEYPOTS, CANARY, observe, refused, isBlocked, block, unblock, loadBlocks, listBlocks, raise, overview, setStatus, buildPaths, levelOf, KINDS, STAGES, NEVER_BLOCK, T, _reset };
+module.exports = { honeypot, isHoneypot, HONEYPOTS, CANARY, observe, refused, isBlocked, blockedUntil, exempt, block, unblock, loadBlocks, listBlocks, raise, overview, setStatus, buildPaths, levelOf, KINDS, STAGES, NEVER_BLOCK, T, _reset };

@@ -146,11 +146,22 @@ if (DRIVER === "sqlite") {
     const { types } = require("pg");
     types.setTypeParser(1700, (v) => Number(v)); // NUMERIC -> number, same as SQLite
     types.setTypeParser(20, (v) => Number(v));   // BIGINT  -> number (COUNT etc.)
+    // Dates as text, as SQLite gives them: pages do text work on them (cutting out the day, adding the time zone).
+    const iso = (v) => { const d = new Date(v); return Number.isNaN(d.getTime()) ? v : d.toISOString(); };
+    types.setTypeParser(1184, iso);                                         // TIMESTAMPTZ -> "2026-12-17T14:41:24.816Z"
+    types.setTypeParser(1114, (v) => iso(String(v).replace(" ", "T") + "Z")); // TIMESTAMP (no zone) is UTC here
+    types.setTypeParser(1082, (v) => v);                                    // DATE -> "2026-12-17"
   } catch {
     if (process.env.MAIKI_PG_MINI === "1") ({ Pool } = require("./pgmini"));
     else throw new Error("DB_DRIVER=postgres requires the 'pg' package. Run `npm install pg` on the server this is deployed to.");
   }
   const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+  // The database dropped a connection (a restart, say). The pool replaces it and a query in progress fails by itself;
+  // without these handlers Node would stop the whole app. One is needed for idle connections, one for those in use.
+  if (pool.on) {
+    pool.on("error", (e) => console.warn(`[db] connection lost: ${e.message}`));
+    pool.on("connect", (client) => client.on("error", () => {}));
+  }
 
   // Postgres uses $1, $2... placeholders; sqlite uses ?. Repository code
   // below always writes '?' — this driver rewrites them at call time so

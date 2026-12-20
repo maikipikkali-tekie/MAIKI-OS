@@ -14,6 +14,7 @@ const { requireAuth } = require("../lib/auth");
 const stepup = require("../lib/stepup");
 const scope = require("../lib/scope");
 const { HttpError } = require("../lib/errors");
+const supportDb = require("../db/support");
 
 const STAFF_ROLES = ["admin", "manager", "frontdesk", "housekeeping", "technician"];
 const json = (res, status, obj) => { res.statusCode = status; res.end(JSON.stringify(obj)); };
@@ -29,7 +30,7 @@ function admin(req, res) {
 
 async function shapeAll() {
   const rows = await db.all(
-    `SELECT u.id, u.name, u.role, u.property_id, p.name AS property_name, u.phone, u.must_change_password, u.locked_until,
+    `SELECT u.id, u.name, u.role, u.property_id, p.name AS property_name, u.phone, u.must_change_password, u.temp_password_expires_at, u.locked_until,
             u.disabled_at, u.created_at, u.created_by,
             (SELECT 1 FROM user_mfa m WHERE m.user_id = u.id AND m.confirmed = 1) AS mfa,
             (SELECT MAX(a.timestamp) FROM audit_log a WHERE a.actor_id = u.id AND a.action = 'auth.login') AS last_sign_in
@@ -39,6 +40,7 @@ async function shapeAll() {
     id: u.id, name: u.name, role: u.role, propertyId: u.property_id, propertyName: u.property_name,
     phone: notify.maskPhone(notify.normalizePhone(u.phone || "")),
     mustChangePassword: Number(u.must_change_password) === 1,
+    tempPasswordExpired: !!u.temp_password_expires_at && new Date(iso(u.temp_password_expires_at)).getTime() <= Date.now(),
     locked: !!u.locked_until && new Date(iso(u.locked_until)).getTime() > Date.now(),
     disabled: !!u.disabled_at, disabledAt: iso(u.disabled_at),
     mfa: !!u.mfa, createdAt: iso(u.created_at), lastSignIn: iso(u.last_sign_in),
@@ -112,8 +114,8 @@ async function create(req, res, params, body) {
   }
   const temp = crypto.randomBytes(9).toString("base64url");
   await db.run(
-    "INSERT INTO users (id, role, name, property_id, phone, password_hash, must_change_password, created_by) VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
-    [id, role, name, propertyId, phone, await S.hashPassword(temp), auth.sub]);
+    "INSERT INTO users (id, role, name, property_id, phone, password_hash, must_change_password, temp_password_expires_at, created_by) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)",
+    [id, role, name, propertyId, phone, await S.hashPassword(temp), require("./auth").tempExpiry(), auth.sub]);
   remember(await repo.findUser(id));
   await repo.audit(auth.sub, "user.created", { userId: id, role, propertyId });
   json(res, 201, {
@@ -143,9 +145,15 @@ async function update(req, res, params, body) {
   if ((next.phone || null) !== (u.phone || null)) changed.phone = "changed";
   // A new role or property means new powers: end the old sessions so nobody keeps acting on stale ones
   // (and a stolen token never quietly gains the new rights).
-  if (changed.role || changed.property) { await userstate.bump(u.id); changed.signedOut = true; }
+  if (changed.role || changed.property) {
+    await userstate.bump(u.id); changed.signedOut = true;
+    // A new role or property can end someone's place in a support team (a technician who becomes a manager, a
+    // manager who moves property). Leave those teams now, handing their open tickets back to the team's queue.
+    const left = await supportDb.pruneMemberships(await repo.findUser(u.id), auth.sub);
+    if (left.length) changed.leftTeams = left;
+  }
   if (Object.keys(changed).length) await repo.audit(auth.sub, "user.updated", { userId: u.id, ...changed });
-  json(res, 200, { user: (await shapeAll()).find((x) => x.id === u.id) });
+  json(res, 200, { user: (await shapeAll()).find((x) => x.id === u.id), leftTeams: changed.leftTeams || [] });
 }
 
 // POST /v1/admin/users/:userId/disable  and  /enable
@@ -173,4 +181,67 @@ async function signout(req, res, params) {
   json(res, 200, { ok: true });
 }
 
-module.exports = { signout, list, create, update, disable: setDisabled(true), enable: setDisabled(false), STAFF_ROLES };
+// ------------------------------------------------------------ support teams
+// The super admin manages every team (the central L1/L2/L3 teams and each property's on-site team); a property admin
+// manages their own property's on-site team only. Other teams answer "not found" so they stay invisible.
+const mayManageTeam = (auth, team) => scope.isSuper(auth) || (team.kind === "site" && team.property_id === auth.propertyId);
+async function managedTeam(auth, teamId) {
+  const team = await supportDb.getTeam(String(teamId));
+  if (!team || !mayManageTeam(auth, team)) throw new HttpError(404, "not_found");
+  return team;
+}
+
+// GET /v1/admin/teams  ->  { teams: [{ id, name, kind, tier, propertyId, propertyName, members, eligible }] }
+async function teams(req, res) {
+  const auth = admin(req, res); if (!auth) return;
+  const all = (await db.all("SELECT t.*, p.name AS property_name FROM support_teams t LEFT JOIN properties p ON p.id = t.property_id ORDER BY t.kind, t.tier, p.name"))
+    .filter((t) => mayManageTeam(auth, t));
+  const people = (await db.all("SELECT id, name, role, property_id, disabled_at FROM users WHERE role <> 'guest' ORDER BY name"));
+  const rows = await db.all("SELECT m.team_id, m.user_id, m.is_lead FROM team_members m");
+  const byId = new Map(people.map((p) => [p.id, p]));
+  json(res, 200, {
+    superAdmin: scope.isSuper(auth),
+    teams: all.map((t) => {
+      const members = rows.filter((m) => m.team_id === t.id).map((m) => {
+        const p = byId.get(m.user_id) || {};
+        return { userId: m.user_id, name: p.name || m.user_id, role: p.role || null, isLead: Number(m.is_lead) === 1, disabled: !!p.disabled_at };
+      }).sort((a, b) => Number(b.isLead) - Number(a.isLead) || a.name.localeCompare(b.name));
+      const inTeam = new Set(members.map((m) => m.userId));
+      return {
+        id: t.id, name: t.name, kind: t.kind, tier: t.tier == null ? null : Number(t.tier),
+        propertyId: t.property_id || null, propertyName: t.property_name || null,
+        members, hasLead: members.some((m) => m.isLead && !m.disabled),
+        eligible: people.filter((p) => !inTeam.has(p.id) && !supportDb.whyNotMember(t, p)).map((p) => ({ userId: p.id, name: p.name, role: p.role })),
+      };
+    }),
+  });
+}
+
+// POST /v1/admin/teams/:teamId/members   { userId, lead? }   Adds someone, or makes them (or stops them being) the lead.
+async function setTeamMember(req, res, params, body) {
+  const auth = admin(req, res); if (!auth) return;
+  const team = await managedTeam(auth, params.teamId);
+  const userId = V.text(body.userId, { field: "userId", max: 40, required: true });
+  const u = await repo.findUser(userId);
+  if (!u || u.role === "guest" || !scope.canManageUser(auth, u)) throw new HttpError(404, "not_found");
+  const lead = body.lead === undefined ? undefined : !!body.lead;
+  const what = await supportDb.setMember(team, u, lead);
+  if (what === "added") {
+    const isLead = (await supportDb.membersOfTeam(team.id)).some((m) => m.user_id === u.id && Number(m.is_lead) === 1);
+    await repo.audit(auth.sub, "team.member_added", { teamId: team.id, userId: u.id, lead: isLead });
+  }
+  if (what === "lead") await repo.audit(auth.sub, "team.lead_changed", { teamId: team.id, userId: u.id, lead: !!lead });
+  json(res, what === "added" ? 201 : 200, { ok: true, changed: what });
+}
+
+// POST /v1/admin/teams/:teamId/members/:userId/delete   Their open tickets in this team go back to its queue.
+async function removeTeamMember(req, res, params) {
+  const auth = admin(req, res); if (!auth) return;
+  const team = await managedTeam(auth, params.teamId);
+  const out = await supportDb.removeMember(team, String(params.userId), auth.sub);
+  if (!out) throw new HttpError(404, "not_found", "that person is not in this team");
+  await repo.audit(auth.sub, "team.member_removed", { teamId: team.id, userId: String(params.userId), handedBack: out.handedBack });
+  json(res, 200, { ok: true, handedBack: out.handedBack });
+}
+
+module.exports = { teams, setTeamMember, removeTeamMember, signout, list, create, update, disable: setDisabled(true), enable: setDisabled(false), STAFF_ROLES };

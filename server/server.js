@@ -39,6 +39,8 @@ const propnames = require("./lib/propnames");
 const threats = require("./lib/threats");
 const photos = require("./lib/photos");
 
+const modules = require("./lib/modules");
+
 const PORT = process.env.PORT || 4000;
 
 function route(method, pattern, handler, opts = {}) {
@@ -51,7 +53,7 @@ function route(method, pattern, handler, opts = {}) {
       }) +
       "$"
   );
-  return { method, regex, paramNames, handler, maxBody: opts.maxBody, stream: !!opts.stream };
+  return { method, pattern, regex, paramNames, handler, maxBody: opts.maxBody, stream: !!opts.stream };
 }
 
 const routes = [
@@ -62,6 +64,7 @@ const routes = [
   route("POST", "/v1/auth/mfa/enroll", auth.mfaEnroll),
   route("POST", "/v1/auth/mfa/confirm", auth.mfaConfirm),
   route("POST", "/v1/auth/password", auth.changePassword),
+  route("POST", "/v1/auth/recover", auth.recover),
   route("POST", "/v1/auth/step-up", auth.stepUp),
   route("POST", "/v1/auth/signout-all", auth.signoutAll),
   route("GET", "/v1/me", me.me),
@@ -84,6 +87,9 @@ const routes = [
   route("POST", "/v1/admin/users/:userId/disable", users.disable),
   route("POST", "/v1/admin/users/:userId/enable", users.enable),
   route("POST", "/v1/admin/users/:userId/signout", users.signout),
+  route("GET", "/v1/admin/teams", users.teams),
+  route("POST", "/v1/admin/teams/:teamId/members", users.setTeamMember),
+  route("POST", "/v1/admin/teams/:teamId/members/:userId/delete", users.removeTeamMember),
   route("GET", "/v1/admin/access", access.get),
   route("POST", "/v1/admin/access", access.change),
   route("POST", "/v1/admin/access/reset", access.reset),
@@ -263,7 +269,7 @@ const routes = [
   route("GET", "/v1/health", async (req, res) => {
     res.end(JSON.stringify({ status: "ok", timestamp: Date.now() }));
   }),
-];
+].filter((r) => { const m = modules.ofPath(r.pattern); return !m || modules.on(m); }); // paused modules: their routes answer 404
 
 const MAX_BODY = 100 * 1024; // 100 KB: nothing legitimate here is bigger
 const MAX_URL = 2048;         // longer request lines are attacks or bugs: 414
@@ -286,7 +292,7 @@ function readBody(req, max = MAX_BODY) {
 // ---- the web apps (staff portal, technician mobile view, guest page) are built by the client
 // workspace (client/ -> client/dist) and served from here in production.
 const PUBLIC = path.resolve(process.env.MAIKI_CLIENT_DIST || path.join(__dirname, "..", "client", "dist"));
-const PAGES = { "/": "index.html", "/tech": "tech.html", "/guest": "guest.html", "/tv": "tv.html" };
+const PAGES = { "/": "index.html", "/tech": "tech.html", "/guest": "guest.html", ...(modules.on("media") ? { "/tv": "tv.html" } : {}) };
 const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".webmanifest": "application/manifest+json", ".png": "image/png", ".ico": "image/x-icon" };
 function serveStatic(req, res, pathname) {
   if (PAGES[pathname] && !fs.existsSync(PUBLIC)) {
@@ -294,6 +300,7 @@ function serveStatic(req, res, pathname) {
     res.end("The web apps are not built yet. For development run `npm run dev` from the repository root and open http://localhost:5173. For production run `npm run build` first.");
     return true;
   }
+  if (!modules.on("media") && /^\/tv(\.html)?$/.test(pathname)) return false; // TV & media paused: no TV player
   const rel = PAGES[pathname] || pathname.replace(/^\/+/, "");
   const file = path.resolve(PUBLIC, rel);
   if (!file.startsWith(PUBLIC + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) return false;
@@ -361,7 +368,10 @@ const server = http.createServer({
   // Addresses caught attacking (or blocked by an admin) are refused before anything else runs.
   if (threats.isBlocked(callerIp)) {
     res.statusCode = 403;
-    return res.end(JSON.stringify({ error: "ip_blocked", detail: "this address is blocked for suspicious activity; contact the property admin" }));
+    const until = threats.blockedUntil(callerIp);
+    return res.end(JSON.stringify({ error: "ip_blocked", until, detail: until
+      ? `too many failed sign-ins from this network; try again after ${until}, or ask whoever runs the server to lift the block`
+      : "this network address is blocked; ask whoever runs the server to lift the block" }));
   }
 
   // Refused requests feed the probing detector (sign-in failures have their own, sharper detectors).
@@ -406,7 +416,12 @@ const server = http.createServer({
     if (res.headersSent) return;
     if (err instanceof HttpError) {
       res.statusCode = err.status;
-      if (err.status === 413) { res.setHeader("Connection", "close"); res.on("finish", () => req.destroy()); }
+      // Too big: let the sender finish for a moment (the rest is thrown away) so it can read this answer. Cutting the
+      // connection while it is still sending would show a network error instead. After 3 s it is cut anyway.
+      if (err.status === 413 && !req.complete) {
+        const cut = setTimeout(() => { if (!req.complete) req.destroy(); }, 3000);
+        req.once("close", () => clearTimeout(cut)); req.resume();
+      }
       return res.end(JSON.stringify({ error: err.code, ...(err.detail ? { detail: err.detail } : {}) }));
     }
     console.error("[error]", err);
@@ -422,13 +437,16 @@ server.maxRequestsPerSocket = 1000;
 server.timeout = envMs("MAIKI_SOCKET_TIMEOUT_MS", 60000); // idle sockets are closed
 
 // Per-address connection cap: one machine can't hold thousands of sockets open and starve everyone.
-// This machine (the Vite proxy, health checks) is exempt unless a test switches the cap on for it.
+// This machine (the Vite proxy, health checks) is exempt unless a test switches the cap on for it, and so is our own
+// reverse proxy on the private network (MAIKI_TRUST_PROXY=1): every visitor arrives through it, so capping its address
+// would cap the whole site. Behind a proxy the per-visitor limits use the forwarded address instead.
 const MAX_CONN_PER_IP = envMs("MAIKI_MAX_CONN_PER_IP", 60);
 const openByIp = new Map();
 server.on("connection", (socket) => {
   const ip = String(socket.remoteAddress || "").replace(/^::ffff:/, "");
   const loopback = ip === "127.0.0.1" || ip === "::1";
   if (loopback && process.env.MAIKI_CONN_CAP_LOOPBACK !== "1") return;
+  if (!loopback && reqctx.fromProxy(ip)) return;
   const n = (openByIp.get(ip) || 0) + 1;
   if (n > MAX_CONN_PER_IP) { socket.destroy(); return; }
   openByIp.set(ip, n);
@@ -441,16 +459,51 @@ server.on("clientError", (err, socket) => {
   socket.end(`HTTP/1.1 ${code}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
 });
 
+/**
+ * A real server (NODE_ENV=production) refuses to start with demo settings, so a missed setting cannot ship:
+ * demo sign-in, made-up session or encryption keys, or the single-file database.
+ */
+/** What a new, empty database is filled with: "demo" (Kilimani Residence and its people) or "clean" (only the
+ *  platform admin). MAIKI_SEED chooses; the default is clean on a real server and demo everywhere else. */
+function seedMode(env = process.env) {
+  return env.MAIKI_SEED === "demo" || env.MAIKI_SEED === "clean" ? env.MAIKI_SEED : env.NODE_ENV === "production" ? "clean" : "demo";
+}
+
+function productionProblems(env = process.env) {
+  if (env.NODE_ENV !== "production") return [];
+  const out = [];
+  if (env.MAIKI_DEV_LOGIN === "1") out.push("MAIKI_DEV_LOGIN=1 lets anyone sign in with just a user ID: set MAIKI_DEV_LOGIN=0");
+  if (String(env.MAIKI_SESSION_SECRET || "").length < 32) out.push("MAIKI_SESSION_SECRET must be set to 32+ random characters (sessions are signed with it)");
+  if (String(env.MAIKI_MASTER_KEY || "").length < 32) out.push("MAIKI_MASTER_KEY must be set to 32+ random characters (sign-in secrets are encrypted with it)");
+  if ((env.DB_DRIVER || "sqlite") !== "postgres" || !env.DATABASE_URL) out.push("use PostgreSQL: DB_DRIVER=postgres and DATABASE_URL=postgresql://…");
+  if (seedMode(env) === "demo") out.push("MAIKI_SEED=demo would fill a new database with the demo property, its people and its known payment secrets: remove it");
+  return out;
+}
+
 async function start() {
+  const problems = productionProblems();
+  if (problems.length) {
+    console.error("[startup] NODE_ENV=production, but this is still set up for a demo. Not starting:");
+    for (const p of problems) console.error("  - " + p);
+    process.exit(1);
+  }
+  if (process.env.NODE_ENV === "production" && process.env.MAIKI_PAYMENT_SIMULATOR !== "0") console.warn("[startup] MAIKI_PAYMENT_SIMULATOR is on: payments are confirmed by the built-in simulator. Set it to 0 once M-Pesa / Airtel are connected.");
   await migrate.run();
   await perms.load(); // role permissions, including any changes an admin made
-  await repo.seedIfEmpty();
-  await repo.seedRoomsIfEmpty("prop_kilimani");
-  await propertyDb.seedPropertyDetailsIfEmpty("prop_kilimani");
-  await supportDb.seedSupportIfEmpty();
-  await energy.seedEnergyIfEmpty("prop_kilimani"); // Maiki Energy demo: solar, battery, inverters, generator, mains
-  if (process.env.MAIKI_MEDIA_DEMO !== "0") await require("./lib/media").seedIfEmpty("prop_kilimani"); // Maiki Media demo channels (+ the media folder)
-  if (process.env.MAIKI_VISION_DEMO !== "0") await require("./lib/vision").seedIfEmpty("prop_kilimani"); // Maiki Vision demo cameras (simulated)
+  if (seedMode() === "demo") {
+    // the demo property Kilimani Residence with its people, rooms, links, tickets, energy kit, TV channels and cameras
+    await repo.seedIfEmpty();
+    await repo.seedRoomsIfEmpty("prop_kilimani");
+    await propertyDb.seedPropertyDetailsIfEmpty("prop_kilimani");
+    await supportDb.seedSupportIfEmpty();
+    if (modules.on("energy")) await energy.seedEnergyIfEmpty("prop_kilimani"); // Maiki Energy demo: solar, battery, inverters, generator, mains
+    if (modules.on("media") && process.env.MAIKI_MEDIA_DEMO !== "0") await require("./lib/media").seedIfEmpty("prop_kilimani"); // Maiki Media demo channels (+ the media folder)
+    if (modules.on("vision") && process.env.MAIKI_VISION_DEMO !== "0") await require("./lib/vision").seedIfEmpty("prop_kilimani"); // Maiki Vision demo cameras (simulated)
+  } else {
+    // a real deployment: nothing made up (no demo property, people or payment secrets), only the platform admin
+    await repo.seedAdminIfEmpty();
+    await supportDb.seedSupportIfEmpty({ demo: false });
+  }
   await auth.ensureCredentials();
   await require("./lib/filestore").moveFromDatabase(require("./db/connection")); // photos saved in the database before files
   await threats.loadBlocks(); // addresses still under a block
@@ -463,12 +516,14 @@ async function start() {
   // Routine maintenance: raise tickets for jobs that have come round.
   setInterval(() => schedules.sweep().catch((e) => console.error("[schedules]", e)), envMs("MAIKI_SCHEDULE_INTERVAL_MS", 60000));
   // Maiki Energy: bring every property's readings up to now (simulated until the inverters are connected).
-  setInterval(() => require("./lib/energy").tickAll().catch((e) => console.error("[energy]", e)), envMs("MAIKI_ENERGY_INTERVAL_MS", 60000));
+  if (modules.on("energy")) setInterval(() => require("./lib/energy").tickAll().catch((e) => console.error("[energy]", e)), envMs("MAIKI_ENERGY_INTERVAL_MS", 60000));
   // Maiki Vision: camera health, events (simulated cameras), offline tickets. Maiki Media: room TVs that went quiet.
-  const visionTick = () => require("./lib/vision").tickAll().catch((e) => console.error("[vision]", e));
-  visionTick();
-  setInterval(visionTick, envMs("MAIKI_VISION_INTERVAL_MS", 60000));
-  setInterval(() => require("./lib/media").tick().catch((e) => console.error("[media]", e)), envMs("MAIKI_MEDIA_INTERVAL_MS", 60000));
+  if (modules.on("vision")) {
+    const visionTick = () => require("./lib/vision").tickAll().catch((e) => console.error("[vision]", e));
+    visionTick();
+    setInterval(visionTick, envMs("MAIKI_VISION_INTERVAL_MS", 60000));
+  }
+  if (modules.on("media")) setInterval(() => require("./lib/media").tick().catch((e) => console.error("[media]", e)), envMs("MAIKI_MEDIA_INTERVAL_MS", 60000));
   setInterval(() => require("./lib/inbox").prune().catch((e) => console.error("[inbox-prune]", e)), 6 * 3600000);
 
   // Alert delivery: SMS / WhatsApp outbox, with retries.
@@ -478,10 +533,15 @@ async function start() {
   // Network Service spec's "sustained degradation" rule.
   // A failed check (e.g. the database briefly busy) is logged and retried next time; it must never stop the server.
   setInterval(async () => {
-    try {
-      const links = await repo.listIspLinks("prop_kilimani");
-      if (links.length) await network.checkAutoFailover("prop_kilimani");
-    } catch (e) { console.error("[failover-sweep]", e.message); }
+    // every property with internet links (it used to check only the demo property)
+    let props = [];
+    try { props = await require("./db/connection").all("SELECT id FROM properties"); } catch (e) { console.error("[failover-sweep]", e.message); }
+    for (const { id } of props) {
+      try {
+        const links = await repo.listIspLinks(id);
+        if (links.length) await network.checkAutoFailover(id);
+      } catch (e) { console.error("[failover-sweep]", id, e.message); }
+    }
   }, 30000);
 
   server.listen(PORT, () => {
@@ -489,7 +549,8 @@ async function start() {
     console.log(`  Staff portal:    http://localhost:${PORT}/`);
     console.log(`  Technician app:  http://localhost:${PORT}/tech`);
     console.log(`  Guest page:      http://localhost:${PORT}/guest`);
-    console.log(`  TV player:       http://localhost:${PORT}/tv`);
+    if (modules.on("media")) console.log(`  TV player:       http://localhost:${PORT}/tv`);
+    if (modules.paused().length) console.log(`  Paused modules:  ${modules.paused().join(", ")} (MAIKI_MODULES_OFF)`);
   });
 }
 

@@ -2,6 +2,16 @@ const db = require("./connection");
 const { id } = require("../lib/ids");
 
 // ============================================================ Seeding
+/** A clean production start: no demo property, people or secrets, only the platform admin who sets everything up.
+ *  Its first password is MAIKI_SEED_PASSWORD (or printed once) and must be changed at the first sign-in. */
+async function seedAdminIfEmpty() {
+  const any = await db.get("SELECT COUNT(*) AS n FROM users WHERE role <> 'guest'");
+  if (Number(any.n) > 0) return false;
+  await db.run("INSERT INTO users (id, role, name, property_id) VALUES (?, ?, ?, ?)", ["u_admin", "admin", "Platform Admin", null]);
+  console.log("[db] clean start: created the platform admin (u_admin). Add properties and people from the portal.");
+  return true;
+}
+
 async function seedIfEmpty() {
   const existing = await db.get("SELECT id FROM properties WHERE id = ?", ["prop_kilimani"]);
   if (existing) return false;
@@ -177,7 +187,7 @@ async function logWebhook({ provider, rawPayloadHash, invoiceId, processed }) {
 
 /** True when a callback with exactly these bytes was already accepted (replay). */
 async function webhookSeen(rawPayloadHash) {
-  return !!(await db.get("SELECT 1 AS x FROM payment_webhook_log WHERE raw_payload_hash = ? AND processed = 1 LIMIT 1", [rawPayloadHash]));
+  return !!(await db.get("SELECT 1 AS x FROM payment_webhook_log WHERE raw_payload_hash = ? AND processed = TRUE LIMIT 1", [rawPayloadHash]));
 }
 
 async function listTransactions(propertyId, limit = 50) {
@@ -217,8 +227,8 @@ async function readingsHistory(linkId, limit = 12) {
 }
 
 async function setPrimaryLink(propertyId, linkId) {
-  await db.run("UPDATE isp_links SET is_primary = 0 WHERE property_id = ?", [propertyId]);
-  await db.run("UPDATE isp_links SET is_primary = 1 WHERE id = ?", [linkId]);
+  await db.run("UPDATE isp_links SET is_primary = FALSE WHERE property_id = ?", [propertyId]);
+  await db.run("UPDATE isp_links SET is_primary = TRUE WHERE id = ?", [linkId]);
 }
 
 async function recordFailover({ propertyId, fromLinkId, toLinkId, trigger, triggeredBy, reason }) {
@@ -335,6 +345,7 @@ module.exports = {
   seedRoomsIfEmpty, listRooms, getRoom, setRoomStatus, occupancySummary,
   createMaintenance, assignMaintenance, resolveMaintenance, listMaintenance,
   seedIfEmpty,
+  seedAdminIfEmpty,
   findUser,
   audit,
   listAuditLog,

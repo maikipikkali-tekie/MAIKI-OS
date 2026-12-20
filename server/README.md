@@ -8,9 +8,9 @@ Run commands from the repository root (see the root README). From this folder:
 ```
 npm start          # API on http://localhost:4000 (and the built web apps, if client/dist exists)
 npm run dev        # API in demo mode with sample tickets
-npm test           # 1217 API checks on throwaway databases (SQLite)
+npm test           # 1369 API checks on throwaway databases (SQLite)
 npm run test:pg    # the same checks on a real PostgreSQL server
-npm run test:ui    # 202 browser checks (build the client first; needs Playwright + Chromium)
+npm run test:ui    # 232 browser checks (build the client first; needs Playwright + Chromium)
 ```
 `MAIKI_DEV_LOGIN=1` lets anyone sign in with just a user ID. Demos and tests only, never on a real server.
 
@@ -39,6 +39,7 @@ npm run test:ui    # 202 browser checks (build the client first; needs Playwrigh
 | `NOTIFY_WHATSAPP_PROVIDER` | `log` or `meta` | log |
 | `WA_PHONE_ID`, `WA_TOKEN`, `WA_TEMPLATE`, `WA_LANG`, `WA_BASE_URL` | WhatsApp Cloud API (needs an approved template with one body variable) | template `maiki_ticket_alert` |
 | `MAIKI_NOTIFY_INTERVAL_MS` | alert delivery cycle | 15000 |
+| `MAIKI_TEMP_PASSWORD_DAYS` | how long a temporary password from an admin works (first-boot passwords do not expire) | 7 |
 | `MAIKI_STEPUP_SECONDS` | how long a password / code check counts as "fresh" for dangerous admin actions | 300 |
 | `MAIKI_WEBHOOK_WINDOW_MS` | how old a signed payment callback may be | 300000 |
 | `MAIKI_PAYMENT_SIMULATOR` | `0` stops the built-in M-Pesa / Airtel simulator from sending its own callback after a payment starts | on |
@@ -59,6 +60,10 @@ npm run test:ui    # 202 browser checks (build the client first; needs Playwrigh
 | `MAIKI_VISION_INTERVAL_MS` / `MAIKI_VISION_BACKFILL_HOURS` | how often cameras are checked and events made / demo history made at first start | 60000 / 24 |
 | `MAIKI_VISION_SIM_OUTAGES` | `0` stops demo cameras from going offline now and then (tests) | on |
 | `MAIKI_CAMERA_ALLOW_LOOPBACK` / `MAIKI_CAMERA_ALLOW_ANY_ADDRESS` | let cameras be on this machine / on any address. Tests and special set-ups only: by default cameras must be on a private network address | off / off |
+| `NODE_ENV` | `production` on a real server: it then refuses to start with demo sign-in on, a missing or short `MAIKI_SESSION_SECRET` / `MAIKI_MASTER_KEY`, SQLite, or `MAIKI_SEED=demo` | |
+| `MAIKI_SEED` | what a new, empty database is filled with: `demo` (Kilimani Residence, its people, rooms, tickets, energy kit, channels, cameras) or `clean` (only the platform admin `u_admin`, the support teams and SLA deadlines) | `clean` in production, else `demo` |
+| `MAIKI_MODULES_OFF` | pause whole modules, e.g. `media,vision` (also `energy`): no permissions, routes (404), pages, demo data or background work; their data stays for when they are switched back on | none |
+| `MAIKI_TRUST_PROXY` | `1` behind a reverse proxy on the private network (Caddy in another container): its `X-Forwarded-For` gives the visitor's address, and the proxy itself is not held to the per-address connection cap. A public address is never trusted | off (this machine only) |
 | `MAIKI_SQLITE_BUSY_MS` | how long SQLite waits for a busy database before giving up | 3000 |
 | `MAIKI_MAX_CONN_PER_IP` | open connections per address (this machine is exempt; `MAIKI_CONN_CAP_LOOPBACK=1` only in tests) | 60 |
 
@@ -69,6 +74,12 @@ npm run test:ui    # 202 browser checks (build the client first; needs Playwrigh
   and can report (always P3), reply, confirm or say "not fixed". Guests never see staff names, internal notes, priorities or deadlines.
 - **Sign-in**: scrypt passwords, forced change of temporary passwords, lockout, TOTP (RFC 6238, verified against the RFC test vectors),
   replay protection, 8 single-use recovery codes, admin reset of MFA/password, sliding session with an absolute limit.
+  There is no public sign-up: an admin creates each account.
+- **Forgotten password**: `POST /v1/auth/recover {userId, code, recoveryCode, next}` (sign-in page → **Forgot password?**) needs a current
+  authenticator code **and** an unused recovery code. Every refusal is the same 401 `invalid_recovery` and counts toward the lockout; a weak
+  choice does not use the codes up. It ends every session, tells the person in their inbox, is audited `auth.password_recovered` and does not
+  sign them in. Without an authenticator, an admin issues a temporary password. When no admin can, whoever runs the server uses
+  `scripts/reset-account.js [user] [--authenticator]` with the app stopped (`deploy/reset-admin.sh` does it all; audited `auth.account_reset`).
 - **Alerts**: outbox table + worker; retries at 1/5/15/60 min then `failed`; P3/P4 held until 07:00 Nairobi at night; one alert per event;
   internal notes and escalation reasons are never sent; phone numbers masked in every API output.
 - **Rooms & facilities**: types, amenities, device health, open-now (Nairobi time), status changes audited, guest-safe views.
@@ -77,6 +88,10 @@ npm run test:ui    # 202 browser checks (build the client first; needs Playwrigh
   manual failover for managers/admins of that property. Network data is for the property's staff only.
 - **People**: `GET/POST /v1/admin/users`, `POST /v1/admin/users/:id` (name, role, property, phone), `…/disable`, `…/enable`
   (admins only, `users.manage`). A new account gets a temporary password shown once and must change it at first sign-in.
+- **Teams**: `GET /v1/admin/teams`, `POST /v1/admin/teams/:teamId/members` `{ userId, lead? }`, `POST /v1/admin/teams/:teamId/members/:userId/delete`
+  (`users.manage`, step-up on POST, audited `team.*`). The super admin manages every team; a property admin only their own on-site team.
+  Central teams take technicians; on-site teams take the property's manager, front desk and housekeeping. A team with people keeps a lead
+  (409 `needs_lead`). Leaving hands open tickets back to the team's queue. A role or property change leaves teams the person no longer fits.
   `lib/userstate.js` keeps each account's live role, property and switched-off state in memory, so a change applies on the
   person's next request (not when their 15-minute token runs out). You cannot switch off or demote yourself; the last active
   super admin always stays. Audited as `user.created` / `user.updated` / `user.disabled` / `user.enabled`.
@@ -166,7 +181,7 @@ npm run test:ui    # 202 browser checks (build the client first; needs Playwrigh
 - **Audit trail**: every entry records when (UTC), who (account ID plus the name and role at the time) and which machine:
   network address, a readable device name ("Chrome on Windows (computer)"), the raw browser string and the per-browser device ID
   the web apps send (`X-Maiki-Device`, a hint, not proof). The request context is carried by `lib/reqctx.js`, so `repo.audit()`
-  stamps it everywhere. `X-Forwarded-For` is only believed from a local proxy or with `MAIKI_TRUST_PROXY=1`.
+  stamps it everywhere. `X-Forwarded-For` is only believed from a proxy on this machine, or from one on the private network with `MAIKI_TRUST_PROXY=1` (never from a public address).
   `GET /v1/audit-log?limit=&actor=&action=&q=&since=&until=` (admins only, up to 500). Demo sign-ins and attempts on a
   locked account are audited too.
 - **Room states**: occupied, booked (a vacant room with an expected arrival, `rooms.arrival_at`), vacant, cleaning, maintenance.
@@ -214,6 +229,11 @@ npm run test:ui    # 202 browser checks (build the client first; needs Playwrigh
   `auth.step_up`) and retries. Protective actions (blocking, signing someone out) stay one click. Permission checks come first: no permission
   is still 403. **Demo sign-ins** (`MAIKI_DEV_LOGIN=1`, token `amr: ["dev"]`) count as fresh, because there is no password to ask for; that
   mode is for demos and tests only.
+- **Password storage** (`lib/secrets.js`): scrypt N=2^15, r=8, p=3 (OWASP), at most three at a time. Hashes made with weaker settings still
+  work and are replaced at that person's next sign-in. Unknown and switched-off IDs take as long and lock with the same answers as real ones
+  (the count for unknown IDs is in memory). Wrong tries are counted in one SQL statement, so parallel guesses cannot share a count.
+- **Half-finished sign-ins**: the code and set-up steps carry the token version too, so a password or authenticator reset ends them (401
+  `signin_expired`). Setting up an authenticator from a session needs a live session and a fresh password (428).
 - **Choosing a password** (`lib/passwords.js`): besides length, refuses the passwords attackers try first (compared after removing digits,
   symbols and look-alike swaps, so `P@ssw0rd2026!` and `Welcome#1` are caught), keyboard runs, your user ID or name, the system's name, and
   your last 5 passwords (`password_history`, hashes only).
@@ -274,6 +294,9 @@ npm run test:ui    # 202 browser checks (build the client first; needs Playwrigh
   Demo cameras' planned outages never raise a ticket, alert or threat. Permissions
   `vision.view` and `vision.events` (manager), `vision.setup` (admins: cameras, settings and the viewing log; adding or changing anything needs a fresh sign-in).
 
+## Deploying
+See [`DEPLOY.md`](../DEPLOY.md): one Docker image (`Dockerfile`), Caddy for HTTPS and managed PostgreSQL (`deploy/`).
+
 ## PostgreSQL
 Tested on PostgreSQL 16 with the bundled test client (`db/pgmini.js`: trust/md5 auth, no TLS, no SCRAM) against all 270 checks.
 For production use the standard driver:
@@ -287,7 +310,7 @@ The pg driver path (`pg` package, TLS, SCRAM) is the one thing I could not run h
 - Sign-outs, step-up freshness and the connection cap are per server process: the token version is stored in the database, but with several processes behind a balancer the others only see a bump when they reload the account (restart). Use one process, or add a shared cache, before scaling out.
 - Rate limits and guest-code attempt counters live in memory (reset on restart; per process).
 - Real SMS/WhatsApp delivery is tested against mock providers only. You need provider accounts, an approved WhatsApp template, and a live test.
-- MFA enrolment shows the key and an `otpauth://` link, not a QR image.
+- The sign-in token is kept in the tab's `sessionStorage` (gone when the tab closes), not in an HttpOnly cookie; the strict content policy is what keeps scripts away from it.
 - Technician offline mode saves actions (note, status, resolve) and re-sends them; if someone else changed the ticket meanwhile, the server may refuse the replay and the app says so. It does not sync a full offline copy of the database.
 - A property that loses internet cannot reach the central service desk until the link returns (local work continues). Edge-to-cloud sync is not built.
 - Energy readings are simulated; no inverter or meter protocol (Modbus, SunSpec, vendor clouds) is connected yet, and load and room switching changes Maiki's records only, not real relays.

@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 // Maiki OS staff portal: overview, support, rooms, network, facilities, settings, admin.
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
@@ -20,25 +21,25 @@ import { QuickJump } from "./QuickJump";
 import { InboxBell } from "../../components/inbox";
 import { ShortcutsHelp, useShortcuts } from "./Shortcuts";
 import { LiveAlerts } from "../../components/livealerts";
-import { ReportsPage } from "./ReportsPage";
-import { EnergyPage } from "./EnergyPage";
-import { MediaPage } from "./MediaPage";
-import { VisionPage } from "./VisionPage";
+const ReportsPage = lazy(() => import("./ReportsPage").then(m => ({default:m.ReportsPage})));
+const EnergyPage = lazy(() => import("./EnergyPage").then(m => ({default:m.EnergyPage})));
+const MediaPage = lazy(() => import("./MediaPage").then(m => ({default:m.MediaPage})));
+const VisionPage = lazy(() => import("./VisionPage").then(m => ({default:m.VisionPage})));
 import { StatusCard } from "./StatusCard";
 import { OverviewPage } from "./OverviewPage";
-import { SupportPage } from "./SupportPage";
-import { TicketPage } from "./TicketPage";
-import { RaisePage } from "./RaisePage";
-import { RoomsPage } from "./RoomsPage";
-import { NetworkPage } from "./NetworkPage";
-import { FacilitiesPage } from "./FacilitiesPage";
-import { CleaningPage } from "./CleaningPage";
-import { SetupPage } from "./SetupPage";
+const SupportPage = lazy(() => import("./SupportPage").then(m => ({default:m.SupportPage})));
+const TicketPage = lazy(() => import("./TicketPage").then(m => ({default:m.TicketPage})));
+const RaisePage = lazy(() => import("./RaisePage").then(m => ({default:m.RaisePage})));
+const RoomsPage = lazy(() => import("./RoomsPage").then(m => ({default:m.RoomsPage})));
+const NetworkPage = lazy(() => import("./NetworkPage").then(m => ({default:m.NetworkPage})));
+const FacilitiesPage = lazy(() => import("./FacilitiesPage").then(m => ({default:m.FacilitiesPage})));
+const CleaningPage = lazy(() => import("./CleaningPage").then(m => ({default:m.CleaningPage})));
+const SetupPage = lazy(() => import("./SetupPage").then(m => ({default:m.SetupPage})));
 import { ClockLine, LiveClock } from "../../components/clock";
-import { SettingsPage } from "./SettingsPage";
+const SettingsPage = lazy(() => import("./SettingsPage").then(m => ({default:m.SettingsPage})));
 import { setLang, useLang } from "../../i18n";
-import { AdminPage } from "./AdminPage";
-import { AuditPage } from "./AuditPage";
+const AdminPage = lazy(() => import("./AdminPage").then(m => ({default:m.AdminPage})));
+const AuditPage = lazy(() => import("./AuditPage").then(m => ({default:m.AuditPage})));
 import { AccessPage, NoAccess } from "./AccessPage";
 import { resyncPush } from "../../lib/push";
 
@@ -75,7 +76,7 @@ export function PortalApp() {
     if (me.lang) setLang(me.lang);
     void resyncPush();
     let isSupport = false;
-    try { await get("/v1/support/queue"); isSupport = true; } catch { /* not support staff */ }
+    try { await get("/v1/support/queue?accessOnly=1"); isSupport = true; } catch { /* not support staff */ }
     // Which property to show: your own; a super admin picks one (remembered for this tab).
     const list = await loadProperties(me);
     const saved = loadJson<string>(PID_KEY, "");
@@ -235,7 +236,7 @@ function Portal({ me, isSupport, pid, properties, setPid, reloadProperties, fac,
             </span>
           </div>
           {/* Fresh page per route, except Rooms: picking a room keeps the board and its filters */}
-          <div key={lang + pid + (path.startsWith("#/rooms") ? "#/rooms" : hash)} className="rise">{page}</div>
+          <div key={lang + pid + (path.startsWith("#/rooms") ? "#/rooms" : hash)} className="rise"><Suspense fallback={<p role="status">Loading…</p>}>{page}</Suspense></div>
         </main>
       </div>
 

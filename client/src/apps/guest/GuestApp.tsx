@@ -170,6 +170,8 @@ function StayCards({ onExpired }: { onExpired: () => void }) {
   const toast = useToast();
   const r = useGuestData(() => get<GuestStay>("/v1/guest/stay"), onExpired);
   const [copied, setCopied] = useState(false);
+  const [kind,choose]=useState("extension");
+  const [detail,edit]=useState("");
   if (!r.data) return null;
   const { wifi, requests, requestKinds } = r.data;
   const open = new Set(requests.filter((q) => !q.doneAt).map((q) => q.kind));
@@ -183,6 +185,24 @@ function StayCards({ onExpired }: { onExpired: () => void }) {
   };
   return (
     <>
+      <Sheet className="space-y-3">
+        <SectionTitle>{t("Reception")}</SectionTitle>
+        {r.data.departureAt && <p>Scheduled checkout · {new Date(r.data.departureAt).toLocaleString("en-KE",{timeZone:"Africa/Nairobi"})} EAT</p>}
+        <select aria-label="Reception request" className="w-full rounded-xl bg-panel p-3" value={kind} onChange={e=>{choose(e.target.value);edit("");}}>
+          <option value="extension">Request later checkout</option>
+          <option value="transfer">Request a room change</option>
+          <option value="visitor">Register an expected visitor</option>
+        </select>
+        <input aria-label="Request details" className="w-full rounded-xl bg-panel p-3" maxLength={120} value={detail} onChange={e=>edit(e.target.value)}
+          placeholder={kind==="visitor"?"Visitor name and expected time":kind==="extension"?"Requested date and time":"Room preference"}/>
+        <p className="text-sm text-mute">Reception must confirm changes and verify visitors in person. Leave out ID numbers and payment details.</p>
+        <AsyncButton disabled={detail.trim().length<2 || r.data.desk.some(d=>d.kind===kind&&["pending","inside"].includes(d.status))} onClick={async()=>{
+          try{await post("/v1/guest/desk",{kind,detail});edit("");r.reload();toast("Sent to reception");}
+          catch(e){toast(errText(e),true);}
+        }}>Send to reception</AsyncButton>
+        {r.data.desk.map((d,i)=><p key={i} className="capitalize">{d.kind} · {d.status}</p>)}
+        <button className="text-sm underline" onClick={r.reload}>Refresh requests</button>
+      </Sheet>
       {wifi && (
         <Sheet className="wifi-card">
           <div className="flex items-center gap-3">

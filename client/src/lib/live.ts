@@ -111,8 +111,11 @@ export function useLive(filter: LiveFilter | undefined, onChange: () => void): v
     const off = subscribeLive((e) => {
       const f = filterRef.current;
       if (!f || !matches(f, e)) return;
-      window.clearTimeout(t);
-      t = window.setTimeout(() => fnRef.current(), 600);
+      // Bound the delay even while a busy property is sending events continuously.
+      if (t === undefined) t = window.setTimeout(() => {
+        t = undefined;
+        fnRef.current();
+      }, 600);
     });
     return () => { window.clearTimeout(t); off(); };
   }, [on]);

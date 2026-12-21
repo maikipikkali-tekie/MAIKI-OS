@@ -8,6 +8,7 @@ const db = require("../db/connection");
 const repo = require("../db/repository");
 const sup = require("../db/support");
 const E = require("../lib/energy");
+const nova = require("../lib/nova");
 const { requireAuth } = require("../lib/auth");
 const stepup = require("../lib/stepup");
 const perms = require("../lib/permissions");
@@ -201,6 +202,7 @@ async function loadBreakdown(pid, ctx, rooms) {
  * The caller has already checked the person may see this property.
  */
 async function reportFor(pid, fromYmd, toYmd) {
+  if (!nova.simulated(pid)) return null;
   await E.catchUp(pid);
   const ctx = await E.context(pid);
   if (!ctx.sys.configured) return null;
@@ -242,6 +244,10 @@ async function overview(req, res, params) {
   await E.catchUp(pid);
   const ctx = await E.context(pid);
   const { sys, settings: s } = ctx;
+  if (!nova.simulated(pid)) {
+    const telemetry = await require("../lib/energyMonitor").dashboard(pid);
+    return json(res, 200, { configured: telemetry.status !== "unconfigured", system: sys, settings: s, telemetry });
+  }
   if (!sys.configured) return json(res, 200, { configured: false, system: sys, settings: s, assets: ctx.assets.length, loads: ctx.loads.length });
   const latest = await db.get("SELECT * FROM energy_readings WHERE property_id = ? ORDER BY at DESC LIMIT 1", [pid]);
   const now = shapeReading(latest, sys);
@@ -270,6 +276,7 @@ async function overview(req, res, params) {
 async function history(req, res, params) {
   const pid = params.propertyId;
   const auth = allowed(req, res, pid, "energy.view"); if (!auth) return;
+  requireSimulation(pid);
   await E.catchUp(pid);
   const hours = Math.min(Math.max(1, Number(qs(req).get("hours")) || 24), E.KEEP_H());
   const from = new Date(Date.now() - hours * E.HOUR).toISOString();
@@ -293,6 +300,7 @@ async function history(req, res, params) {
 async function days(req, res, params) {
   const pid = params.propertyId;
   const auth = allowed(req, res, pid, "energy.view"); if (!auth) return;
+  requireSimulation(pid);
   await E.catchUp(pid);
   const n = Math.min(Math.max(1, Math.floor(Number(qs(req).get("days")) || 30)), 365);
   const s = await E.settingsOf(pid);
@@ -304,6 +312,7 @@ async function days(req, res, params) {
 async function events(req, res, params) {
   const pid = params.propertyId;
   const auth = allowed(req, res, pid, "energy.view"); if (!auth) return;
+  requireSimulation(pid);
   const limit = Math.min(Math.max(1, Number(qs(req).get("limit")) || 50), 200);
   const rows = await db.all("SELECT * FROM energy_events WHERE property_id = ? ORDER BY at DESC LIMIT ?", [pid, limit]);
   const names = new Map();
@@ -325,15 +334,21 @@ function shapeLoad(l, h, sun, solarWater) {
 async function listLoads(req, res, params) {
   const pid = params.propertyId;
   const auth = allowed(req, res, pid, "energy.view"); if (!auth) return;
+  requireSimulation(pid);
   const ctx = await E.context(pid);
   const ms = Date.now(), h = E.hourOf(ms), sun = E.clearSky(h);
   const rows = await E.loadsOf(pid);
   json(res, 200, { loads: rows.map((l) => shapeLoad(l, h, sun, ctx.sys.solarWaterLitres > 0)) });
 }
+function requireSimulation(pid) {
+  if (!nova.simulated(pid)) throw new HttpError(409, "simulation_only", "This feature requires simulated energy data");
+}
+
 // POST /v1/energy/loads/:id/switch { on }
 async function switchLoad(req, res, params, body) {
   const auth = allowed(req, res, null, "energy.control"); if (!auth) return;
   const l = await owned("energy_loads", params.id, auth);
+  requireSimulation(l.property_id);
   if (typeof body.on !== "boolean") throw new HttpError(400, "invalid_request", "on must be true or false");
   if (!Number(l.smart)) throw new HttpError(409, "not_smart", "this load has no smart switch");
   if (!body.on && l.priority === "essential") throw new HttpError(409, "essential", "essential loads cannot be switched off from the app");
@@ -361,6 +376,7 @@ function numberIn(v, field, min, max) {
 async function createLoad(req, res, params, body) {
   const pid = params.propertyId;
   const auth = allowed(req, res, pid, "energy.setup"); if (!auth) return;
+  requireSimulation(pid);
   const n = await db.get("SELECT COUNT(*) AS n FROM energy_loads WHERE property_id = ? AND removed_at IS NULL", [pid]);
   if (Number(n.n) >= 100) throw new HttpError(409, "too_many", "at most 100 loads per property");
   const f = loadFields(body, false);
@@ -423,6 +439,7 @@ async function typical(req, res, params) {
 async function rooms(req, res, params) {
   const pid = params.propertyId;
   const auth = allowed(req, res, pid, "energy.view"); if (!auth) return;
+  requireSimulation(pid);
   await E.catchUp(pid);
   const list = await E.roomsOf(pid);
   const t = today();
@@ -439,6 +456,7 @@ async function rooms(req, res, params) {
 async function roomSaver(req, res, params, body) {
   const pid = params.propertyId;
   const auth = allowed(req, res, pid, "energy.control"); if (!auth) return;
+  requireSimulation(pid);
   if (typeof body.on !== "boolean") throw new HttpError(400, "invalid_request", "on must be true or false");
   const list = await E.roomsOf(pid);
   let pick;
@@ -581,6 +599,7 @@ async function panelsCleaned(req, res, params) {
 async function insightTicket(req, res, params) {
   const pid = params.propertyId;
   const auth = allowed(req, res, pid, "energy.control"); if (!auth) return;
+  requireSimulation(pid);
   if (!perms.can(auth, "tickets.raise")) throw new HttpError(403, "forbidden", "your role cannot raise tickets");
   const key = V.text(String(params.key || ""), { field: "key", max: 80 });
   // Recompute the insights, so a ticket can only be raised for one that is really there (and with our wording).
@@ -607,7 +626,7 @@ async function portfolio(req, res) {
   const t = today();
   const rows = [];
   for (const p of props) {
-    if (!scope.canReach(auth, p.property_id)) continue;
+    if (!scope.canReach(auth, p.property_id) || !nova.simulated(p.property_id)) continue;
     await E.catchUp(p.property_id);
     const s = await E.settingsOf(p.property_id);
     const sys = E.systemOf(await E.assetsOf(p.property_id));
@@ -615,12 +634,19 @@ async function portfolio(req, res) {
     const latest = await db.get("SELECT * FROM energy_readings WHERE property_id = ? ORDER BY at DESC LIMIT 1", [p.property_id]);
     rows.push({ propertyId: p.property_id, name: p.name, system: { solarKwp: sys.solarKwp, batteryKwh: sys.batteryKwh, generatorKva: sys.generatorKva }, now: shapeReading(latest, sys), month: derive(sumDays(d), s) });
   }
-  json(res, 200, { properties: rows });
+  const monitored = [];
+  for (const pid of Object.keys(nova.sites)) {
+    if (!scope.canReach(auth, pid)) continue;
+    const property = await db.get("SELECT id, name FROM properties WHERE id = ?", [pid]);
+    if (property) monitored.push({ ...property, telemetry: await require("../lib/energyMonitor").latest(pid) });
+  }
+  json(res, 200, { properties: rows, monitored });
 }
 
 // ------------------------------------------------------------------ demo seed
 /** Kilimani's setup: rooftop and car-park solar, a battery rack, hybrid inverters, a standby generator, KPLC mains. */
 async function seedEnergyIfEmpty(pid) {
+  if (!nova.simulated(pid)) return;
   if (await db.get("SELECT 1 AS x FROM energy_assets WHERE property_id = ?", [pid])) return;
   if (!(await db.get("SELECT 1 AS x FROM properties WHERE id = ?", [pid]))) return;
   const at = new Date().toISOString();

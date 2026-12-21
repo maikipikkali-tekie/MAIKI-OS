@@ -31,8 +31,11 @@ function range(q) {
   const ymd = /^\d{4}-\d{2}-\d{2}$/;
   const today = nairobiDate(Date.now());
   const to = q.get("to") || today;
+  if (!ymd.test(to) || !Number.isFinite(Date.parse(to)) || new Date(to).toISOString().slice(0,10)!==to)
+    throw new HttpError(400,"invalid_request","Invalid end date");
   const from = q.get("from") || nairobiDate(startOfNairobiDay(to) - 29 * DAY);
   if (!ymd.test(from) || !ymd.test(to) || isNaN(Date.parse(from)) || isNaN(Date.parse(to))) throw new HttpError(400, "invalid_request", "from and to must be dates (YYYY-MM-DD)");
+  if(new Date(from).toISOString().slice(0,10)!==from)throw new HttpError(400,"invalid_request","Invalid start date");
   const a = startOfNairobiDay(from), b = startOfNairobiDay(to) + DAY;
   if (b <= a) throw new HttpError(400, "invalid_request", "from must be on or before to");
   if (b - a > 366 * DAY) throw new HttpError(400, "invalid_request", "a report covers at most a year");
@@ -111,11 +114,12 @@ async function report(req, res) {
     // Side by side: the super admin only (it spans every property).
     if (!(auth.role === "admin" && !auth.propertyId)) throw new HttpError(403, "forbidden", "only the super admin compares properties");
     const props = await db.all("SELECT id, name FROM properties ORDER BY name");
+    const readiness=await require("../db/readiness").readiness();
     const rows = [];
     for (const p of props) {
       const f = await figures(p.id, r);
       const e = perms.can(auth, "energy.view") ? await require("./energy").reportFor(p.id, r.from, r.to) : null;
-      rows.push({ propertyId: p.id, name: p.name, ...f.totals, averageRating: f.guestRating.average, ratings: f.guestRating.count, wifiUptimePct: f.wifi.uptimePct,
+      rows.push({ propertyId: p.id, name: p.name, readiness:readiness(p.id), ...f.totals, averageRating: f.guestRating.average, ratings: f.guestRating.count, wifiUptimePct: f.wifi.uptimePct,
         energy: e && { solarKwh: e.total.solarKwh, loadKwh: e.total.loadKwh, renewablePct: e.total.renewablePct, savingsKes: e.total.savingsKes, co2KgAvoided: e.total.co2KgAvoided, outageMinutes: e.total.outageMinutes } });
     }
     return json(res, 200, { period, compare: rows });
@@ -125,7 +129,8 @@ async function report(req, res) {
   if (!p) throw new HttpError(404, "not_found");
   // Energy is included for people who may see it (managers, admins) at properties that have it set up.
   const energy = perms.can(auth, "energy.view") ? await require("./energy").reportFor(pid, r.from, r.to) : null;
-  json(res, 200, { period, property: { id: p.id, name: p.name }, ...(await figures(pid, r)), energy });
+  const accommodation=perms.can(auth,"rooms.view")?await require("../db/accommodation").report(pid,r,perms.can(auth,"payments.view")):null;
+  json(res, 200, { period, property: { id: p.id, name: p.name }, ...(await figures(pid, r)), energy,accommodation });
 }
 
 module.exports = { report, _median: median };

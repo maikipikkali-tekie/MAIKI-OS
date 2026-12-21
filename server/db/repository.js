@@ -115,12 +115,12 @@ async function listAuditLog(limit = 100, filters = {}) {
 }
 
 // ============================================================ Invoices
-async function createInvoice({ propertyId, roomId, category, amount, description, createdBy }) {
+async function createInvoice({ propertyId, roomId, stayId, category, amount, description, createdBy }) {
   const invoiceId = id("inv");
   await db.run(
-    `INSERT INTO invoices (id, property_id, room_id, category, amount, description, status, created_by)
-     VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`,
-    [invoiceId, propertyId, roomId || null, category, amount, description || "", createdBy]
+    `INSERT INTO invoices (id, stay_id, property_id, room_id, category, amount, description, status, created_by)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
+    [invoiceId, stayId || null, propertyId, roomId || null, category, amount, description || "", createdBy]
   );
   return getInvoice(invoiceId);
 }
@@ -270,6 +270,7 @@ async function seedRoomsIfEmpty(propertyId) {
       );
     }
   }
+  await db.run("INSERT INTO room_stays(id, property_id, room_id, status, created_at) SELECT 'seed_' || id, property_id, id, 'in_house', created_at FROM rooms WHERE property_id = ? AND status = 'occupied'", [propertyId]);
   console.log("[db] seeded 40 rooms");
   return true;
 }
@@ -295,15 +296,15 @@ async function occupancySummary(propertyId) {
 }
 
 // ============================================================ Maintenance
-async function createMaintenance({ propertyId, roomId, title, description, priority, createdBy }) {
+async function createMaintenance({ propertyId, roomId, title, description, priority, createdBy, publish = true }) {
   const reqId = id("mnt");
   await db.run(
     `INSERT INTO maintenance_requests (id, property_id, room_id, title, description, priority, created_by)
      VALUES (?, ?, ?, ?, ?, ?, ?)`,
     [reqId, propertyId, roomId, title, description || "", priority || "normal", createdBy]
   );
-  // Flag the room itself so the Rooms view shows it immediately.
-  await setRoomStatus(roomId, "maintenance");
+  // A repair is independent of occupancy. Only an explicit room block removes inventory.
+  if (publish) require("../lib/events").publish({ type: "room", propertyId, roomNumber: roomId.split("_").pop(), change: "repair_logged" });
   return db.get("SELECT * FROM maintenance_requests WHERE id = ?", [reqId]);
 }
 
@@ -321,12 +322,7 @@ async function resolveMaintenance(reqId) {
       : "UPDATE maintenance_requests SET status = 'resolved', resolved_at = now() WHERE id = ?",
     [reqId]
   );
-  // Release the room only if no other open request still holds it.
-  const stillOpen = await db.get(
-    "SELECT COUNT(*) AS c FROM maintenance_requests WHERE room_id = ? AND status != 'resolved'",
-    [row.room_id]
-  );
-  if (Number(stillOpen.c) === 0) await setRoomStatus(row.room_id, "cleaning");
+  require("../lib/events").publish({ type: "room", propertyId: row.property_id, roomNumber: row.room_id.split("_").pop(), change: "repair_resolved" });
   return db.get("SELECT * FROM maintenance_requests WHERE id = ?", [reqId]);
 }
 

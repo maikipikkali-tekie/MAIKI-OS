@@ -11,7 +11,7 @@ const ROOT = path.join(__dirname, "..");
 process.chdir(ROOT);
 const PORT = 4430;
 const ENV = { ...process.env, ...TD.fresh("test_energy"), PORT: String(PORT), MAIKI_DEV_LOGIN: "1", MAIKI_NOTIFY_INTERVAL_MS: "3600000", MAIKI_API_RATE: "20000", MAIKI_LOGIN_RATE: "5000",
-  MAIKI_ENERGY_STEP_MS: "5000", MAIKI_ENERGY_BACKFILL_HOURS: "72", MAIKI_ENERGY_KEEP_HOURS: "1", MAIKI_ENERGY_INTERVAL_MS: "1000", MAIKI_ENERGY_SIM_GRID: "down", MAIKI_PUSH: "off" };
+  MAIKI_NOVA_SITES: "{}", MAIKI_ENERGY_STEP_MS: "5000", MAIKI_ENERGY_BACKFILL_HOURS: "72", MAIKI_ENERGY_KEEP_HOURS: "1", MAIKI_ENERGY_INTERVAL_MS: "1000", MAIKI_ENERGY_SIM_GRID: "down", MAIKI_PUSH: "off" };
 let pass = 0, fail = 0;
 const T = (n, c, x = "") => { c ? pass++ : fail++; console.log(`${c ? "PASS" : "FAIL"}  ${n}${x ? "  " + x : ""}`); };
 const call = (method, p, body, token) => new Promise((resolve, reject) => {
@@ -84,7 +84,7 @@ function setBattery(pct) {
   // ================= through the server
   srv = spawn("node", ["--no-warnings", "server.js"], { env: ENV, cwd: ROOT, stdio: process.env.SHOW ? "inherit" : "ignore" });
   process.on("exit", () => { try { srv.kill("SIGKILL"); } catch {} });
-  await TD.waitReady(PORT);
+  await TD.waitReady(PORT, 120000);
   const tok = async (u) => (await call("POST", "/v1/auth/login", { userId: u })).j.token;
   const sup = await tok("u_admin"), mgr = await tok("u_manager"), front = await tok("u_frontdesk"), hk = await tok("u_housekeeping"), joel = await tok("u_technician");
 

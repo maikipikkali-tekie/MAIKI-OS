@@ -9,6 +9,12 @@ function sameProperty(auth, propertyId) {
   return scope.canReach(auth, propertyId);
 }
 
+function maintenanceView(row,auth){
+  if(!row||require("../lib/permissions").can(auth,"payments.view"))return row;
+  const {cost_kes,cost_at,...details}=row;
+  return details;
+}
+
 // GET /v1/properties/:propertyId/rooms
 async function listRooms(req, res, params) {
   const auth = requireAuth(req, res);
@@ -20,7 +26,15 @@ async function listRooms(req, res, params) {
   }
   // Each room with its display state (occupied / booked / vacant / cleaning / maintenance), open-ticket and
   // device-problem counts; summary counts rooms per display state.
-  res.end(JSON.stringify(await require("../db/property").roomBoard(params.propertyId)));
+  const board = await require("../db/property").roomBoard(params.propertyId);
+  if (require("../lib/permissions").can(auth, "rooms.front_office")) {
+    board.stays = await db.all("SELECT s.*, r.number FROM room_stays s JOIN rooms r ON r.id=s.room_id WHERE s.property_id=? AND s.status IN ('confirmed','waiting','in_house') ORDER BY s.arrival_at, r.number", [params.propertyId]);
+  }
+  if (require("../lib/permissions").can(auth,"payments.view") && board.stays) {
+    board.due = await db.all("SELECT s.id, s.resident, s.status, r.number, SUM(i.amount-i.received) AS due FROM room_stays s JOIN invoices i ON i.stay_id=s.id JOIN rooms r ON r.id=s.room_id WHERE s.property_id=? AND i.status IN ('pending','failed') GROUP BY s.id,s.resident,s.status,r.number ORDER BY due DESC",[params.propertyId]);
+  }
+  if (require("../lib/permissions").can(auth,"maintenance.assign")) board.cleaners = await require("../db/turnover").cleaners(params.propertyId);
+  res.end(JSON.stringify(board));
 }
 
 // POST /v1/properties/:propertyId/maintenance   body: { roomNumber, title, description, priority }
@@ -63,7 +77,7 @@ async function assign(req, res, params, body) {
   }
   const row = await repo.assignMaintenance(params.requestId, tech.id);
   await repo.audit(auth.sub, "maintenance.assign", { requestId: params.requestId, to: tech.id });
-  res.end(JSON.stringify({ request: row }));
+  res.end(JSON.stringify({ request: maintenanceView(row,auth) }));
 }
 
 // POST /v1/maintenance/:requestId/resolve   (technician/manager/admin)
@@ -81,7 +95,7 @@ async function resolve(req, res, params) {
     return res.end(JSON.stringify({ error: "not_found" }));
   }
   await repo.audit(auth.sub, "maintenance.resolve", { requestId: params.requestId });
-  res.end(JSON.stringify({ request: row }));
+  res.end(JSON.stringify({ request: maintenanceView(row,auth) }));
 }
 
 // GET /v1/properties/:propertyId/maintenance
@@ -94,7 +108,7 @@ async function list(req, res, params) {
     return res.end(JSON.stringify({ error: "forbidden", detail: "different property" }));
   }
   const url = new URL(req.url, "http://x");
-  res.end(JSON.stringify({ requests: await repo.listMaintenance(params.propertyId, url.searchParams.get("status")) }));
+  res.end(JSON.stringify({ requests: (await repo.listMaintenance(params.propertyId, url.searchParams.get("status"))).map(r=>maintenanceView(r,auth)) }));
 }
 
 module.exports = { listRooms, createMaintenance, assign, resolve, list };

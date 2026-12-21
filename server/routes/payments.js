@@ -1,3 +1,7 @@
+const db = require("../db/connection");
+const finance = require("../db/finance");
+const stays = require("../db/stays");
+const { HttpError } = require("../lib/errors");
 const crypto = require("crypto");
 const scope = require("../lib/scope");
 const tenant = require("../lib/tenant");
@@ -13,19 +17,29 @@ async function createInvoice(req, res, params, body) {
   if (!perms.requirePerm(auth, res, "payments.invoice")) return;
 
   const { roomId, category, amount, description } = body;
+  finance.money(amount);
   const validCategories = ["room_charge", "utility", "iptv", "internet_package", "maintenance"];
   if (!validCategories.includes(category) || typeof amount !== "number" || amount <= 0) {
     res.statusCode = 400;
     return res.end(JSON.stringify({ error: "invalid_request", detail: "category or amount invalid" }));
   }
 
-  const { invoice } = await repo.createInvoice({
-    propertyId: params.propertyId, roomId, category, amount, description, createdBy: auth.sub,
+  if (!scope.canReach(auth,params.propertyId)) throw new HttpError(404,"not_found");
+  const { invoice } = await db.atomic(async () => {
+    if (roomId) {
+      const room = await stays.lock(roomId);
+      if (!room || room.property_id !== params.propertyId) throw new HttpError(404,"not_found");
+    }
+    const stay = roomId ? await stays.active(roomId) : null;
+    if (stay?.billing_mode && category==="room_charge") finance.conflict("Automatic billing already covers accommodation");
+    if (body.stayId && stay?.id !== body.stayId) throw new HttpError(409,"stay_changed","Refresh before posting this charge");
+    return repo.createInvoice({ stayId:stay?.id, propertyId:params.propertyId,roomId,category,amount,description,createdBy:auth.sub });
   });
   await repo.audit(auth.sub, "invoice.create", { invoiceId: invoice.id, amount, category });
+  if (invoice.stay_id) finance.publish(params.propertyId,(await repo.getRoom(roomId)).number);
 
   const guestToken = roomId
-    ? issueGuestToken({ propertyId: params.propertyId, roomId, invoiceId: invoice.id })
+    ? issueGuestToken({ propertyId: params.propertyId, roomId, invoiceId: invoice.id, stayId: invoice.stay_id })
     : null;
 
   res.statusCode = 201;
@@ -42,6 +56,8 @@ async function getInvoice(req, res, params) {
     res.statusCode = 404;
     return res.end(JSON.stringify({ error: "not_found" }));
   }
+  if (!perms.can(auth,"payments.view") && !(auth.role==="guest" && auth.scope?.invoiceId===result.invoice.id))
+    throw new HttpError(403,"forbidden");
   res.end(JSON.stringify(result));
 }
 
@@ -71,9 +87,15 @@ async function payInvoice(req, res, params, body) {
     return res.end(JSON.stringify({ error: "invalid_request", detail: "provider or phoneNumber invalid" }));
   }
 
+  // No live outbound adapter is installed. Do not let a demo callback settle a real stay.
+  if (process.env.NODE_ENV==="production")
+    throw new HttpError(503,"provider_unavailable","Live mobile collection is not connected");
   const initiatedBy = auth.role === "guest" ? "guest_self_service" : auth.sub;
-  const attemptId = await repo.createPaymentAttempt({
-    invoiceId: invoice.id, provider, phoneLast4: phoneNumber.slice(-4), initiatedBy,
+  const attemptId = await db.atomic(async()=>{
+    const current=await finance.lockedInvoice(invoice.id);
+    if (["paid","void"].includes(current.status) || Number(current.received)>0 || await finance.pending(invoice.id))
+      finance.conflict("Invoice settled, partially collected or awaiting confirmation");
+    return repo.createPaymentAttempt({invoiceId: invoice.id, provider, phoneLast4: phoneNumber.slice(-4), initiatedBy});
   });
   await repo.audit(initiatedBy, "payment.initiate", { invoiceId: invoice.id, attemptId, provider });
 
@@ -83,7 +105,7 @@ async function payInvoice(req, res, params, body) {
   simulateStkPush(
     { secret, invoiceId: invoice.id, paymentAttemptId: attemptId, amount: invoice.amount },
     ({ body: cbBody, signature }) => {
-      processWebhook(invoice.property_id, providerKey, cbBody, signature).catch((err) =>
+      processWebhook(invoice.property_id, providerKey, cbBody, signature, true).catch((err) =>
         console.error("[webhook] processing failed:", err.message)
       );
     }
@@ -94,7 +116,7 @@ async function payInvoice(req, res, params, body) {
 }
 
 // Shared by the real webhook HTTP routes and the in-process simulator above.
-async function processWebhook(propertyId, provider, rawBody, signature) {
+async function processWebhook(propertyId, provider, rawBody, signature, simulated=false) {
   const secret = await repo.getPropertySecret(propertyId, provider);
   const valid = verifySignature(secret, rawBody, signature);
   const hash = crypto.createHash("sha256").update(rawBody).digest("hex");
@@ -138,10 +160,27 @@ async function processWebhook(propertyId, provider, rawBody, signature) {
 
   // Idempotent at both the application layer (this check) and the schema
   // layer (UNIQUE constraint on provider_reference) — belt and suspenders.
-  const settled = await repo.settlePaymentAttempt({
-    attemptId: attempt.id, providerReference: payload.providerReference,
-    status: payload.status === "success" ? "success" : "failed", invoiceId: payload.invoiceId,
+  if (!["success","failed"].includes(payload.status) || typeof payload.providerReference!=="string" || !payload.providerReference.trim())
+    return reject("invalid_payload",payload.invoiceId);
+  const settled = await db.atomic(async()=>{
+    const inv=await finance.lockedInvoice(attempt.invoice_id);
+    if (inv.property_id!==propertyId || (payload.status==="success" && Number(payload.amount)!==Number(inv.amount)))
+      return {invalid:true};
+    const latest=await repo.getPaymentAttempt(attempt.id);
+    if (!["initiated","pending"].includes(latest.status) || ["paid","void"].includes(inv.status) || Number(inv.received)>0)
+      return {alreadyProcessed:true};
+    const result=await repo.settlePaymentAttempt({
+      attemptId:attempt.id,providerReference:payload.providerReference,status:payload.status,invoiceId:inv.id
+    });
+    if (!result.alreadyProcessed && payload.status==="success"){
+      await db.run("UPDATE invoices SET received=amount WHERE id=?",[inv.id]);
+      if(inv.stay_id) await finance.entry(propertyId,inv.stay_id,inv.id,"receipt",simulated?"simulated":provider,
+        "provider:"+payload.providerReference,inv.amount,"Callback","system");
+    }
+    return {...result,stayId:inv.stay_id};
   });
+  if(settled.invalid) return reject("mismatch",payload.invoiceId);
+  if(settled.stayId) finance.publish(propertyId,(await db.get("SELECT r.number FROM rooms r JOIN room_stays s ON s.room_id=r.id WHERE s.id=?",[settled.stayId]))?.number);
 
   await repo.logWebhook({ provider, rawPayloadHash: hash, invoiceId: payload.invoiceId, processed: true });
 

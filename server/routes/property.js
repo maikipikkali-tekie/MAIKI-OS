@@ -1,6 +1,7 @@
 // Rooms and facilities for people: staff see everything about their property;
 // a guest sees only their own room (from their stay token) and the facilities
 // meant for guests.
+const db = require("../db/connection");
 const repo = require("../db/repository");
 const scope = require("../lib/scope");
 const pd = require("../db/property");
@@ -12,7 +13,7 @@ const V = require("../lib/validate");
 const undo = require("../lib/undo");
 
 // Routine changes a person may take back for a short while (check-out is not here: it ends the guest's room code).
-const UNDOABLE_ROOM = new Set(["book", "cancel_booking", "check_in", "start_cleaning", "mark_clean", "needs_cleaning", "service_done"]);
+const UNDOABLE_ROOM = new Set(["start_cleaning", "mark_clean", "needs_cleaning", "service_done"]);
 
 const json = (res, status, obj) => { res.statusCode = status; res.end(JSON.stringify(obj)); };
 const sameProperty = (auth, pid) => scope.canReach(auth, pid);
@@ -31,6 +32,7 @@ async function roomDetail(req, res, params) {
   if (!d) throw new HttpError(404, "not_found");
   if (isGuest && !(auth.scope && auth.scope.roomId === d.room.id)) throw new HttpError(403, "forbidden", "you can only view your own room");
 
+  if (d.room.bed_label && d.type) d.type = { ...d.type, max_guests: 1, name: d.type.name + " / Bed " + d.room.bed_label };
   const base = { number: d.room.number, floor: d.room.floor };
   if (isGuest) {
     // Guests get a friendly summary: no device internals, no tickets, no rates, no staff notes.
@@ -39,9 +41,18 @@ async function roomDetail(req, res, params) {
   const memberships = await sup.membershipsOf(auth.sub);
   const open = await sup.listTickets({ roomId: d.room.id, openOnly: true, limit: 20 });
   const visibleTickets = open.filter((t) => sup.accessFor(auth, t, memberships).view).map(sup.shape);
-  const maintenance = await db_recent(d.room.id);
+  const maintenance = await db_recent(d.room.id,perms.can(auth,"payments.view"));
+  const { cleaning_policy: cleaningPolicy } = await db.get("SELECT cleaning_policy FROM properties WHERE id=?", [params.propertyId]);
+  const desk = perms.can(auth, "rooms.front_office");
+  const finance = desk && perms.can(auth,"payments.view");
+  const stays = desk ? await require("../db/stays").list(d.room.id) : [];
+  const current = stays.find(s => s.status === "in_house");
+  const invoices = finance && current ? await db.all("SELECT id, description, amount, received, status FROM invoices WHERE stay_id=? AND property_id=? ORDER BY created_at DESC", [current.id, params.propertyId]) : undefined;
+  const history = desk ? await db.all("SELECT id, status, checked_in_at, checked_out_at, arrival_at, departure_at FROM room_stays WHERE room_id=? AND status IN ('departed','cancelled','no_show') ORDER BY COALESCE(checked_out_at,arrival_at,created_at) DESC LIMIT 12", [d.room.id]) : undefined;
   json(res, 200, {
-    room: { ...base, status: d.room.status, ...stateOf(d.room), checkoutAt: d.room.checkout_at,
+    cleaningPolicy, invoices, history, ...(desk ? { stays } : {}),
+    room: { ...base, sharedRoom:d.room.shared_room, sharedBlock:!!Number(d.room.shared_block), assignedName:await nameOf(d.room.cleaning_assignee),
+      inspectionPending: !!Number(d.room.inspection_pending), revision: Number(d.room.revision), status: d.room.status, ...stateOf(d.room), checkoutAt: d.room.checkout_at,
       cleaningBy: d.room.cleaning_started_at ? await nameOf(d.room.cleaning_started_by) : null, lastCleanedBy: await nameOf(d.room.last_cleaned_by) },
     type: pd.shapeType(d.type, true), amenities: d.amenities, devices: d.devices, openTickets: visibleTickets, recentMaintenance: maintenance,
   });
@@ -54,21 +65,24 @@ async function roomAction(req, res, params, body) {
   if (!sameProperty(auth, params.propertyId)) throw new HttpError(403, "forbidden", "different property");
   const action = V.text(body.action, { field: "action", required: true, max: 40 });
   let token = null;
-  const room = await pd.applyRoomAction({ propertyId: params.propertyId, number: params.number, action, arrivalAt: body.arrivalAt, actor: auth,
+  const room = await pd.applyRoomAction({ propertyId: params.propertyId, number: params.number, action, body, actor: auth,
     onChanged: (before, after) => { if (UNDOABLE_ROOM.has(action)) token = undo.remember({ userId: auth.sub, table: "rooms", id: after.id, before, after, label: `Room ${params.number}`, audit: { action: `room.${action}`, roomId: after.id } }); } });
-  if (action === "mark_clean" && room.arrivalAt && new Date(room.arrivalAt).getTime() - Date.now() < 24 * 3600000) {
-    // A guest is due: tell the front desk and managers the room is ready.
-    const db = require("../db/connection");
+  // A guest is due today (Nairobi date) or within the next 12 hours, so an arrival just after midnight counts too.
+  const due = room.arrivalAt ? Date.parse(room.arrivalAt) : NaN;
+  const nairobiDay = (ms) => Math.floor((ms + 10800000) / 86400000);
+  const today = Number.isFinite(due) && nairobiDay(due) === nairobiDay(Date.now());
+  const soon = Number.isFinite(due) && due - Date.now() < 12 * 3600000;
+  if (["mark_clean","inspect"].includes(action) && (today || soon)) {
+    // Tell the front desk and managers the room is ready.
     const reception = (await db.all("SELECT id FROM users WHERE property_id = ? AND role IN ('frontdesk','manager') AND disabled_at IS NULL", [params.propertyId])).map((r) => r.id).filter((u) => u !== auth.sub);
-    await require("../lib/inbox").add(reception, { propertyId: params.propertyId, kind: "room_ready", title: `Room ${params.number} is clean and ready for today's arrival`, link: `#/rooms/${params.number}`, dedupeKey: `ready:${room.id}:${room.arrivalAt}` });
+    await require("../lib/inbox").add(reception, { propertyId: params.propertyId, kind: "room_ready", title: `Room ${params.number} is clean and ready for ${today ? "today's" : "tonight's"} arrival`, link: `#/rooms/${params.number}`, dedupeKey: `ready:${room.id}:${room.arrivalAt}` });
   }
   json(res, 200, { room, ...(token ? { undo: token, undoMs: undo.UNDO_MS } : {}) });
 }
 
-async function db_recent(roomId) {
-  const db = require("../db/connection");
-  const rows = await db.all("SELECT id, title, priority, status, created_at FROM maintenance_requests WHERE room_id = ? ORDER BY created_at DESC LIMIT 3", [roomId]);
-  return rows.map((r) => ({ id: r.id, title: r.title, priority: r.priority, status: r.status, createdAt: r.created_at }));
+async function db_recent(roomId,finance) {
+  const rows = await db.all("SELECT id, title, priority, status, created_at, cost_kes FROM maintenance_requests WHERE room_id = ? ORDER BY created_at DESC LIMIT 3", [roomId]);
+  return rows.map((r) => ({ id: r.id, title: r.title, priority: r.priority, status: r.status, createdAt: r.created_at, cost:finance?r.cost_kes:undefined }));
 }
 
 // GET /v1/properties/:propertyId/facilities[?at=ISO]
@@ -128,4 +142,27 @@ async function undoChange(req, res, params, body) {
   json(res, 200, { ok: true, label: done.label });
 }
 
-module.exports = { roomDetail, roomAction, listFacilities, facilityDetail, setStatus, cleaning, undoChange };
+async function cleaningPolicy(req,res,params,body) {
+  const auth = requireAuth(req,res); if (!auth) return;
+  const pid = params.propertyId;
+  if (!sameProperty(auth,pid) || !perms.can(auth,"property.setup")) throw new HttpError(403,"forbidden");
+  require("../lib/stepup").requireFresh(auth);
+  const policy = V.oneOf(body.policy,["basic","standard","strict"],{field:"policy"});
+  await db.run("UPDATE properties SET cleaning_policy=? WHERE id=?", [policy,pid]);
+  await repo.audit(auth.sub,"property.cleaning_policy",{propertyId:pid,policy});
+  require("../lib/events").publish({type:"room",propertyId:pid,change:"policy"});
+  json(res,200,{policy});
+}
+async function availability(req,res,{propertyId:pid},body){
+  const auth=requireAuth(req,res); if(!auth)return;
+  if(!sameProperty(auth,pid)||!perms.can(auth,"maintenance.assign"))throw new HttpError(403,"forbidden");
+  const cleaner=V.text(body.cleanerId,{field:"cleaner",required:true,max:100});
+  if(![0,1,4,8,12,24].includes(body.hours))throw new HttpError(400,"invalid_request","Choose an available duration");
+  if(!(await require("../db/turnover").cleaners(pid)).some(c=>c.id===cleaner))throw new HttpError(404,"not_found");
+  const until=new Date(Date.now()+body.hours*3600000).toISOString();
+  await db.run("INSERT INTO cleaning_breaks(property_id,cleaner_id,until_at) VALUES(?,?,?) ON CONFLICT(property_id,cleaner_id) DO UPDATE SET until_at=excluded.until_at",[pid,cleaner,until]);
+  await repo.audit(auth.sub,"cleaner.availability",{propertyId:pid,cleaner,until});
+  require("../lib/events").publish({type:"room",propertyId:pid,change:"availability"});
+  json(res,200,{until});
+}
+module.exports = { availability, cleaningPolicy, roomDetail, roomAction, listFacilities, facilityDetail, setStatus, cleaning, undoChange };

@@ -141,6 +141,7 @@ export const SW: Record<string, string> = {
   "Arriving soon": "Wanafika hivi karibuni",
   "Done today": "Vimekamilika leo",
   "Rooms to clean": "Vyumba vya kusafisha",
+  "Checkout can happen automatically. Confirm the guest has left before entering. Contact reception if the guest is still there.": "Mfumo unaweza kumsajili mgeni kuwa ameondoka kiotomatiki. Hakikisha mgeni ameondoka kabla ya kuingia. Wasiliana na mapokezi ikiwa mgeni bado yupo.",
   "Guests arriving soonest first": "Wageni wanaofika mapema kwanza",
   "Clear selection": "Futa uchaguzi",
   "Select all {n}": "Chagua vyote {n}",

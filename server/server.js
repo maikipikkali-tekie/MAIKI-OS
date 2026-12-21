@@ -95,6 +95,11 @@ const routes = [
   route("POST", "/v1/admin/access/reset", access.reset),
 
   route("POST", "/v1/properties/:propertyId/invoices", payments.createInvoice),
+  route("GET", "/v1/properties/:propertyId/finance", require("./routes/finance").read),
+  route("POST", "/v1/properties/:propertyId/finance/repair", require("./routes/finance").repairCost),
+  route("POST", "/v1/properties/:propertyId/finance", require("./routes/finance").write),
+  route("GET", "/v1/properties/:propertyId/finance/day", require("./routes/finance").report),
+  route("POST", "/v1/properties/:propertyId/finance/day", require("./routes/finance").close),
   route("GET", "/v1/invoices/:invoiceId", payments.getInvoice),
   route("POST", "/v1/invoices/:invoiceId/pay", payments.payInvoice),
   route("POST", "/v1/webhooks/mpesa/callback", payments.webhookHandler("mpesa")),
@@ -178,10 +183,23 @@ const routes = [
   route("POST", "/v1/properties/:propertyId/vision/settings", vision.saveSettings),
   route("GET", "/v1/properties/:propertyId/vision/views", vision.views),
 
+  route("GET", "/v1/properties/:propertyId/residents", require("./routes/residents").list),
+  route("POST", "/v1/properties/:propertyId/residents", require("./routes/residents").intake, { maxBody: 512 * 1024 }),
+  route("GET", "/v1/properties/:propertyId/residents/waitlist", require("./routes/residents").queue),
+  route("GET", "/v1/properties/:propertyId/residents/:residentId", require("./routes/residents").detail),
+  route("POST", "/v1/properties/:propertyId/residents/waitlist", require("./routes/residents").queue),
+  route("POST", "/v1/properties/:propertyId/residents/allocate", require("./routes/residents").allocate),
+  route("POST", "/v1/properties/:propertyId/residents/:residentId", require("./routes/residents").update),
+  route("POST", "/v1/properties/:propertyId/terms", require("./routes/residents").term),
   route("GET", "/v1/properties/:propertyId/rooms", hospitality.listRooms),
+  route("GET", "/v1/properties/:propertyId/overview", require("./routes/overview").overview),
+  route("GET", "/v1/properties/:propertyId/room-hardware", require("./routes/roomHardware").list),
+  route("POST", "/v1/properties/:propertyId/room-hardware/:taskId/complete", require("./routes/roomHardware").complete),
   route("GET", "/v1/properties/:propertyId/rooms/:number", property.roomDetail),
   route("POST", "/v1/properties/:propertyId/rooms/:number/action", property.roomAction),
   route("POST", "/v1/undo", property.undoChange),
+  route("POST", "/v1/properties/:propertyId/cleaning-availability", property.availability),
+  route("POST", "/v1/properties/:propertyId/cleaning-policy", property.cleaningPolicy),
   route("POST", "/v1/properties/:propertyId/rooms/bulk", bulk.rooms),
   route("POST", "/v1/tickets/bulk", bulk.tickets),
   route("GET", "/v1/properties/:propertyId/facilities", property.listFacilities),
@@ -243,6 +261,9 @@ const routes = [
   route("POST", "/v1/guest/tickets/:ticketId/confirm", guest.confirm),
   route("POST", "/v1/guest/tickets/:ticketId/not-fixed", guest.notFixed),
   route("POST", "/v1/guest/tickets/:ticketId/rate", guest.rate),
+  route("POST", "/v1/guest/desk", require("./routes/desk").submit),
+  route("GET", "/v1/properties/:propertyId/desk", require("./routes/desk").desk),
+  route("POST", "/v1/properties/:propertyId/desk", require("./routes/desk").desk),
   route("GET", "/v1/guest/stay", guest.stay),
   route("POST", "/v1/guest/requests", guest.request),
   route("GET", "/v1/properties/:propertyId/guest-requests", requests.list),
@@ -411,7 +432,10 @@ const server = http.createServer({
     }
     // Everything the handler audits is stamped with this caller's address and device.
     // Row-level security: no property data until requireAuth() sets this request's scope (lib/tenant.js).
-    await reqctx.run(reqctx.fromRequest(req), () => tenant.run(() => match.handler(req, res, params, body, rawBody)));
+    await reqctx.run(reqctx.fromRequest(req), () => tenant.run(async () => {
+      await guest.validateSession(req, url.pathname);
+      return match.handler(req, res, params, body, rawBody);
+    }));
   } catch (err) {
     if (res.headersSent) return;
     if (err instanceof HttpError) {
@@ -487,10 +511,11 @@ async function start() {
     for (const p of problems) console.error("  - " + p);
     process.exit(1);
   }
-  if (process.env.NODE_ENV === "production" && process.env.MAIKI_PAYMENT_SIMULATOR !== "0") console.warn("[startup] MAIKI_PAYMENT_SIMULATOR is on: payments are confirmed by the built-in simulator. Set it to 0 once M-Pesa / Airtel are connected.");
+  if (process.env.NODE_ENV === "production") console.warn("[startup] Live mobile collection unavailable. Simulator disabled in production.");
   await migrate.run();
   await perms.load(); // role permissions, including any changes an admin made
   if (seedMode() === "demo") {
+    await require("./db/connection").atomic(async () => {
     // the demo property Kilimani Residence with its people, rooms, links, tickets, energy kit, TV channels and cameras
     await repo.seedIfEmpty();
     await repo.seedRoomsIfEmpty("prop_kilimani");
@@ -499,22 +524,28 @@ async function start() {
     if (modules.on("energy")) await energy.seedEnergyIfEmpty("prop_kilimani"); // Maiki Energy demo: solar, battery, inverters, generator, mains
     if (modules.on("media") && process.env.MAIKI_MEDIA_DEMO !== "0") await require("./lib/media").seedIfEmpty("prop_kilimani"); // Maiki Media demo channels (+ the media folder)
     if (modules.on("vision") && process.env.MAIKI_VISION_DEMO !== "0") await require("./lib/vision").seedIfEmpty("prop_kilimani"); // Maiki Vision demo cameras (simulated)
+    });
   } else {
     // a real deployment: nothing made up (no demo property, people or payment secrets), only the platform admin
     await repo.seedAdminIfEmpty();
     await supportDb.seedSupportIfEmpty({ demo: false });
   }
   await auth.ensureCredentials();
+  await require("./db/accommodation").baseline();
   await require("./lib/filestore").moveFromDatabase(require("./db/connection")); // photos saved in the database before files
   await threats.loadBlocks(); // addresses still under a block
   await userstate.load(); // live role / property / switched-off state for every account
   await propnames.load(); // property names for ticket cards
   if (process.env.MAIKI_DEV_LOGIN === "1") console.warn("[auth] WARNING: MAIKI_DEV_LOGIN=1 lets anyone sign in with just a user ID. For local demos and tests ONLY.");
 
+  require("./db/backup").schedule();
+  require("./lib/autoCheckout").start(envMs("MAIKI_CHECKOUT_INTERVAL_MS", 60000));
   // SLA engine: warn, breach, escalate, auto-close. Every minute.
   setInterval(() => supportDb.slaSweep().catch((e) => console.error("[sla-sweep]", e)), 60000);
   // Routine maintenance: raise tickets for jobs that have come round.
   setInterval(() => schedules.sweep().catch((e) => console.error("[schedules]", e)), envMs("MAIKI_SCHEDULE_INTERVAL_MS", 60000));
+  if (modules.on("energy")) require("./lib/energyMonitor").start();
+  require("./lib/roomGateway").start();
   // Maiki Energy: bring every property's readings up to now (simulated until the inverters are connected).
   if (modules.on("energy")) setInterval(() => require("./lib/energy").tickAll().catch((e) => console.error("[energy]", e)), envMs("MAIKI_ENERGY_INTERVAL_MS", 60000));
   // Maiki Vision: camera health, events (simulated cameras), offline tickets. Maiki Media: room TVs that went quiet.

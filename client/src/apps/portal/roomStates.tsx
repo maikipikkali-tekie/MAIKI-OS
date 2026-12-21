@@ -50,7 +50,7 @@ export const ROOM_STATE: Record<RoomState, StateStyle> = {
     chip: "bg-green/15 text-green",
   },
   cleaning: {
-    label: "Being cleaned", short: "Cleaning", hint: "Housekeeping is preparing this room.", icon: Sparkles,
+    label: "Housekeeping", short: "Cleaning", hint: "This room needs cleaning or inspection before check-in.", icon: Sparkles,
     text: "text-gold", solid: "bg-gold",
     tile: "border-gold/80 bg-[repeating-linear-gradient(135deg,rgb(201_162_39/0.26)_0_6px,rgb(201_162_39/0.06)_6px_12px)]",
     banner: "border-gold/60 bg-[repeating-linear-gradient(135deg,rgb(201_162_39/0.16)_0_10px,rgb(201_162_39/0.04)_10px_20px)]",
@@ -108,13 +108,13 @@ export const ACTION_DONE: Record<RoomAction, string> = {
   book: "booked",
   cancel_booking: "booking cancelled",
   check_in: "checked in",
-  check_out: "checked out, now being cleaned",
+  check_out: "checked out, awaiting cleaning",
   start_cleaning: "cleaning started",
   mark_clean: "marked clean",
   needs_cleaning: "sent for cleaning",
   service_done: "service recorded",
   start_maintenance: "now under maintenance",
-  end_maintenance: "maintenance finished, now being cleaned",
+  end_maintenance: "maintenance finished, awaiting cleaning",
 };
 
 /** Main actions (first = most likely) and secondary ones, for a room in `state`. */

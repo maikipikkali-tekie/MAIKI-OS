@@ -5,11 +5,13 @@ import {
   BatteryLow, BrushCleaning, CalendarClock, CalendarX2, CircleCheck, CircleX, DoorClosed, DoorOpen, Hammer, KeyRound, MousePointerClick, Plus, Sparkles, Wrench, X,
 } from "lucide-react";
 import { errText, get, post } from "../../api/client";
+import { HardwareReadings,type HardwareRow } from "./RoomHardware";
 import type { RoomAction, RoomDetail, RoomState } from "../../api/types";
 import { useToast, useUndoToast, type Undoable } from "../../components/toast";
-import { AsyncButton, Button, Card, Chip, FactGrid, KeyBox, LinkButton, Loading, Note, PriorityPill, SectionTitle } from "../../components/ui";
+import { AsyncButton, Card, Chip, FactGrid, KeyBox, LinkButton, Loading, Note, PriorityPill, SectionTitle } from "../../components/ui";
 import { useAsync } from "../../hooks";
-import { ago, arrivalText, cx, defaultArrivalInput, eat, fromNairobiInput, toNairobiInput } from "../../lib/format";
+import { StayActions } from "./StayDesk";
+import { ago, arrivalText, cx, eat } from "../../lib/format";
 import { STATUS } from "../../lib/labels";
 import { usePortal } from "./context";
 import { ACTION_DONE, ACTION_LABEL, ROOM_STATE, actionsFor } from "./roomStates";
@@ -28,12 +30,13 @@ const ACTION_ICON: Record<RoomAction, typeof DoorOpen> = {
 };
 
 const DEVICE: Record<string, [string, typeof CircleCheck]> = {
+  registered: ["text-mute", CalendarClock],
   online: ["text-green", CircleCheck],
   offline: ["text-red", CircleX],
   low_battery: ["text-amber", BatteryLow],
 };
 
-export function RoomPanel({ number, onChanged }: { number?: string; onChanged: () => void }) {
+export function RoomPanel({ number, onChanged,hardware }: { number?: string; onChanged: () => void;hardware?:HardwareRow }) {
   if (!number) {
     return (
       <Card className="hidden flex-col items-center gap-2 py-12 text-center text-mute lg:sticky lg:top-24 lg:flex">
@@ -49,18 +52,32 @@ export function RoomPanel({ number, onChanged }: { number?: string; onChanged: (
       <a href="#/rooms" aria-label="Close room" className="fixed inset-0 z-30 bg-black/55 backdrop-blur-[1px] lg:hidden" />
       <div className="glass-strong max-lg:glass-blur fixed inset-x-0 bottom-0 z-40 max-h-[88vh] overflow-y-auto rounded-t-3xl border-t p-5 shadow-2xl shadow-black/50 lg:sticky lg:top-24 lg:z-auto lg:max-h-[calc(100vh-7rem)] lg:rounded-2xl lg:border lg:shadow-none">
         <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-line lg:hidden" aria-hidden />
-        <RoomBody key={number} number={number} onChanged={onChanged} />
+        <RoomBody key={number} number={number} onChanged={onChanged} hardware={hardware}/>
       </div>
     </>
   );
 }
 
-function RoomBody({ number, onChanged }: { number: string; onChanged: () => void }) {
+function RepairCost({requestId,reload}:{requestId:string;reload:()=>void}){
+  const {pid}=usePortal();
+  const toast=useToast();
+  const [amount,setAmount]=useState("");
+  return <details className="my-1">
+    <summary className="cursor-pointer text-aqua">Record final repair cost</summary>
+    <label>Actual cost in KES<input className="my-2 w-full rounded-lg bg-panel p-2" type="number" step="0.01" min="0" value={amount} onChange={e=>setAmount(e.target.value)}/></label>
+    <AsyncButton size="sm" disabled={!amount||+amount<0} onClick={async()=>{
+      try{await post("/v1/properties/"+pid+"/finance/repair",{requestId,amount:+amount});reload();toast("Repair cost recorded");}
+      catch(e){toast(errText(e),true);}
+    }}>Save final amount</AsyncButton>
+  </details>;
+}
+
+function RoomBody({ number, onChanged,hardware }: { number: string; onChanged: () => void;hardware?:HardwareRow }) {
   const { pid, can } = usePortal();
   const toast = useToast();
   const undoToast = useUndoToast();
   const d = useAsync(() => get<RoomDetail>(`/v1/properties/${pid}/rooms/${number}`), [pid, number], { live: (e) => e.propertyId === pid && ((e.type === "room" && e.roomNumber === number) || e.type === "ticket") });
-  const [booking, setBooking] = useState(false);
+
   const [code, setCode] = useState<{ code: string; expiresAt: string } | null>(null);
 
   if (!d.data) return d.error != null ? <p className="err text-red-soft">{errText(d.error)}</p> : <Loading />;
@@ -68,13 +85,16 @@ function RoomBody({ number, onChanged }: { number: string; onChanged: () => void
   const state: RoomState = room.state;
   const st = ROOM_STATE[state];
   const StateIcon = st.icon;
-  const { main, more } = actionsFor(state, !!room.arrivalAt, can);
+  const { main: primary, more: options } = actionsFor(state, !!room.arrivalAt, can);
+  const main = primary.filter(a => !(a==="mark_clean" && (room.inspectionPending || d.data?.cleaningPolicy==="strict" || (d.data?.cleaningPolicy==="standard" && !room.cleaningStartedAt))) && !["book","check_in","check_out","cancel_booking"].includes(a));
+  const more = options.filter(a => a !== "start_cleaning" || (!room.cleaningStartedAt && !room.inspectionPending));
+  const visible = (a:RoomAction) => !(room.sharedBlock && a==="end_maintenance");
 
   const run = async (action: RoomAction, extra: Record<string, unknown> = {}) => {
     try {
-      const res = await post<Undoable>(`/v1/properties/${pid}/rooms/${number}/action`, { action, ...extra });
+      const res = await post<Undoable>(`/v1/properties/${pid}/rooms/${number}/action`, { action, revision: room.revision, ...extra });
       undoToast(`Room ${number} ${ACTION_DONE[action]}`, res, () => { d.reload(); onChanged(); });
-      setBooking(false);
+
       if (action === "check_out") setCode(null);
       d.reload();
       onChanged();
@@ -118,22 +138,38 @@ function RoomBody({ number, onChanged }: { number: string; onChanged: () => void
         </div>
       </div>
 
+      {can("rooms.front_office") && <StayActions reload={()=>{d.reload();onChanged();}} detail={d.data} run={async (action, extra) => {
+        try {
+          await post("/v1/properties/" + pid + "/rooms/" + number + "/action", {action, revision: room.revision, ...extra});
+          if (action==="check_out" || action==="transfer") setCode(null);
+          toast("Room " + number + " updated");
+          d.reload(); onChanged();
+          return true;
+        } catch (x) { toast(errText(x), true); d.reload(); return false; }
+      }} />}
+      {room.state==="cleaning" && (room.inspectionPending || d.data.cleaningPolicy==="strict") && <LinkButton href="#/cleaning" size="sm" variant="ghost">{room.inspectionPending ? "Awaiting inspection" : "Finish on Cleaning board"}</LinkButton>}
+      {room.state==="cleaning" && room.assignedName && !room.cleaningStartedAt && !room.inspectionPending &&
+        <p className="mt-2 text-sm text-aqua">Assigned to {room.assignedName}</p>}
+      {room.sharedRoom && can("rooms.maintenance") && (room.sharedBlock || (state!=="occupied" && state!=="maintenance")) &&
+        <details className="mt-3 rounded-xl border border-edge/15 p-3 text-sm">
+          <summary className="cursor-pointer font-semibold">Maintenance for all beds in {room.sharedRoom}</summary>
+          <p className="my-2 text-mute">{room.sharedBlock ? "Release all beds together for cleaning." : "All beds must be empty and free of separate maintenance blocks. Future reservations stay on the calendar."}</p>
+          <AsyncButton variant="ghost" onClick={()=>run(room.sharedBlock?"end_maintenance":"start_maintenance",{wholeRoom:true})}>
+            {room.sharedBlock?"Send all beds to cleaning":"Block all beds for maintenance"}
+          </AsyncButton>
+        </details>}
       {/* one-tap actions for this state */}
       {(main.length > 0 || more.length > 0) && (
         <div className="mt-3">
           <div className="grid grid-cols-2 gap-2">
-            {main.map((a, i) => {
+            {main.filter(visible).map((a, i) => {
               const Icon = ACTION_ICON[a];
-              if (a === "book") {
-                return <Button key={a} variant={i === 0 ? "primary" : "ghost"} size="lg" aria-expanded={booking} onClick={() => setBooking((b) => !b)}><Icon className="size-4" />{ACTION_LABEL[a]}</Button>;
-              }
               return <AsyncButton key={a} variant={i === 0 ? "primary" : "ghost"} size="lg" className={main.length === 1 ? "col-span-2" : ""} onClick={() => run(a)}><Icon className="size-4" />{ACTION_LABEL[a]}</AsyncButton>;
             })}
           </div>
-          {booking && <BookingForm onBook={(arrivalAt) => run("book", { arrivalAt })} onCancel={() => setBooking(false)} />}
           {more.length > 0 && (
             <div className="mt-2 flex flex-wrap gap-2 border-t border-edge/[0.06] pt-2">
-              {more.map((a) => {
+              {more.filter(visible).map((a) => {
                 const Icon = ACTION_ICON[a];
                 return <AsyncButton key={a} variant="subtle" size="sm" onClick={() => run(a)}><Icon className="size-3.5" />{ACTION_LABEL[a]}</AsyncButton>;
               })}
@@ -149,9 +185,10 @@ function RoomBody({ number, onChanged }: { number: string; onChanged: () => void
       <SectionTitle className="mt-5">In the room</SectionTitle>
       <div className="chips flex flex-wrap gap-1.5">{amenities.map((a) => <Chip key={a.code}>{a.label}</Chip>)}</div>
 
-      <SectionTitle className="mt-5">Devices</SectionTitle>
+      {hardware && <><SectionTitle className="mt-5">Room {hardware.number} · read-only monitoring</SectionTitle><HardwareReadings row={hardware}/></>}
+      <SectionTitle className="mt-5">Device inventory</SectionTitle>
       <div className="divide-y divide-edge/[0.06]">
-        {devices.map((x) => {
+        {devices.filter(x=>!hardware?.devices.some(d=>d.kind===x.kind)).map((x) => {
           const [tone, Icon] = DEVICE[x.status] || ["text-mute", CircleCheck];
           return (
             <div key={x.kind + x.label} className="dev flex items-center justify-between gap-3 py-2">
@@ -178,13 +215,15 @@ function RoomBody({ number, onChanged }: { number: string; onChanged: () => void
       {recentMaintenance.length > 0 && (
         <>
           <SectionTitle className="mt-5">Recent maintenance</SectionTitle>
-          {recentMaintenance.map((r) => <div key={r.id} className="text-sm">{r.title} · {r.status}</div>)}
+          {recentMaintenance.map((r) => <div key={r.id} className="text-sm">{r.title} · {r.status}
+            {r.cost!=null?" · KES "+Number(r.cost).toLocaleString():can("payments.view")&&can("maintenance.assign")&&<RepairCost requestId={r.id} reload={d.reload}/>}
+          </div>)}
         </>
       )}
 
       <div className="mt-5 flex flex-wrap gap-2 border-t border-edge/10 pt-4">
         <LinkButton href={"#/raise?room=" + number} size="sm" variant="ghost"><Plus className="size-4" />Report a problem here</LinkButton>
-        {can("guests.codes") && (
+        {state === "occupied" && can("guests.codes") && (
           <AsyncButton
             size="sm"
             variant="ghost"
@@ -197,38 +236,13 @@ function RoomBody({ number, onChanged }: { number: string; onChanged: () => void
           </AsyncButton>
         )}
       </div>
-      {code && (
+      {state === "occupied" && code && (
         <Note className="mt-3">
           Give this code to the guest. It is shown only once and lasts until {eat(code.expiresAt)}. Checking out cancels it.
           <KeyBox className="mt-2 text-xl text-fg">{code.code}</KeyBox>
-          <div className="mt-2 text-xs">Guests open <b className="text-fg">{location.origin + "/guest"}</b> and enter room {number} and this code.</div>
+          <div className="mt-2 text-xs">Guests open <b className="text-fg">{location.origin + "/guest?p=" + encodeURIComponent(pid) + "&r=" + encodeURIComponent(number)}</b> and enter room {number} and this code.</div>
         </Note>
       )}
-    </div>
-  );
-}
-
-function BookingForm({ onBook, onCancel }: { onBook: (arrivalAt: string) => Promise<void>; onCancel: () => void }) {
-  const [value, setValue] = useState(defaultArrivalInput);
-  const iso = fromNairobiInput(value);
-  return (
-    <div className="mt-2 rounded-xl border border-dashed border-violet/70 bg-violet/8 p-3">
-      <label htmlFor="arrival" className="mb-1.5 block text-[12.5px] font-medium text-mute">Guest arrives (Nairobi time)</label>
-      <input
-        id="arrival"
-        type="datetime-local"
-        value={value}
-        min={toNairobiInput(new Date())}
-        onChange={(e) => setValue(e.target.value)}
-        className="w-full rounded-lg border border-edge/10 bg-abyss/45 px-3 py-2.5 text-fg focus:border-violet focus:ring-2 focus:ring-violet/30 focus:outline-none"
-      />
-      {iso && <p className="mt-1.5 text-xs text-mute">{arrivalText(iso)}</p>}
-      <div className="mt-2.5 flex gap-2">
-        <AsyncButton size="sm" variant="violet" disabled={!iso} onClick={() => (iso ? onBook(iso) : undefined)}>
-          <CalendarClock className="size-4" />Confirm booking
-        </AsyncButton>
-        <Button size="sm" variant="ghost" onClick={onCancel}>Cancel</Button>
-      </div>
     </div>
   );
 }

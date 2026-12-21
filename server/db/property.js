@@ -3,6 +3,8 @@
 // what the property offers (restaurant, pool, gym, parking...) with opening
 // hours and live status.
 const db = require("./connection");
+const stays = require("./stays");
+const turnover = require("./turnover");
 const repo = require("./repository");
 const { HttpError } = require("../lib/errors");
 
@@ -67,6 +69,14 @@ async function roomDetail(propertyId, number) {
   const type = room.room_type_id ? await db.get("SELECT * FROM room_types WHERE id = ?", [room.room_type_id]) : null;
   const amenities = (await db.all("SELECT code FROM room_amenities WHERE room_id = ? ORDER BY code", [room.id])).map((a) => ({ code: a.code, label: AMENITIES[a.code] }));
   const devices = (await db.all("SELECT * FROM room_devices WHERE room_id = ? ORDER BY kind", [room.id])).map((d) => ({ kind: d.kind, label: d.label, status: d.status, detail: d.detail, updatedAt: new Date(d.updated_at).toISOString() }));
+  const liveSite=require("../lib/roomGateway").configured(propertyId)||process.env.NODE_ENV==="production"||process.env.MAIKI_SEED==="clean";
+  for(const d of devices){
+    const player=d.kind==="tv" && d.detail?.startsWith("Maiki TV");
+    if((liveSite && !player)||d.detail==="Added in setup"){
+      d.status="registered";
+      d.detail="Inventory only";
+    }
+  }
   return { room, type, amenities, devices };
 }
 function shapeType(t, withRate) {
@@ -91,6 +101,8 @@ function shapeRoom(r, extra = {}) {
   return {
     ...r,
     state: roomState(r),
+    inspectionPending: !!Number(r.inspection_pending),
+    turnoverCheck: r.turnover_check ? JSON.parse(r.turnover_check) : null,
     arrivalAt: isoOrNull(r.arrival_at),
     statusChangedAt: isoOrNull(r.status_changed_at),
     cleaningStartedAt: isoOrNull(r.cleaning_started_at),
@@ -102,34 +114,55 @@ function shapeRoom(r, extra = {}) {
 /** Everything the Rooms board needs in three queries: rooms + type, open tickets per room, device problems per room. */
 async function roomBoard(propertyId) {
   const rows = await db.all(
-    `SELECT r.*, t.name AS type_name, cs.name AS cleaning_by_name, lc.name AS cleaned_by_name
+    `SELECT r.*, t.name AS type_name, cs.name AS cleaning_by_name, lc.name AS cleaned_by_name, ca.name AS assigned_name
        FROM rooms r LEFT JOIN room_types t ON t.id = r.room_type_id
+       LEFT JOIN users ca ON ca.id=r.cleaning_assignee
        LEFT JOIN users cs ON cs.id = r.cleaning_started_by LEFT JOIN users lc ON lc.id = r.last_cleaned_by
       WHERE r.property_id = ? ORDER BY r.number ASC`, [propertyId]);
   const tickets = await db.all(
     `SELECT room_id, COUNT(*) AS c FROM tickets
       WHERE property_id = ? AND room_id IS NOT NULL AND status IN (${OPEN_TICKET_STATUSES.map(() => "?").join(", ")})
       GROUP BY room_id`, [propertyId, ...OPEN_TICKET_STATUSES]);
-  const devices = await db.all(
+  const gateway=require("../lib/roomGateway");
+  const liveSite=gateway.configured(propertyId)||process.env.NODE_ENV==="production"||process.env.MAIKI_SEED==="clean";
+  const signals=gateway.issues(propertyId);
+  const devices = liveSite ? (await db.all(
+    `SELECT d.room_id,r.number,r.shared_room,1 AS c FROM room_devices d JOIN rooms r ON r.id=d.room_id
+      WHERE r.property_id=? AND d.kind='tv' AND d.status='offline' AND d.detail LIKE 'Maiki TV%'`,[propertyId]))
+      .filter(d=>!gateway.mappedTv(propertyId,d.shared_room||d.number)) : await db.all(
     `SELECT d.room_id, COUNT(*) AS c FROM room_devices d JOIN rooms r ON r.id = d.room_id
       WHERE r.property_id = ? AND d.status <> 'online' GROUP BY d.room_id`, [propertyId]);
+  const repairs = await db.all("SELECT room_id, COUNT(*) AS c FROM maintenance_requests WHERE property_id = ? AND status <> 'resolved' GROUP BY room_id", [propertyId]);
+  const repairsBy = Object.fromEntries(repairs.map(r => [r.room_id, Number(r.c)]));
   const ticketsBy = Object.fromEntries(tickets.map((x) => [x.room_id, Number(x.c)]));
   const devicesBy = Object.fromEntries(devices.map((x) => [x.room_id, Number(x.c)]));
   const rooms = rows.map(({ type_name, cleaning_by_name, cleaned_by_name, ...r }) => shapeRoom(r, {
-    typeName: type_name || null, openTickets: ticketsBy[r.id] || 0, deviceIssues: devicesBy[r.id] || 0,
+    typeName: type_name || null, openRepairs: repairsBy[r.id] || 0, openTickets: ticketsBy[r.id] || 0, deviceIssues: (signals.get(r.shared_room||r.number)||0)+(devicesBy[r.id]||0),
     cleaningBy: r.cleaning_started_at ? cleaning_by_name || null : null, lastCleanedBy: cleaned_by_name || null,
   }));
   const summary = ROOM_STATES.map((s) => ({ status: s, count: rooms.filter((r) => r.state === s).length }));
-  return { rooms, summary };
+  const { cleaning_policy } = await db.get('SELECT cleaning_policy FROM properties WHERE id=?', [propertyId]);
+  return { rooms, summary, cleaningPolicy: cleaning_policy };
 }
 
 /** What each action needs and does. `from` lists stored statuses (a booked room is stored as vacant). */
 const ROOM_ACTIONS = {
-  book:              { from: ["vacant", "cleaning"],     to: null,          perm: "rooms.front_office", label: "book" },
+  link_resident: { from:null, to:null, perm:"rooms.front_office", label:"link a resident to" },
+  renew: { from:["occupied"], to:null, perm:"rooms.front_office", label:"renew" },
+  assign_cleaner:    { from:["cleaning"], to:null, perm:"maintenance.assign", label:"assign" },
+  check_inventory:   { from:["cleaning"], to:null, perm:"rooms.mark_clean", label:"record inventory for" },
+  book:              { from: ["vacant", "cleaning", "occupied"],     to: null,          perm: "rooms.front_office", label: "book" },
+  wait:              { from: null, to: null, perm: "rooms.front_office", label: "queue" },
+  no_show:           { from: null, to: null, perm: "rooms.front_office", label: "record a no-show in" },
+  extend:            { from: ["occupied"], to: null, perm: "rooms.front_office", label: "change the departure of" },
+  transfer:          { from: ["occupied"], to: "cleaning", perm: "rooms.front_office", label: "transfer from" },
   cancel_booking:    { from: null,                       to: null,          perm: "rooms.front_office", label: "cancel the booking for" },
   check_in:          { from: ["vacant"],                 to: "occupied",    perm: "rooms.front_office", label: "check in to" },
   check_out:         { from: ["occupied"],               to: "cleaning",    perm: "rooms.front_office", label: "check out of" },
   // housekeeping: start a clean, finish it (ready for a guest), flag an empty room that needs one, service an occupied room
+  submit_clean:      { from:["cleaning"], to:null, perm:"rooms.mark_clean", label:"submit" },
+  inspect:           { from:["cleaning"], to:"vacant", perm:"maintenance.assign", label:"approve" },
+  reclean:           { from:["cleaning"], to:null, perm:"maintenance.assign", label:"return for cleaning" },
   start_cleaning:    { from: ["cleaning"],               to: null,          perm: "rooms.mark_clean",   label: "start cleaning" },
   mark_clean:        { from: ["cleaning"],               to: "vacant",      perm: "rooms.mark_clean",   label: "mark clean" },
   needs_cleaning:    { from: ["vacant"],                 to: "cleaning",    perm: "rooms.mark_clean",   label: "send for cleaning" },
@@ -143,39 +176,122 @@ const STATE_WORDS = { occupied: "occupied", booked: "booked", vacant: "empty", c
  * Apply one room action for `actor` ({ sub, role }). Throws HttpError on a bad request, a role that may not
  * do it, or a move that does not fit the room's current state. Every change is audited.
  */
-async function applyRoomAction({ propertyId, number, action, arrivalAt, actor, onChanged }) {
+// A preview exercises the same locks, validation and booking logic as a commit.
+async function allocateBatch(propertyId,actor,termId,rows,commit) {
+  const preview=new Error("Rollback allocation preview");
+  const review=[];
+  try {
+    await db.atomic(async()=>{
+      const changes=[];
+      for(const {reference,number} of rows.sort((a,b)=>a.number.localeCompare(b.number))){
+        const person=await db.get("SELECT id,name FROM residents WHERE reference=? AND property_id=?",[reference,propertyId]);
+        if(!person)throw new HttpError(400,"invalid_request","Unknown resident "+reference);
+        const result=await changeRoom({propertyId,actor,number,action:"book",body:{termId,residentId:person.id}});
+        review.push({reference,number,name:person.name});
+        changes.push(result.audit);
+      }
+      if(!commit)throw preview;
+      await repo.audit(actor.sub,"room.allocate_batch",{propertyId,termId,changes});
+    });
+  }catch(err){
+    if(err!==preview)throw err;
+    return {review};
+  }
+  for(const {number} of review) require("../lib/events").publish({type:"room",propertyId,roomNumber:number,change:"book"});
+  return {review};
+}
+async function applyRoomAction(input) {
+  const { propertyId, number, action, actor, onChanged } = input;
+  if (input.body?.wholeRoom === true && ["start_maintenance","end_maintenance"].includes(action)) {
+    const results = await db.atomic(async () => {
+      const unit = await repo.getRoom(`room_${propertyId}_${number}`);
+      if (!unit?.shared_room || unit.property_id!==propertyId) throw new HttpError(400,"invalid_request","Choose a shared room");
+      const beds = await db.all("SELECT number FROM rooms WHERE property_id=? AND shared_room=? ORDER BY number",[propertyId,unit.shared_room]);
+      const changes = [];
+      for (const bed of beds) {
+        changes.push(await changeRoom({...input, number:bed.number, group:true,
+          body:bed.number===number ? input.body : {}}));
+      }
+      return changes;
+    });
+    await repo.audit(actor.sub,"room."+action,{propertyId, sharedRoom:results[0].room.shared_room, beds:results.map(x=>x.audit)});
+    for (const x of results) require("../lib/events").publish({type:"room",propertyId,roomNumber:x.room.number,change:action});
+    return shapeRoom(results.find(x=>x.room.number===number).after);
+  }
+  const { room, after, audit } = await db.atomic(() => changeRoom(input));
+  await repo.audit(actor.sub, "room." + action, audit);
+  const events = require("../lib/events");
+  for (const n of [number, audit.destination].filter(Boolean))
+    events.publish({ type: "room", propertyId, roomNumber: String(n), change: action });
+  if (onChanged) onChanged(room, after);
+  return shapeRoom(after);
+}
+async function changeRoom({ propertyId, number, action, actor, body = {}, scheduledDeparture, group = false }) {
   const rule = ROOM_ACTIONS[action];
   if (!rule) throw new HttpError(400, "invalid_request", `action must be one of: ${Object.keys(ROOM_ACTIONS).join(", ")}`);
-  if (!require("../lib/permissions").can(actor, rule.perm)) throw new HttpError(403, "forbidden", `role '${actor.role}' cannot ${rule.label} a room`);
+  // Only the internal scheduler supplies this argument. HTTP fields stay inside body.
+  const automatic = actor.sub === "system" && actor.role === "system" && action === "check_out" && scheduledDeparture;
+  if (!automatic && !require("../lib/permissions").can(actor, rule.perm)) throw new HttpError(403, "forbidden", `role '${actor.role}' cannot ${rule.label} a room`);
   const roomId = `room_${propertyId}_${number}`;
-  const room = await repo.getRoom(roomId);
+  const room = await stays.lock(roomId);
   if (!room || room.property_id !== propertyId) throw new HttpError(404, "not_found");
 
   const state = roomState(room);
   const refuse = (why) => { throw new HttpError(409, "invalid_transition", `Room ${number} is ${STATE_WORDS[state]}: ${why}`); };
+  if (automatic) {
+    // Recheck after taking the room lock. Reception may have extended or moved the stay.
+    const current = await stays.active(roomId);
+    if (!current || current.id !== body.stayId || current.departure_at !== scheduledDeparture ||
+        !(Date.parse(current.departure_at) <= Date.now())) refuse("scheduled departure changed");
+  }
   if (rule.from && !rule.from.includes(room.status)) refuse(`you cannot ${rule.label} it now`);
+  if (action==="end_maintenance" && Boolean(Number(room.shared_block))!==group)
+    refuse(group ? "this bed has an independent maintenance block" : "release all beds together");
+  if (action==="assign_cleaner" && (room.cleaning_started_at || room.inspection_pending)) refuse("work has already started");
+  if (action==="check_inventory" && (room.turnover_check || room.inspection_pending)) refuse("inspection already submitted");
+  if (action === "start_cleaning" && room.cleaning_started_at) refuse("cleaning has already started");
   if (action === "cancel_booking" && !room.arrival_at) refuse("there is no booking to cancel");
 
   const now = new Date().toISOString();
   const sets = [], vals = [];
-  let arrival;
-  if (action === "book") {
-    const t = typeof arrivalAt === "string" ? new Date(arrivalAt) : null;
-    if (!t || isNaN(t)) throw new HttpError(400, "invalid_request", "arrivalAt must be a date and time");
-    if (t.getTime() < Date.now() - 60000) throw new HttpError(400, "invalid_request", "the arrival must be in the future");
-    if (t.getTime() > Date.now() + 366 * 86400000) throw new HttpError(400, "invalid_request", "the arrival must be within a year");
-    arrival = t.toISOString();
-    sets.push("arrival_at = ?"); vals.push(arrival);
+  if (body.revision != null && body.revision !== Number(room.revision)) refuse("the room changed, refresh it first");
+  if (room.inspection_pending && ["start_cleaning","mark_clean","submit_clean"].includes(action)) refuse("awaiting inspection");
+  if (["inspect","reclean"].includes(action) && !room.inspection_pending) refuse("no inspection pending");
+  if (["submit_clean","mark_clean"].includes(action)) {
+    const { cleaning_policy: policy } = await db.get("SELECT cleaning_policy FROM properties WHERE id=?", [propertyId]);
+    if (policy !== "basic" && !room.cleaning_started_at) refuse("start the clean first");
+    if ((action === "submit_clean") !== (policy === "strict")) refuse("review the current inspection policy");
+    if (policy !== "basic" && room.cleaning_started_by !== actor.sub && !require("../lib/permissions").can(actor,"maintenance.assign")) refuse("another cleaner is assigned");
   }
-  if (action === "cancel_booking" || action === "check_in") { sets.push("arrival_at = ?"); vals.push(null); }
+  if (action === "submit_clean") sets.push("inspection_pending = 1", "cleaning_started_at = NULL", "cleaning_started_by = NULL");
+  if (action === "reclean" || rule.to) sets.push("inspection_pending = 0");
+  const details = stays.actions.includes(action) ? await stays.change(room,actor,{ ...body, action },now) : {};
+  if (action==="start_maintenance" || action==="end_maintenance") {
+    sets.push("shared_block = ?"); vals.push(group && action==="start_maintenance" ? 1 : 0);
+  }
+  if (rule.to || action==="assign_cleaner" || action==="start_cleaning") {
+    const assignee = action==="start_cleaning" ? actor.sub :
+      action==="assign_cleaner" ? await turnover.assign(room,body.cleanerId) :
+      rule.to==="cleaning" ? await turnover.assign(room) : null;
+    sets.push("cleaning_assignee = ?"); vals.push(assignee);
+    details.cleanerId = assignee;
+    // The checklist belongs only to this turnover. Its audit record and any repair persist.
+    if (rule.to) sets.push("turnover_check = NULL");
+  }
+  if (action==="check_inventory") {
+    details.inventory = await turnover.check(room,actor,body,now);
+    sets.push("turnover_check = ?"); vals.push(JSON.stringify(details.inventory));
+  }
+  if (automatic) Object.assign(details, { automatic: true, scheduledDeparture });
+  if (!stays.actions.includes(action)) sets.push("revision = revision + 1");
   if (rule.to) { sets.push("status = ?", "status_changed_at = ?"); vals.push(rule.to, now); }
   // Cleaning progress: who is on it now, and when it was last cleaned. A status change ends a clean in progress.
   if (action === "start_cleaning") { sets.push("cleaning_started_at = ?", "cleaning_started_by = ?"); vals.push(now, actor.sub); }
   else if (rule.to) { sets.push("cleaning_started_at = ?", "cleaning_started_by = ?"); vals.push(null, null); }
-  if (action === "mark_clean" || action === "service_done") { sets.push("last_cleaned_at = ?", "last_cleaned_by = ?"); vals.push(now, actor.sub); }
+  if (action === "mark_clean" || action === "submit_clean" || action === "service_done") { sets.push("last_cleaned_at = ?", "last_cleaned_by = ?"); vals.push(now, actor.sub); }
 
   // Only apply if nobody changed the room meanwhile (two people tapping at once).
-  const r = await db.run(`UPDATE rooms SET ${sets.join(", ")} WHERE id = ? AND status = ?`, [...vals, roomId, room.status]);
+  const r = sets.length ? await db.run(`UPDATE rooms SET ${sets.join(", ")} WHERE id = ? AND status = ?`, [...vals, roomId, room.status]) : { changes: 1 };
   if (r.changes !== 1) throw new HttpError(409, "invalid_transition", `Room ${number} changed just now; refresh and try again`);
 
   let codesRevoked = 0;
@@ -183,11 +299,16 @@ async function applyRoomAction({ propertyId, number, action, arrivalAt, actor, o
     // The stay is over: the guest's room code stops working.
     codesRevoked = (await db.run("UPDATE room_access_codes SET revoked_at = ? WHERE room_id = ? AND revoked_at IS NULL", [now, roomId])).changes;
   }
-  await repo.audit(actor.sub, `room.${action}`, { roomId, from: state, ...(rule.to ? { to: rule.to } : {}), ...(arrival ? { arrivalAt: arrival } : {}), ...(codesRevoked ? { codesRevoked } : {}) });
   const after = await repo.getRoom(roomId);
-  require("../lib/events").publish({ type: "room", propertyId, roomNumber: String(number), change: action });
-  if (onChanged) onChanged(room, after);
-  return shapeRoom(after);
+  if(rule.to || ["submit_clean","service_done","reclean"].includes(action)){
+    const minutes=["inspect","mark_clean"].includes(action)&&room.status_changed_at ?
+      Math.max(0,Math.round((Date.parse(now)-Date.parse(room.status_changed_at))/60000)):null;
+    await require("./accommodation").record(roomId,action,actor.sub,now,minutes);
+    if(details.destination)await require("./accommodation").record("room_"+propertyId+"_"+details.destination,"transfer_in",actor.sub,now);
+  }
+  if (["check_in","transfer","check_out"].includes(action))
+    await require("../lib/roomGateway").handover(room,action,details,now);
+  return { room, after, audit: { roomId, from: state, to: roomState(after), ...details, codesRevoked } };
 }
 
 // ---- facilities
@@ -245,6 +366,7 @@ async function setFacilityStatus(facilityId, status, note) {
 
 module.exports = {
   FACILITY_KINDS, PRICE_UNITS,
+  allocateBatch,
   AMENITIES, FACILITY_STATUSES, ROOM_STATES, ROOM_ACTIONS, seedPropertyDetailsIfEmpty, roomDetail, shapeType, roomState, shapeRoom, roomBoard, applyRoomAction,
   listFacilities, getFacility, setFacilityStatus, facilityCleaning, shapeFacility, isOpenNow,
 };

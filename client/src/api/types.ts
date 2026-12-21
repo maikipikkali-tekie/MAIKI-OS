@@ -192,6 +192,10 @@ export interface Team {
 }
 
 export interface RoomListItem {
+  cleaning_assignee: string | null;
+  assigned_name: string | null;
+  turnoverCheck: {items:Record<string,string>;note:string;repairId:string|null;by:string;at:string} | null;
+  shared_room: string | null; bed_label: string | null;
   id: string;
   number: string;
   floor: number;
@@ -201,6 +205,9 @@ export interface RoomListItem {
   statusChangedAt: string | null;
   typeName: string | null;
   openTickets: number;
+  inspectionPending: boolean;
+  revision: number;
+  openRepairs: number;
   deviceIssues: number;
   /** Housekeeping: someone is cleaning it now (since when, who), and the last finished clean or service. */
   cleaningStartedAt: string | null;
@@ -209,7 +216,21 @@ export interface RoomListItem {
   lastCleanedBy: string | null;
 }
 
+export interface RoomStay {
+  billing_mode?: "nightly"|"semester"|null;
+  billing_amount?: number|null;
+  resident_id: string | null; term_id: string | null;
+  id: string; room_id: string; number: string; resident: string | null; guests: number;
+  status: "confirmed" | "waiting" | "in_house" | "cancelled" | "no_show" | "departed";
+  arrival_at: string | null; departure_at: string | null; checked_in_at: string | null;
+  waiting_at: string | null; rate_kes: number | null;
+}
+
 export interface RoomBoard {
+  cleaners?: {id:string;name:string;workload:number|string;until_at:string|null}[];
+  due?: {id:string;resident:string|null;status:RoomStay["status"];number:string;due:number}[];
+  cleaningPolicy: "basic" | "standard" | "strict";
+  stays?: RoomStay[];
   rooms: RoomListItem[];
   summary: { status: RoomState; count: number }[];
 }
@@ -245,7 +266,13 @@ export interface GuestRoomDetail {
 
 /** What staff see of a room. */
 export interface RoomDetail {
+  cleaningPolicy: RoomBoard["cleaningPolicy"];
+  history?: Pick<RoomStay,"id"|"status"|"arrival_at"|"checked_in_at">[];
+  invoices?: { id:string; amount:number; received:number; description:string; status:string }[];
+  stays?: RoomStay[];
   room: {
+    revision: number; inspectionPending: boolean;
+    sharedRoom: string|null; sharedBlock: boolean; assignedName: string|null;
     number: string; floor: number; status: RoomStatus; state: RoomState; arrivalAt: string | null; statusChangedAt: string | null; checkoutAt: string | null;
     cleaningStartedAt: string | null; cleaningBy: string | null; lastCleanedAt: string | null; lastCleanedBy: string | null;
   };
@@ -253,7 +280,7 @@ export interface RoomDetail {
   amenities: Amenity[];
   devices: Device[];
   openTickets: Ticket[];
-  recentMaintenance: { id: string; title: string; priority: string; status: string; createdAt: string }[];
+  recentMaintenance: { id: string; title: string; priority: string; status: string; createdAt: string; cost?:number|null }[];
 }
 
 export interface Facility {
@@ -397,6 +424,8 @@ export interface GuestRequest {
   doneBy?: string | null;
 }
 export interface GuestStay {
+  departureAt:string|null;
+  desk:{kind:string;status:string}[];
   propertyName: string | null;
   roomNumber: string;
   wifi: { name: string; password: string | null } | null;
@@ -518,7 +547,18 @@ export interface EnergyHealth {
   inverter: { tempC: number | null; loadPct: number } | null;
   generator: { runHours30d: number; litres30d: number; runHoursYear: number } | null;
 }
+export interface EnergyTelemetry {
+  checkedAt?: string;
+  alarms?: string[];
+  events?: { at: string; alarms: string[] }[];
+  history?: { at: string; values: NonNullable<EnergyTelemetry["values"]> }[];
+  status: "current" | "offline" | "stale" | "unconfigured";
+  at?: string;
+  maxAgeMs?: number;
+  values?: Partial<Record<"solarKw" | "batteryKw" | "socPct" | "gridKw" | "generatorKw" | "inverterKw" | "heatPumpKw" | "loadKw", number>> & { gridUp?: boolean; inverterFault?: boolean };
+}
 export interface EnergyOverview {
+  telemetry?: EnergyTelemetry;
   configured: boolean; system: EnergySystem; settings: EnergySettings; now?: EnergyReading | null; today?: EnergyTotals; week?: EnergyTotals; month?: EnergyTotals;
   insights?: EnergyInsight[]; health?: EnergyHealth; shedNow?: string[]; breakdown?: EnergyBreakdown;
   rooms?: { emptyUsingPower: number; saverOn: number; total: number; kwNow: number }; stepMinutes?: number; assets?: number; loads?: number;

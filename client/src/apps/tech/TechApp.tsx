@@ -77,7 +77,7 @@ function Jobs({ me }: { me: Me }) {
   const hash = useHash();
   const [version, setVersion] = useState(0);
   const refresh = useCallback(() => setVersion((v) => v + 1), []);
-  const box = useOutbox(refresh);
+  const box = useOutbox(refresh,me.id);
   const [tab, setTab] = useState<"mine" | "team">("mine");
   const { flush } = box;
   useEffect(() => { void flush(); }, [flush]);
@@ -92,6 +92,11 @@ function Jobs({ me }: { me: Me }) {
         {box.offline && <WifiOff className="size-4" />}
         {box.offline ? tr("Offline · {n} waiting to send", { n: waiting }) : tr("{n} waiting to send", { n: waiting })}
       </div>
+      {box.problem && <div role="alert" className="m-3 rounded-xl bg-panel p-4">
+        <p>{box.problem}</p>
+        <button className="mr-4 underline" onClick={box.retry}>Retry</button>
+        <button className="underline" onClick={box.discard}>Discard action</button>
+      </div>}
       {m ? <JobView key={m[1]} id={m[1]} me={me} box={box} version={version} refresh={refresh} /> : <JobList me={me} box={box} version={version} tab={tab} setTab={setTab} />}
     </div>
   );

@@ -91,12 +91,15 @@ const dev = async (u) => (await api("POST", "/v1/auth/login", { userId: u })).j.
   // room states: book an empty room, check the guest in, check them out; the tile changes each time
   await fd.click(".nav a:has-text('Rooms')"); await fd.waitForSelector("a.room.vacant:has-text('109')");
   T("the rooms board shows all five states in its legend", (await fd.locator(".legend button").count()) === 5);
-  await fd.click("a.room:has-text('109')"); await fd.click("button:text-is('Book…')"); await fd.waitForSelector("#arrival");
+  await fd.click("a.room:has-text('109')"); await fd.click("button:text-is('Book')"); await fd.waitForSelector("#arrival");
+  await fd.getByLabel("Resident or reference").fill("Demo guest");
+  await fd.getByLabel("Departure (Nairobi time)").fill(new Date(Date.now()+3*86400000).toISOString().slice(0,16));
   await fd.click("button:has-text('Confirm booking')"); await fd.waitForSelector("a.room.booked:has-text('109')");
   T("booking makes the tile 'booked' and shows the arrival", /Tmrw/.test(await fd.locator("a.room:has-text('109')").innerText()) && /arriving Tomorrow/.test(await fd.locator("a.room:has-text('109')").getAttribute("title")));
-  await fd.click("button:has-text('Check in')"); await fd.waitForSelector("a.room.occupied:has-text('109')");
-  await fd.click("button:has-text('Check out')"); await fd.waitForSelector("a.room.cleaning:has-text('109')");
-  T("check-in then check-out turns the tile occupied, then being cleaned", (await fd.locator("text=Being cleaned").count()) > 0);
+  await fd.click("button:has-text('Check in')"); await fd.click("button:has-text('Confirm check-in')"); await fd.waitForSelector("a.room.occupied:has-text('109')");
+  await fd.click("button:has-text('Check out')"); await fd.click("button:has-text('Confirm checkout')"); await fd.waitForSelector("a.room.cleaning:has-text('109')");
+  await fd.getByText("This room needs cleaning or inspection before check-in.", { exact:true }).waitFor();
+  T("checkout awaits housekeeping and disables new guest codes", (await fd.getByRole("button", {name:"New guest code"}).count()) === 0);
 
   // ---------- guest on a phone
   await api("POST", "/v1/properties/prop_kilimani/guest-info", { wifiName: "Kilimani-Guest", wifiPassword: "karibu2026" }, await dev("u_admin"));
@@ -196,11 +199,11 @@ const dev = async (u) => (await api("POST", "/v1/auth/login", { userId: u })).j.
   T("the job sheet lists property, room, incident, priority and who sent him", /Kilimani Residence/.test(sheetText) && sheetText.includes(wifi.roomNumber) && /Network \/ Wi-Fi/.test(sheetText) && /Otieno/.test(sheetText));
   T("the technician sees the room's device health and can start", (await tp.locator("text=Wi-Fi access point").count()) > 0 && (await tp.locator("button:has-text('Start work')").count()) === 1);
   await tctx.setOffline(true);
-  await tp.click("button:has-text('Start work')"); await tp.waitForSelector("text=saved on this phone");
-  T("with no signal the action is saved on the phone, not lost", (await tp.evaluate(() => JSON.parse(sessionStorage.getItem("maiki.outbox") || "[]").length)) === 1);
+  await tp.click("button:has-text('Start work')"); await tp.waitForSelector("text=Saved on this device");
+  T("with no signal the action is saved on the phone, not lost", (await tp.evaluate(() => JSON.parse(localStorage.getItem("maiki.outbox.u_technician") || "[]").length)) === 1);
   await tp.waitForSelector("#offbar:not(.hide)");
   await tctx.setOffline(false); await tp.evaluate(() => window.dispatchEvent(new Event("online")));
-  await tp.waitForFunction(() => JSON.parse(sessionStorage.getItem("maiki.outbox") || "[]").length === 0, null, { timeout: 15000 });
+  await tp.waitForFunction(() => JSON.parse(localStorage.getItem("maiki.outbox.u_technician") || "[]").length === 0, null, { timeout: 15000 });
   const after = (await api("GET", `/v1/tickets/${wifi.id}`, null, leadTok)).j.ticket;
   T("when the signal returns the saved action is sent automatically", after.status === "in_progress");
 
@@ -441,8 +444,8 @@ const dev = async (u) => (await api("POST", "/v1/auth/login", { userId: u })).j.
   T("Reports shows six headline figures", (await ad.locator(".kpis .stat").count()) === 6);
   await ad.waitForSelector(".chart-daily svg polyline");
   T("tickets per day is a two-line chart with a legend", (await ad.locator(".chart-daily svg[role=img] polyline").count()) === 2 && (await ad.locator(".chart-daily >> text=Raised").count()) >= 1);
-  const box = await ad.locator(".chart-daily svg[role=img]").boundingBox();
-  await ad.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.5); await ad.waitForSelector(".chart-daily .viz-tip");
+  await ad.locator(".chart-daily svg[role=img] rect[fill=transparent]").hover();
+  await ad.waitForSelector(".chart-daily .viz-tip");
   T("hovering the chart shows that day's figures", /Raised\s*\d+[\s\S]*Fixed\s*\d+/.test(await ad.locator(".chart-daily .viz-tip").innerText()));
   await ad.click(".chart-daily .as-table"); await ad.waitForSelector(".chart-daily table");
   T("every chart can be read as a table", (await ad.locator(".chart-daily tbody tr").count()) === 30);

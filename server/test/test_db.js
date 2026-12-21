@@ -51,7 +51,7 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
   ok("technician resolves", r.s === 200 && r.j.request.status === "resolved");
   r = await req("GET", "/v1/properties/prop_kilimani/rooms", null, mgr);
   const r104 = r.j.rooms.find(x => x.number === "104");
-  ok("room 104 released to cleaning after resolve", r104 && r104.status === "cleaning", `(status ${r104 && r104.status})`);
+  ok("room 104 stays occupied after repair", r104 && r104.status === "occupied", `(status ${r104 && r104.status})`);
 
   // --- persistence: kill -9, restart, data intact, no re-seed, no re-migrate
   srv.kill("SIGKILL"); await wait(500);

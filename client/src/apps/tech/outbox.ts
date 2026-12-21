@@ -1,15 +1,45 @@
 // "Act now, sync later" for technicians in basements and plant rooms with no signal.
-// Actions that fail for lack of a connection are saved on the phone (sessionStorage "maiki.outbox")
-// and re-sent in order when the signal returns. Reads are cached so a job already opened still shows.
-import { useCallback, useEffect, useRef, useState } from "react";
+// Persist pending writes per account on secure origins. Cache reads only for the tab.
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, errText, get, getToken, isApiError } from "../../api/client";
 import { useToast } from "../../components/toast";
 import { loadJson, saveJson } from "../../lib/storage";
 
-const OUT = "maiki.outbox";
-const CACHE = "maiki.cache";
+// A single writer across tabs prevents one action being sent twice on reconnect.
+function storageFor(owner:string) {
+  const key="maiki.outbox."+owner;
+  const persistent=!!navigator.locks;
+  let tail=Promise.resolve();
+  const storage=()=>persistent?localStorage:sessionStorage;
+  const read=():OutboxItem[]=>JSON.parse(storage().getItem(key)||"[]");
+  function write(items:OutboxItem[]){
+    storage().setItem(key,JSON.stringify(items));
+  }
+  function lock<T>(fn:()=>Promise<T>):Promise<T>{
+    if(persistent)return navigator.locks.request(key,fn);
+    const next=tail.then(fn);
+    tail=next.then(()=>undefined,()=>undefined);
+    return next;
+  }
+  function migrate(){
+    if(!persistent)return;
+    const legacy=loadJson<OutboxItem[]>(key,[]);
+    if(!legacy.length)return;
+    const q=read();
+    for(const item of legacy){
+      if(!q.some(existing=>existing.at===item.at&&existing.path===item.path)){
+        q.push({...item,problem:loadJson(key+".problem","")});
+      }
+    }
+    write(q);
+    sessionStorage.removeItem(key);
+    sessionStorage.removeItem(key+".problem");
+  }
+  return {key,read,write,lock,migrate,persistent};
+}
 
 interface OutboxItem {
+  problem?:string;
   label: string;
   method: "POST";
   path: string;
@@ -22,6 +52,9 @@ export type ActResult = "ok" | "queued" | "failed";
 export interface Outbox {
   /** Actions waiting to be sent. */
   count: number;
+  problem: string;
+  retry: () => void;
+  discard: () => void;
   /** The last request found no connection. */
   offline: boolean;
   act: (label: string, path: string, body: unknown) => Promise<ActResult>;
@@ -29,70 +62,118 @@ export interface Outbox {
   cached: <T>(key: string, path: string) => Promise<T>;
 }
 
-export function useOutbox(onFlushed: () => void): Outbox {
-  const toast = useToast();
-  const [count, setCount] = useState(() => loadJson<OutboxItem[]>(OUT, []).length);
-  const [offline, setOffline] = useState(false);
-  const flushing = useRef(false);
-  const onFlushedRef = useRef(onFlushed);
-  onFlushedRef.current = onFlushed;
+export function useOutbox(onFlushed: () => void, owner:string): Outbox {
+  const store=useMemo(()=>storageFor(owner),[owner]);
+  const CACHE="maiki.cache."+owner;
+  const toast=useToast();
+  const [count,setCount]=useState(0);
+  const [problem,report]=useState("");
+  const [reviewing,setReviewing]=useState("");
+  const [offline,setOffline]=useState(false);
+  const onFlushedRef=useRef(onFlushed);
+  onFlushedRef.current=onFlushed;
+  const display=useCallback((q:OutboxItem[])=>{
+    setCount(q.length);
+    report(q[0]?.problem||"");
+    setReviewing(q[0]?JSON.stringify([q[0].at,q[0].path,q[0].label]):"");
+  },[]);
+  const save=useCallback((q:OutboxItem[])=>{store.write(q);display(q);},[store,display]);
+  const error=useCallback(()=>toast("Device storage unavailable. Check the job before sending again.",true),[toast]);
 
-  const write = (q: OutboxItem[]) => { saveJson(OUT, q); setCount(q.length); };
-
-  const act = useCallback(async (label: string, path: string, body: unknown): Promise<ActResult> => {
-    try {
-      await api("POST", path, body);
-      toast(label);
-      return "ok";
-    } catch (e) {
-      if (!(isApiError(e) && e.offline)) { toast(errText(e), true); return "failed"; }
-      const before = loadJson<OutboxItem[]>(OUT, []);
-      write([...before, { label, method: "POST", path, body, at: Date.now() }]);
-      setOffline(true);
-      if (loadJson<OutboxItem[]>(OUT, []).length !== before.length + 1) {
-        // Phone storage is full (photos are big): nothing was saved, so say so rather than pretend.
-        setCount(before.length);
-        toast("No signal, and this is too big to keep on the phone. Send it again when you have signal.", true);
-        return "failed";
-      }
-      toast("No signal: saved on this phone. It will send automatically.");
-      return "queued";
-    }
-  }, [toast]);
-
-  const flush = useCallback(async () => {
-    if (flushing.current || !getToken()) return;
-    const q = loadJson<OutboxItem[]>(OUT, []);
-    if (!q.length) { setOffline(false); return; }
-    flushing.current = true;
-    try {
-      while (q.length) {
-        try {
-          await api(q[0].method, q[0].path, q[0].body);
-          q.shift();
-          write(q);
-          toast("Sent: " + (q.length ? q.length + " more waiting" : "all caught up"));
-        } catch (e) {
-          if (isApiError(e) && (e.offline || e.status === 401)) { setOffline(e.offline); break; }
-          // Refused (e.g. someone else changed the ticket meanwhile): say so and drop it.
-          toast(`Could not send “${q[0].label}”: ${errText(e)}`, true);
-          q.shift();
-          write(q);
+  const act=useCallback(async(label:string,path:string,body:unknown):Promise<ActResult>=>{
+    const token=getToken();
+    try{
+      return await store.lock<ActResult>(async()=>{
+        if(!token||token!==getToken())return "failed";
+        store.migrate();
+        const q=store.read();
+        if(!q.length){
+          try{
+            await api("POST",path,body);
+            toast(label);
+            return "ok";
+          }catch(e){
+            if(!(isApiError(e)&&e.offline)){toast(errText(e),true);return "failed";}
+            setOffline(true);
+          }
         }
-      }
-    } finally {
-      flushing.current = false;
-      if (!loadJson<OutboxItem[]>(OUT, []).length) setOffline(false);
-      onFlushedRef.current();
-    }
-  }, [toast]);
+        q.push({label,method:"POST",path,body,at:Date.now()});
+        save(q);
+        toast(store.persistent?"Saved on this device. Reopen with this account to sync.":"Waiting to send. Keep this tab open.");
+        return "queued";
+      });
+    }catch{error();return "failed";}
+  },[store,save,toast,error]);
 
-  useEffect(() => {
-    const onOnline = () => { void flush(); };
-    window.addEventListener("online", onOnline);
-    const id = window.setInterval(onOnline, 20000);
-    return () => { window.removeEventListener("online", onOnline); window.clearInterval(id); };
-  }, [flush]);
+  const syncing=useRef(false);
+  const flush=useCallback(async(decision?:"retry"|"discard")=>{
+    if(syncing.current||!getToken())return;
+    const token=getToken();
+    syncing.current=true;
+    let sent=false;
+    try{
+      await store.lock(async()=>{
+        if(token!==getToken())return;
+        store.migrate();
+        const q=store.read();
+        display(q);
+        if(decision&&q[0]?.problem&&q[0].problem===problem&&reviewing===JSON.stringify([q[0].at,q[0].path,q[0].label])){
+          if(decision==="discard")q.shift();else delete q[0].problem;
+          save(q);
+        }
+        while(q.length&&token===getToken()&&!q[0].problem){
+          const item=q[0];
+          if(!/^\/v1\/(?:tickets\/[\w-]+\/(?:assign|status|comments|photos|progress)|properties\/[\w-]+\/rooms\/[\w-]+\/action)$/.test(item.path)){
+            item.problem="Unrecognised queued action. Review this job before discarding.";
+            save(q);
+            break;
+          }
+          // Retain a review marker if the browser closes during transmission.
+          item.problem=item.label+" · Delivery interrupted. Verify the job before retrying.";
+          store.write(q);
+          try{
+            await api("POST",item.path,item.body);
+          }catch(e){
+            if(isApiError(e)&&(e.offline||e.status===401)){
+              delete item.problem;
+              save(q);
+              setOffline(e.offline);
+              break;
+            }
+            item.problem=item.label+" — "+errText(e);
+            save(q);
+            break;
+          }
+          sent=true;
+          q.shift();
+          save(q);
+          toast("Sent · "+item.label);
+        }
+        if(!q.length)setOffline(false);
+      });
+    }catch{error();}
+    finally{syncing.current=false;if(sent)onFlushedRef.current();}
+  },[store,display,save,toast,error,problem,reviewing]);
+
+  useEffect(()=>{
+    const online=()=>void flush();
+    const warn=(e:BeforeUnloadEvent)=>{if(count&&!store.persistent){e.preventDefault();e.returnValue=true;}};
+    const changed=(e:StorageEvent)=>{if(e.key===store.key)display(store.read());};
+    window.addEventListener("storage",changed);
+    window.addEventListener("beforeunload",warn);
+    window.addEventListener("online",online);
+    const timer=window.setInterval(online,20000);
+    return ()=>{
+      window.removeEventListener("storage",changed);
+      window.removeEventListener("beforeunload",warn);
+      window.removeEventListener("online",online);
+      window.clearInterval(timer);
+    };
+  },[store,display,flush,count]);
+  const retry=()=>void flush("retry");
+  const discard=()=>{
+    if(problem&&window.confirm("Remove this action from the queue and continue with any remaining actions?"))void flush("discard");
+  };
 
   const cached = useCallback(async <T,>(key: string, path: string): Promise<T> => {
     try {
@@ -108,7 +189,7 @@ export function useOutbox(onFlushed: () => void): Outbox {
       }
       throw e;
     }
-  }, []);
+  }, [CACHE]);
 
-  return { count, offline, act, flush, cached };
+  return { problem,retry,discard,count, offline, act, flush, cached };
 }

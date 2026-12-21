@@ -124,7 +124,7 @@ async function attachment(req, res, params) {
   if (!att) throw new HttpError(404, "not_found");
   const ticket = await sup.getTicket(att.ticketId);
   let ok = false;
-  if (auth.role === "guest") ok = !!(ticket && auth.scope && ticket.guest_ref === `guest:${auth.scope.roomId}` && !att.internal);
+  if (auth.role === "guest") ok = !!(ticket && auth.scope && ticket.guest_ref === `guest:${auth.scope.stayId}` && !att.internal);
   else if (ticket) {
     const access = sup.accessFor(auth, ticket, await sup.membershipsOf(auth.sub));
     ok = access.view && (!att.internal || access.internal);
@@ -203,12 +203,13 @@ async function queue(req, res) {
   const dispatched = [...userstate.dispatchedTo(auth.sub).keys()];
   if (!scope.isSuper(auth) && !memberships.length && auth.role !== "technician") throw new HttpError(403, "forbidden", "support staff only");
   const url = new URL(req.url, "http://x");
+  if (url.searchParams.has("accessOnly")) return json(res,200,{allowed:true});
   const mine = url.searchParams.get("mine") ? auth.sub : undefined;
   const teamIds = scope.isSuper(auth) ? undefined : memberships.map((m) => m.team_id);
   const rows = await sup.listTickets({ teamIds, openOnly: true, assigneeId: mine, limit: 100 });
   const sent = dispatched.length ? await sup.listTickets({ ids: dispatched, openOnly: true, limit: 100 }) : [];
   const all = [...new Map([...rows, ...sent].map((t) => [t.id, t])).values()];
-  json(res, 200, { tickets: sup.sortByUrgency(all).map(sup.shape), stats: await sup.stats({ teamIds: teamIds || undefined }) });
+  json(res, 200, { tickets: sup.sortByUrgency(all).map(sup.shape), stats: await sup.stats({teamIds,dispatched}) });
 }
 
 // GET /v1/admin/tickets?propertyId=&status=open|new|…&priority=&q=&limit=

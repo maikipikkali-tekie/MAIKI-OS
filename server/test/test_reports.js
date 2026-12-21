@@ -44,6 +44,7 @@ let srv;
   };
   T("two of them fixed by the service desk lead", (await fix(a)).s === 200 && (await fix(c)).s === 200);
   // a guest reports one, it is fixed, the guest rates it 4
+  await call("POST", `/v1/properties/${X}/rooms/${rooms[2]}/action`, { action: "check_in" }, xFront);
   const code = (await call("POST", `/v1/properties/${X}/rooms/${rooms[2]}/access-code`, {}, xFront)).j.code;
   const G = (await call("POST", "/v1/guest/session", { propertyId: X, roomNumber: rooms[2], code })).j.token;
   const g = (await call("POST", "/v1/guest/tickets", { category: "network", title: "Wi-Fi keeps dropping" }, G)).j.ticket;

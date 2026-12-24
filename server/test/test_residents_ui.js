@@ -111,7 +111,12 @@ async function run() {
     await page.getByText("Outstanding · KES 19,500").waitFor();
     await click("Reconciliation & closing");
     await page.getByText(/cash · TEST-100/).waitFor();
-    console.log("Finance UI passed: semester billing, partial cash receipt and reconciliation");
+    await click("Mobile money");
+    await page.getByText("M-Pesa: Simulator (development only)",{exact:false}).waitFor();
+    await page.getByText("No reconciliation yet",{exact:false}).waitFor();
+    await click("Run now");
+    await page.locator(".mobile-money .run-summary").getByText("all adds up").waitFor();
+    console.log("Finance UI passed: semester billing, partial cash receipt, reconciliation and the mobile-money check");
     const code=(await (await page.request.post(rooms+"/109/access-code",{headers,data:{hours:2}})).json()).code;
     const guestToken=(await (await page.request.post(base+"/v1/guest/session",{data:{propertyId:"prop_kilimani",roomNumber:"109",code}})).json()).token;
     assert.ok(guestToken);
@@ -169,7 +174,11 @@ async function run() {
     await jobs.getByText(/Review failed sync/).waitFor();
     jobs.once("dialog",d=>d.accept());
     await jobs.getByText("Discard action").click();
-    await jobs.waitForFunction(()=>localStorage.getItem("maiki.outbox.u_technician")==="[]");
+    // the old text queue was moved into the device store (IndexedDB) and removed; discarding empties that account's queue
+    const left=()=>jobs.evaluate(()=>new Promise((resolve,reject)=>{const r=indexedDB.open("maiki-offline");r.onerror=()=>reject(r.error);
+      r.onsuccess=()=>{const d=r.result;const q=d.transaction("outbox").objectStore("outbox").index("owner").count("u_technician");q.onsuccess=()=>{d.close();resolve(q.result);};q.onerror=()=>reject(q.error);};}));
+    for(let i=0;i<50 && await left();i++) await jobs.waitForTimeout(200);
+    assert.equal(await left(),0);
     assert.equal(await jobs.evaluate(()=>JSON.parse(localStorage.getItem("maiki.outbox.other")).length),1);
     console.log("Failed offline actions retained and isolated per technician.");
   } catch(err) {

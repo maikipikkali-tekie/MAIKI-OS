@@ -13,6 +13,11 @@ if ! sudo docker compose version >/dev/null 2>&1; then
   sudo usermod -aG docker "$USER"   # "docker" without sudo works from the next sign-in
 fi
 
+if ! command -v age >/dev/null || ! command -v rclone >/dev/null; then
+  echo "== Installing age and rclone (encrypted off-site backups)"
+  sudo apt-get update -qq && sudo apt-get install -y -qq age rclone
+fi
+
 if [ ! -f "$ENV_FILE" ]; then
   echo "== Writing $ENV_FILE with new random secrets"
   umask 077

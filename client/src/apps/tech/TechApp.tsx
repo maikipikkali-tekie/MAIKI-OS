@@ -123,6 +123,13 @@ function offlineText(e: unknown) {
 function JobList({ me, box, version, tab, setTab }: { me: Me; box: Outbox; version: number; tab: "mine" | "team"; setTab: (t: "mine" | "team") => void }) {
   const q = useAsync(() => box.cached<Queue>("q:" + tab, "/v1/support/queue" + (tab === "mine" ? "?mine=1" : "")), [tab, version], { refreshOnFocus: true, live: ["ticket"] });
   const tickets = q.data ? (tab === "mine" ? q.data.tickets : q.data.tickets.filter((t) => t.status === "new")) : [];
+  // Keep each of my open jobs (and its room) on the phone, so any of them opens with no signal, not only those opened before.
+  const { prefetch } = box;
+  useEffect(() => {
+    if (tab !== "mine" || !q.data || box.offline) return;
+    prefetch(q.data.tickets.flatMap((t): [string, string][] => [["t:" + t.id, "/v1/tickets/" + t.id],
+      ...(t.roomNumber ? [["r:" + t.propertyId + ":" + t.roomNumber, `/v1/properties/${t.propertyId}/rooms/${t.roomNumber}`] as [string, string]] : [])]));
+  }, [q.data, tab, prefetch, box.offline]);
   return (
     <>
       <Header left={<b className="flex items-center gap-2 text-[17px]"><span className="grid size-7 place-items-center rounded-md bg-gold text-xs font-black text-ink">M</span>Maiki Jobs</b>} right={me.name.split(" ")[0]} />
@@ -151,6 +158,12 @@ function JobList({ me, box, version, tab, setTab }: { me: Me; box: Outbox; versi
           <div className="mb-1 text-sm font-semibold">{t("Phone alerts")}</div>
           <PushButton />
         </Sheet>
+        <p className="saved-on-phone mt-2 text-center text-xs text-mute" data-persistent={box.persistent ? "1" : "0"}>
+          {box.persistent
+            ? t("Work without signal is kept on this phone{kept}.", { kept: box.stored.persisted ? "" : t(" (the browser may clear it if space runs out)") })
+            : t("This browser keeps work without signal only while this tab is open.")}
+          {box.stored.actions ? " " + t("{n} waiting, photos {mb} MB.", { n: box.stored.actions, mb: (box.stored.photoBytes / 1e6).toFixed(1) }) : ""}
+        </p>
       </Wrap>
     </>
   );
@@ -232,7 +245,7 @@ function JobView({ id, me, box, version, refresh }: { id: string; me: Me; box: O
     const d = await box.cached<TicketDetail>("t:" + id, "/v1/tickets/" + id);
     let room: RoomDetail | null = null;
     if (d.ticket.roomNumber) {
-      try { room = await box.cached<RoomDetail>("r:" + d.ticket.roomNumber, `/v1/properties/${d.ticket.propertyId}/rooms/${d.ticket.roomNumber}`); } catch { /* room box is optional */ }
+      try { room = await box.cached<RoomDetail>("r:" + d.ticket.propertyId + ":" + d.ticket.roomNumber, `/v1/properties/${d.ticket.propertyId}/rooms/${d.ticket.roomNumber}`); } catch { /* room box is optional */ }
     }
     return { d, room };
   }, [id, version], { live: (e) => e.type === "ticket" && e.ticketId === id });

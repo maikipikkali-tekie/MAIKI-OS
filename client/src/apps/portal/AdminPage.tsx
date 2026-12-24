@@ -1,5 +1,5 @@
 import { type ReactNode } from "react";
-import { BellRing, ScrollText, Timer } from "lucide-react";
+import { BellRing, DatabaseBackup, ScrollText, Timer } from "lucide-react";
 import { errText, get, post } from "../../api/client";
 import type { AuditEntry, NotificationRow } from "../../api/types";
 import { useToast } from "../../components/toast";
@@ -32,11 +32,15 @@ export function AdminPage() {
 function AdminTools() {
   const toast = useToast();
   const data = useAsync(
-    () => Promise.all([get<{ entries: AuditEntry[] }>("/v1/audit-log?limit=1"), get<{ notifications: NotificationRow[] }>("/v1/admin/notifications")]),
+    () => Promise.all([
+      get<{ entries: AuditEntry[] }>("/v1/audit-log?limit=1"),
+      get<{ notifications: NotificationRow[] }>("/v1/admin/notifications"),
+      get<BackupStatus>("/v1/admin/backups").catch(() => null), // the page still opens if this check fails
+    ]),
     [],
   );
   if (!data.data) return data.error != null ? <LoadError error={data.error} /> : <Loading />;
-  const [audit, outbox] = data.data;
+  const [audit, outbox, backups] = data.data;
 
   const act = (label: string, fn: () => Promise<{ temporaryPassword?: string }>) => (
     <AsyncButton
@@ -60,6 +64,7 @@ function AdminTools() {
       <PropertiesPanel />
       <PeoplePanel />
       <TeamsPanel />
+      <BackupsCard s={backups} />
       <div className="mb-4 grid gap-4 lg:grid-cols-2">
         <Card>
           <Title icon={<Timer className="size-4" />}>Deadlines</Title>
@@ -103,6 +108,48 @@ function AdminTools() {
         <LinkButton href="#/audit" variant="ghost" size="sm">Open Audit &amp; security</LinkButton>
       </Card>
     </>
+  );
+}
+
+type BackupStatus = {
+  state: "ok" | "stale" | "failed" | "missing" | "off";
+  message: string;
+  lastGoodAt: string | null;
+  ageHours: number | null;
+  sizeBytes?: number | null;
+  tables?: number | null;
+  offsite: { state: "ok" | "failed" | "off"; lastGoodAt?: string | null; remote?: string | null; error?: string | null };
+  drill: { at: string; result: string | null; minutes: number | null; backup: string | null } | null;
+};
+
+const STATE_LABEL: Record<BackupStatus["state"], string> = { ok: "Healthy", stale: "Out of date", failed: "Failed", missing: "No backups", off: "Not set up" };
+const mb = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.max(0.1, n / 1e6).toFixed(1)} MB`);
+
+/** Backup health from deploy/backup.sh (or the app's own snapshots): the super admin's check that a restore is possible. */
+function BackupsCard({ s }: { s: BackupStatus | null }) {
+  const bad = !!s && ["stale", "failed", "missing"].includes(s.state);
+  return (
+    <Card className={cx("mb-4", bad && "border-red/50")} data-testid="backups-card">
+      <Title icon={<DatabaseBackup className="size-4" />}>Backups</Title>
+      {!s ? <p className="text-sm text-mute">The backup state could not be read.</p> : (
+        <>
+          <p className="mb-3 text-sm">
+            <b className={cx(s.state === "ok" ? "text-green" : bad ? "text-red" : "text-amber")}>{STATE_LABEL[s.state]}</b>
+            <span className="text-mute"> · {s.message}</span>
+          </p>
+          <dl className="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2 lg:grid-cols-4">
+            <div><dt className="text-[11px] tracking-[0.07em] text-mute uppercase">Last good copy</dt>
+              <dd>{s.lastGoodAt ? `${eat(s.lastGoodAt)} (${s.ageHours ?? "?"} h ago)` : "none"}{s.sizeBytes ? ` · ${mb(s.sizeBytes)}` : ""}{s.tables ? ` · ${s.tables} tables checked` : ""}</dd></div>
+            <div><dt className="text-[11px] tracking-[0.07em] text-mute uppercase">Off-site copy</dt>
+              <dd className={cx(s.offsite.state === "failed" && "text-red")}>{s.offsite.state === "ok" ? `${s.offsite.lastGoodAt ? eat(s.offsite.lastGoodAt) : "yes"}` : s.offsite.state === "failed" ? `failed${s.offsite.error ? ": " + s.offsite.error : ""}` : "not set up"}</dd></div>
+            <div><dt className="text-[11px] tracking-[0.07em] text-mute uppercase">Last restore drill</dt>
+              <dd className={cx(s.drill?.result === "fail" && "text-red")}>{s.drill ? `${eat(s.drill.at)}: ${s.drill.result === "pass" ? "passed" : "FAILED"}${s.drill.minutes != null ? ` in ${s.drill.minutes} min` : ""}` : "never: run deploy/drill.sh"}</dd></div>
+            <div><dt className="text-[11px] tracking-[0.07em] text-mute uppercase">Targets</dt>
+              <dd>lose at most 24 h · back within 2 h</dd></div>
+          </dl>
+        </>
+      )}
+    </Card>
   );
 }
 

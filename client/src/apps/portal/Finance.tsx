@@ -157,22 +157,69 @@ function DayReport({url,day}:{url:string;day:string}){
   </div>;
 }
 
+type Issue={kind:string;invoiceId?:string;attempts?:string[];amount?:number};
+type Run={id:string;day:string;ran_at:string;ran_by:string;checked:number;settled:number;issues:number;details:{issues:Issue[];totals:{attempts:number;paid:number;failed:number;amountPaid:number}}};
+type Adapter={adapter:string;sandbox?:boolean};
+type MoneyView={adapters:{mpesa:Adapter;airtel_money:Adapter};runs:Run[]};
+const ISSUE:Record<string,string>={
+  paid_not_applied:"Money taken, but the bill is not paid",
+  paid_twice:"Paid twice: refund one, and record the refund on the stay",
+  receipt_without_payment:"A mobile-money receipt with no confirmed payment behind it",
+  unconfirmed:"No final answer from the provider yet",
+};
+const adapterName=(a:Adapter)=>a.adapter==="daraja"?"M-Pesa Daraja (sandbox)":a.adapter==="airtel"?"Airtel Money (sandbox)":a.adapter==="simulator"?"Simulator (development only)":"Not connected";
+
+/** Daily reconciliation of mobile money against the providers' own answers (server/lib/payments/reconcile.js). */
+function MobileMoney({pid}:{pid:string}){
+  const toast=useToast();
+  const url="/v1/properties/"+pid+"/payments/reconciliation";
+  const view=useAsync(()=>get<MoneyView>(url),[url],{refreshOnFocus:true});
+  if(view.error)return <p role="alert">{errText(view.error)}</p>;
+  const data=view.data;
+  if(!data)return <Loading/>;
+  const [latest,...older]=data.runs;
+  return <div className={box+" mobile-money"}>
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <b>Mobile money</b>
+      <AsyncButton size="sm" onClick={async()=>{try{await post(url,{});view.reload();toast("Reconciliation done");}catch(e){toast(errText(e),true);}}}>Run now</AsyncButton>
+    </div>
+    <p>M-Pesa: <b>{adapterName(data.adapters.mpesa)}</b> · Airtel Money: <b>{adapterName(data.adapters.airtel_money)}</b></p>
+    <p className="text-mute">Each night Maiki asks the provider again about every payment from the last 2 days that has no final answer, then lists what does not add up. Sandbox money is not real and stays out of every total. Compare the totals with the provider's statement each week as well.</p>
+    {!latest?<p>No reconciliation yet. It runs each night at about 02:30, or now with Run now.</p>:<>
+      <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
+        <div className="rounded-lg bg-panel p-3"><div className="text-mute">Payments</div><b>{latest.details.totals.attempts}</b></div>
+        <div className="rounded-lg bg-panel p-3"><div className="text-mute">Paid</div><b>{latest.details.totals.paid} · {money(latest.details.totals.amountPaid)}</b></div>
+        <div className="rounded-lg bg-panel p-3"><div className="text-mute">Failed</div><b>{latest.details.totals.failed}</b></div>
+        <div className="rounded-lg bg-panel p-3"><div className="text-mute">Asked again</div><b>{latest.checked} · {latest.settled} settled</b></div>
+      </div>
+      <p className="run-summary">{latest.day} · {toNairobiInput(new Date(latest.ran_at)).replace("T"," ")} · {latest.ran_by==="system"?"nightly":"run by "+latest.ran_by}: {latest.issues?<b className="text-amber-soft">{latest.issues} to check</b>:<b className="text-green">all adds up</b>}</p>
+      {!!latest.details.issues.length && <ul className="issues space-y-1">{latest.details.issues.map((i,n)=><li key={n} data-kind={i.kind} className="rounded-lg border border-amber/30 bg-amber/5 p-2">
+        <b>{ISSUE[i.kind]||i.kind}</b>{i.invoiceId?" · invoice "+i.invoiceId:""}{i.amount?" · "+money(i.amount):""}{i.attempts?.length?<><br/><small>payment {i.attempts.join(", ")}</small></>:null}
+      </li>)}</ul>}
+    </>}
+    {!!older.length && <details><summary className="cursor-pointer">Earlier runs ({older.length})</summary>
+      {older.map(r=><p key={r.id}>{r.day} · {r.issues?r.issues+" to check":"all adds up"} · {r.ran_by==="system"?"nightly":r.ran_by}</p>)}</details>}
+  </div>;
+}
+
 export function Finance({refresh}:{refresh:()=>void}){
   const {pid}=usePortal();
   const url="/v1/properties/"+pid+"/finance";
   const [q,setQ]=useState("");
   const [id,setId]=useState("");
-  const [daily,setDaily]=useState(false);
+  const [tab,setTab]=useState<"stays"|"day"|"money">("stays");
+  const daily=tab==="day";
   const today=toNairobiInput(new Date()).slice(0,10);
   const [day,setDay]=useState(today);
   const list=useAsync(()=>get<{rows:Stay[]}>(url+"?q="+encodeURIComponent(q)),[url,q],{refreshOnFocus:true});
   return <div className="mt-3 space-y-3 border-t border-edge/15 pt-3 text-sm">
     <div className="flex flex-wrap items-center gap-2">
-      <Button size="sm" variant={daily?"ghost":"primary"} onClick={()=>setDaily(false)}>Stay accounts</Button>
-      <Button size="sm" variant={daily?"primary":"ghost"} onClick={()=>setDaily(true)}>Reconciliation & closing</Button>
+      <Button size="sm" variant={tab==="stays"?"primary":"ghost"} onClick={()=>setTab("stays")}>Stay accounts</Button>
+      <Button size="sm" variant={daily?"primary":"ghost"} onClick={()=>setTab("day")}>Reconciliation & closing</Button>
+      <Button size="sm" variant={tab==="money"?"primary":"ghost"} onClick={()=>setTab("money")}>Mobile money</Button>
       {daily && <input aria-label="Business date" className={field+" max-w-48"} type="date" max={today} value={day} onChange={e=>setDay(e.target.value)}/>}
     </div>
-    {daily?(day && <DayReport key={day} url={url} day={day}/>):<div className="grid gap-4 lg:grid-cols-[minmax(16rem,1fr)_2fr]">
+    {tab==="money"?<MobileMoney pid={pid}/>:daily?(day && <DayReport key={day} url={url} day={day}/>):<div className="grid gap-4 lg:grid-cols-[minmax(16rem,1fr)_2fr]">
       <div className="min-w-0 space-y-2">
         <input aria-label="Find stay account" className={field} placeholder="Room, resident or stay ID" maxLength={100} value={q} onChange={e=>{setQ(e.target.value);setId("");}}/>
         <p className="text-xs text-mute">Up to 60 latest matches, including departures</p>

@@ -63,6 +63,8 @@ PG_TEST_URL=postgresql://<admin>:<pw>@<scratch-host>:5432 MAIKI_PG_MINI=0 npm ru
      ```
      **Store `MAIKI_MASTER_KEY` in your password manager as well.** It encrypts sign-in secrets, so without it a restored database cannot check authenticator codes. Never put it in the same place as database backups.
    - **`MAIKI_SEED_PASSWORD`:** the first password for the platform admin. Leave it empty and one is printed once in the logs.
+   - **Email (`MAIKI_SMTP_HOST`, `MAIKI_SMTP_USER`, `MAIKI_SMTP_PASSWORD`, `MAIKI_MAIL_FROM`):** lets staff who lost their phone sign in with a code sent to their confirmed email. Use any SMTP provider, with a mailbox made for this server only. Port 587 uses STARTTLS; for port 465 set `MAIKI_SMTP_SECURE=tls`. Type the password here on the server, never in a chat or an email. Without these, staff who lose their phone need a recovery code or an admin.
+   - **Mobile money:** in this version only the providers' sandboxes can be connected, on a staging box, with `MAIKI_PAYMENT_SITES` and `MAIKI_PAYMENTS_SANDBOX=1` (docs/commissioning.md, section 2). Leave both unset on the live server: bills there are paid at the desk or the bank.
    - **Leave as they are:** `MAIKI_DEV_LOGIN=0`, `MAIKI_PAYMENT_SIMULATOR=0`, `MAIKI_TRUST_PROXY=1` and `MAIKI_MODULES_OFF=media,vision`.
 
 The server refuses to start, and says why, if `NODE_ENV=production` is combined with any of:
@@ -74,12 +76,33 @@ The server refuses to start, and says why, if `NODE_ENV=production` is combined 
 ## 4. Start
 ```sh
 cd /opt/maiki/deploy
+docker compose --env-file .env.production build app
+bash security-gates.sh preflight                           # the settings: no demo settings, and what to improve
 docker compose --env-file .env.production up -d --build
 docker compose --env-file .env.production logs -f app     # wait for "listening on http://localhost:4000"
 curl https://maiki.example.co.ke/v1/health                 # {"status":"ok",...}
 ```
 
 A new database starts **clean**: only the platform admin (`u_admin`), the support teams (L1/L2/L3) and the SLA deadlines. There is no demo property, no demo people and no made-up payment secrets.
+
+### Security gates: before go-live, and after each upgrade
+```sh
+bash security-gates.sh            # all three; or: preflight | live | zap
+```
+1. **preflight** reads `.env.production`. It fails on the settings the server refuses to start with. It also lists warnings, for example `MAIKI_TRUST_PROXY` not set, off-site backups not set up, or a key that looks made up. It never prints a value.
+2. **live** checks the site from outside, as a browser sees it:
+   - a trusted certificate with 14 or more days left (Caddy renews it; a short one means renewal is failing);
+   - TLS 1.2 or newer, with 1.0 and 1.1 refused;
+   - plain http sent on to https;
+   - HSTS, the content-security policy and the other headers on pages and API answers;
+   - no software version given away.
+3. **zap** runs the OWASP ZAP baseline scan (Docker image `ghcr.io/zaproxy/zaproxy:stable`) against your domain only. It is passive: it looks at the answers, it does not attack. The report goes to `deploy/zap/zap-report.html`.
+   - Any warning fails the gate. Fix it, or accept it in `deploy/zap-rules.tsv` with the rule id, `IGNORE` and the reason.
+   - The scan makes many requests, and Maiki may block the scanner's address as probing. If the report shows `403`s, lift the block (`bash unblock.sh <address>`) and run the scan from an address listed in `MAIKI_NEVER_BLOCK` for that run.
+
+Also, on a developer machine before each release: `npm audit --omit=dev` (at the repository root, 0 vulnerabilities expected) and `npm run test:e2e` (the end-to-end journeys).
+
+**Before real guests and payments,** have an independent penetration test done: sign-in and recovery, isolation between properties, guest codes, payment callbacks and uploads. These gates catch configuration mistakes, not every flaw in the code.
 
 ## 5. First sign-in and set-up
 1. Open `https://<your domain>/`.
@@ -114,19 +137,85 @@ A new database starts **clean**: only the platform admin (`u_admin`), the suppor
 7. **Prices & setup:** room rates and facilities, then work through each property's set-up checklist.
 8. **SMS / WhatsApp alerts:** they stay `log` (printed only) until you have Africa's Talking and Meta accounts. Then set the provider keys and send yourself a test alert.
 
-## 6. Backups and a restore drill
-- **Database:**
-  - the provider's daily backups and point-in-time restore;
-  - also a weekly copy kept somewhere else: `pg_dump -Fc "$DATABASE_URL" > maiki-$(date +%F).dump`.
-- **Files:** the `maiki-data` Docker volume (ticket photos, push keys). Snapshot it with the server's disk snapshots, or copy it:
-  ```sh
-  docker run --rm -v deploy_maiki-data:/data -v $PWD:/out alpine tar czf /out/maiki-data-$(date +%F).tgz -C /data .
-  ```
-- **Restore drill, once before go-live:**
-  1. Restore last night's database into a new database.
-  2. Start a second copy of the app against it, on a staging domain.
-  3. Sign in and open a ticket with a photo.
-  4. Write down how long it took.
+## 6. Backups and disaster recovery
+
+**Targets:**
+- lose at most **24 hours** of data (one backup a night);
+- be running again within **2 hours** of losing the server.
+
+### What is backed up, and where
+`deploy/backup.sh --nightly` makes a backup every night at 02:30. Each backup holds:
+- the database (`pg_dump`);
+- the files in the `maiki-data` volume: ticket photos, uploaded media, camera frames and push keys.
+
+The script then checks each backup before calling it good: it loads the copy into a scratch database and compares every table's row count.
+
+| Copy | Where | Kept |
+|---|---|---|
+| On the server | `/var/backups/maiki` | the last 7 |
+| Off-site, encrypted | object storage at **another company** than the server | 7 daily, 4 weekly (Sundays), 3 monthly (the 1st) |
+
+Every run writes `status.json`, whether it succeeded or failed. The **Admin** page then shows the age of the last good backup, the off-site state and the last restore drill.
+
+If a backup fails, or the last good one is more than 26 hours old, every super admin gets an inbox and push alert, at most once a day per problem. To check the same from the shell (it exits with 1 and says why):
+
+```sh
+sudo bash deploy/backup.sh --health
+```
+
+Point your uptime monitor at that command too.
+
+### Keys: two, kept apart, never on the server's disk
+- **`MAIKI_MASTER_KEY`** (in `deploy/.env.production`) encrypts sign-in secrets. Backups do not contain it. Without it, nobody's authenticator works after a restore. Keep it in your password manager.
+- **The age private key** (`AGE-SECRET-KEY-1…`) decrypts the off-site copies. Only its public half (`age1…`) is on the server. Keep it as a separate entry in your password manager, and also on paper somewhere away from the server. **Without it the off-site copies cannot be read.**
+
+### Set up off-site copies (once)
+Any storage that rclone supports works. Backblaze B2 is shown here (10 GB free).
+1. **On your own PC:** install age and run `age-keygen -o maiki-backup.key`.
+   - Store the `AGE-SECRET-KEY-1…` line as described above, then delete the file.
+   - Note the `Public key: age1…` line.
+2. **In B2:**
+   - Create a **private** bucket, for example `maiki-backups`.
+   - Create an application key limited to that bucket, with read, write and delete rights. Delete is needed to remove old copies.
+3. **On the server:** run `rclone config`.
+   - Choose `n` (new remote), name it `b2maiki`, type `b2`, and paste the key ID and the application key. Type them in yourself; never put them in a chat.
+   - Check it with `rclone lsd b2maiki:`.
+4. **In `deploy/.env.production`**, set these two lines:
+   ```
+   MAIKI_OFFSITE_REMOTE=b2maiki:maiki-backups/<this-server's-name>
+   MAIKI_AGE_RECIPIENT=age1...
+   ```
+5. **Test it, then make a real backup:**
+   ```sh
+   sudo bash deploy/backup.sh --offsite-test
+   sudo bash deploy/backup.sh
+   ```
+   The backup should end with `Off-site: off-site copy in …`.
+
+### Restore drill: before go-live, then every quarter
+```sh
+sudo bash deploy/drill.sh --latest-offsite
+```
+The drill:
+1. asks for the age private key (typed in, not saved);
+2. downloads and decrypts the newest off-site copy;
+3. loads it into a throwaway database and app on a private network, with SMS, WhatsApp, push and hardware switched off;
+4. checks the row counts, the app's health, that `MAIKI_MASTER_KEY` opens every authenticator, and that every stored photo and file is there unchanged;
+5. removes everything it made.
+
+The time it took is written to `/var/backups/maiki/drills.log` and shown on the Admin page.
+
+**Record your first time here:** ______ minutes. It must stay well under the 2-hour target, which also includes setting up a new server (`vm-up.sh`).
+
+### Bringing a backup back for real
+- The steps are under "Move to a real server" below.
+- Use `deploy/restore.sh` with the old server's `MAIKI_MASTER_KEY`.
+- For an off-site copy, decrypt it first on a machine that has the key: `age -d -i maiki-backup.key -o maiki.tgz maiki-….tgz.age`.
+
+### With a managed PostgreSQL instead (later, for real clients)
+- Use the provider's daily backups and point-in-time restore.
+- Still keep the files volume and a weekly `pg_dump -Fc` at another company.
+- Run the drill against a copy restored by the provider.
 
 ## 7. Upgrades and rollback
 ```sh
@@ -174,6 +263,25 @@ DATABASE_URL=postgresql://maiki_app:<MAIKI_APP_PASSWORD>@db:5432/maiki?sslmode=d
 ```
 
 `deploy/pg-init.sh` creates the `maiki_app` role and the schema the first time.
+
+### Load test on the staging box (before go-live)
+Make the volume data and the load-test accounts on the staging database, then run the pilot's peak against it from another machine: 300 live connections and 40 requests a second for 2 minutes.
+
+Use a staging database of its own (above), never the live one. The seed copies room types from the demo property, and a production server will not create that. So start the app once on the empty staging database in development mode, then as normal:
+
+```sh
+docker compose --env-file .env.production --profile local-db run --rm -e NODE_ENV=development -e MAIKI_SEED=demo app   # stop it (Ctrl+C) once it says it is listening
+docker compose --env-file .env.production --profile local-db up -d
+docker compose --env-file .env.production exec -e MAIKI_LOAD_PASSWORD -e NODE_ENV=development app node scripts/seed-volume.js --staff 12
+MAIKI_LOAD_PASSWORD=... node server/scripts/loadtest.js --base https://<staging domain>    # on the load machine
+```
+
+- These Docker steps have not been run yet: this PC has no Docker. Check them on the first staging run.
+- Type `MAIKI_LOAD_PASSWORD` in each shell. Make one up for the test (12+ characters), never a real person's.
+- For the run, set `MAIKI_LIVE_PER_IP=300`, `MAIKI_API_RATE=3000` and `MAIKI_LOGIN_RATE=100`, and put the load machine's address in `MAIKI_NEVER_BLOCK`. Put all four back afterwards.
+- The seed refuses `NODE_ENV=production`. The `-e NODE_ENV=development` above applies to the seed alone, so the app keeps running as in production. Never seed the live server: this is invented data.
+
+All seven targets must pass. Write the result in `docs/phase-15.md`, which also explains each target.
 
 ## Rehearsal on a Windows PC (Hyper-V VM)
 

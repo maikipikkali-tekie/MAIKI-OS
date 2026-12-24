@@ -9,5 +9,6 @@ CREATE ROLE maiki_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASS
 ALTER DATABASE "$POSTGRES_DB" OWNER TO maiki_app;
 ALTER SCHEMA public OWNER TO maiki_app;
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+CREATE EXTENSION IF NOT EXISTS pg_stat_statements; -- the library is loaded by docker-compose.yml
 SQL
 PGPASSWORD="$MAIKI_APP_PASSWORD" psql -v ON_ERROR_STOP=1 --username maiki_app --dbname "$POSTGRES_DB" -f /maiki/schema.postgres.sql

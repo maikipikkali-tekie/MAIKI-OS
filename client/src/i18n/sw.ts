@@ -36,7 +36,13 @@ export const SW: Record<string, string> = {
 
   // Technician app
   "No signal and this page was not saved on the phone yet.": "Hakuna mtandao, na ukurasa huu bado haujahifadhiwa kwenye simu.",
+  "Work without signal is kept on this phone{kept}.": "Kazi ya bila mtandao inahifadhiwa kwenye simu hii{kept}.",
+  " (the browser may clear it if space runs out)": " (kivinjari kinaweza kuifuta nafasi ikiisha)",
+  "This browser keeps work without signal only while this tab is open.": "Kivinjari hiki kinahifadhi kazi ya bila mtandao tu wakati kichupo hiki kiko wazi.",
+  "{n} waiting, photos {mb} MB.": "{n} zinasubiri, picha MB {mb}.",
   "Offline · {n} waiting to send": "Nje ya mtandao · {n} zinasubiri kutumwa",
+  "Retry": "Jaribu tena",
+  "Discard action": "Ondoa kitendo",
   "{n} waiting to send": "{n} zinasubiri kutumwa",
   "My jobs": "Kazi zangu",
   "Waiting for someone": "Zinasubiri mtu",

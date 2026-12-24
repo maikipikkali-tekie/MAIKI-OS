@@ -2,7 +2,7 @@
 // rooms due their daily service, and facilities. Tap Start when you begin and Done when you finish: the room
 // becomes ready for a guest and everyone sees who cleaned what, and when.
 import { useEffect, useState, type ReactNode } from "react";
-import { BellRing, BrushCleaning, CalendarClock, CheckCheck, Clock, MapPin, Plus, Sparkles, Timer, UserRound } from "lucide-react";
+import { BellRing, BrushCleaning, CalendarClock, CheckCheck, Clock, MapPin, Plus, Sparkles, Timer, UserRound, WifiOff } from "lucide-react";
 import { errText, get, post } from "../../api/client";
 import type { Facility, GuestRequest, RoomAction, RoomBoard, RoomListItem } from "../../api/types";
 import { useToast, useUndoToast, type Undoable } from "../../components/toast";
@@ -12,6 +12,7 @@ import { BulkBar, PickBox, bulkMessage, useSelection, type BulkResult } from "..
 import { ago, arrivalShort, cx, isTodayInNairobi, since } from "../../lib/format";
 import { t, tn } from "../../i18n";
 import { usePortal } from "./context";
+import { useOutbox } from "../../lib/outbox";
 
 const HOUR = 3600000;
 
@@ -55,8 +56,18 @@ export function CleaningPage() {
   const toast = useToast();
   const undoToast = useUndoToast();
   const sel = useSelection();
-  const rooms = useAsync(() => (can("rooms.mark_clean") ? get<RoomBoard>(`/v1/properties/${pid}/rooms`) : Promise.resolve(null)), [pid], { refreshOnFocus: true, live: (e) => e.type === "room" && e.propertyId === pid });
-  const facs = useAsync(() => (can("facilities.cleaning") ? get<{ facilities: Facility[] }>(`/v1/properties/${pid}/facilities`) : Promise.resolve(null)), [pid], { refreshOnFocus: true, live: (e) => e.type === "facility" && e.propertyId === pid });
+  // Upper floors and back corridors lose the signal: Start / Done (and Submit) are kept on the phone and sent when it
+  // is back, and the last list stays readable (lib/outbox.ts). Other actions need a connection.
+  const [boxVersion, setBoxVersion] = useState(0);
+  const box = useOutbox(() => setBoxVersion((v) => v + 1), me.id);
+  const { cached, flush } = box;
+  useEffect(() => { void flush(); }, [flush]);
+  // Kept offline: the list shows it at once, and the next action on that room carries the revision the room will have
+  // after the saved ones (each Start / Done adds one), so Start then Done offline is not refused when it is sent.
+  const [pending, setPending] = useState<Record<string, { revision: number; startedAt?: string; done?: "mark_clean" | "submit_clean"; at: string }>>({});
+  useEffect(() => { if (!box.count) setPending({}); }, [box.count]);
+  const rooms = useAsync(() => (can("rooms.mark_clean") ? cached<RoomBoard>("rooms:" + pid, `/v1/properties/${pid}/rooms`) : Promise.resolve(null)), [pid, boxVersion, cached], { refreshOnFocus: true, live: (e) => e.type === "room" && e.propertyId === pid });
+  const facs = useAsync(() => (can("facilities.cleaning") ? cached<{ facilities: Facility[] }>("facilities:" + pid, `/v1/properties/${pid}/facilities`) : Promise.resolve(null)), [pid, cached], { refreshOnFocus: true, live: (e) => e.type === "facility" && e.propertyId === pid });
   // Keep the list fresh while the phone stays on this page (someone else may finish a room).
   useEffect(() => { const t = setInterval(() => { rooms.reload(); facs.reload(); }, 30000); return () => clearInterval(t); }, [rooms.reload, facs.reload]);
 
@@ -64,7 +75,13 @@ export function CleaningPage() {
   if ((rooms.data === undefined || facs.data === undefined)) return error != null ? <LoadError error={error} /> : <Loading />;
 
   const policy = rooms.data?.cleaningPolicy ?? "basic";
-  const all = rooms.data?.rooms ?? [];
+  const all = (rooms.data?.rooms ?? []).map((r): RoomListItem => {
+    const p = pending[r.number];
+    if (!p) return r;
+    if (p.done === "mark_clean") return { ...r, state: r.arrivalAt ? "booked" : "vacant", cleaningStartedAt: null, lastCleanedAt: p.at, lastCleanedBy: me.name };
+    if (p.done === "submit_clean") return { ...r, inspectionPending: true, cleaningStartedAt: null, lastCleanedBy: me.name };
+    return { ...r, cleaningStartedAt: p.startedAt ?? r.cleaningStartedAt, cleaningBy: me.name };
+  });
   const urgency = (r: RoomListItem) => (r.arrivalAt ? new Date(r.arrivalAt).getTime() : Infinity);
   const toClean = all.filter((r) => r.state === "cleaning" && (!mine || r.cleaning_assignee===me.id)).sort((a, b) =>
     urgency(a) - urgency(b) || Number(!!b.cleaningStartedAt) - Number(!!a.cleaningStartedAt) || (a.statusChangedAt || "").localeCompare(b.statusChangedAt || ""));
@@ -76,6 +93,18 @@ export function CleaningPage() {
   ].sort((a, b) => b.at.localeCompare(a.at));
 
   const roomAct = async (r: RoomListItem, action: RoomAction | "inspect" | "reclean" | "submit_clean" | "assign_cleaner" | "check_inventory", done: string, extra:Record<string,unknown>={}) => {
+    if (action === "start_cleaning" || action === "mark_clean" || action === "submit_clean") {
+      const label = t("Room {n} {done}", { n: r.number, done });
+      const revision = pending[r.number]?.revision ?? r.revision;
+      const sent = await box.act(label, `/v1/properties/${pid}/rooms/${r.number}/action`, { action, revision, ...extra },
+        { quiet: true, onSent: (res) => undoToast(label, res as Undoable, rooms.reload) });
+      if (sent === "queued") {
+        const at = new Date().toISOString();
+        setPending((m) => ({ ...m, [r.number]: action === "start_cleaning" ? { revision: revision + 1, startedAt: at, at } : { revision: revision + 1, done: action, at } }));
+      }
+      rooms.reload();
+      return;
+    }
     try { const res = await post<Undoable>(`/v1/properties/${pid}/rooms/${r.number}/action`, { action, revision: r.revision, ...extra }); undoToast(t("Room {n} {done}", { n: r.number, done }), res, rooms.reload); rooms.reload(); }
     catch (x) { toast(errText(x), true); rooms.reload(); }
   };
@@ -103,6 +132,17 @@ export function CleaningPage() {
       <PageHeader eyebrow={t("Operations")} title={t("Cleaning")} sub={t("Tap Start when you begin and Done when you finish; everyone sees it at once.")}
         actions={<Freshness at={rooms.updatedAt ?? facs.updatedAt} loading={rooms.loading || facs.loading} onRefresh={() => { rooms.reload(); facs.reload(); }} />} />
 
+      {(box.offline || box.count > 0) && (
+        <div className="cleaning-offline mb-3 flex items-center gap-2 rounded-xl bg-amber px-3 py-2 text-[13px] font-semibold text-[#201305]" role="status">
+          {box.offline && <WifiOff className="size-4" />}
+          {box.offline ? t("Offline · {n} waiting to send", { n: box.count }) : t("{n} waiting to send", { n: box.count })}
+        </div>
+      )}
+      {box.problem && <div role="alert" className="mb-3 rounded-xl bg-panel p-4 text-sm">
+        <p>{box.problem}</p>
+        <button className="mr-4 underline" onClick={box.retry}>{t("Retry")}</button>
+        <button className="underline" onClick={box.discard}>{t("Discard action")}</button>
+      </div>}
       <div className="mb-5 grid grid-cols-2 gap-2 xs:grid-cols-4 sm:gap-3">
         <Stat label={t("To clean")} value={toClean.length} tone="text-gold" icon={<BrushCleaning className="size-4" />} />
         <Stat label={t("In progress")} value={inProgress} tone="text-aqua" icon={<Timer className="size-4" />} />

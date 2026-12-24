@@ -31,7 +31,8 @@ async function listRooms(req, res, params) {
     board.stays = await db.all("SELECT s.*, r.number FROM room_stays s JOIN rooms r ON r.id=s.room_id WHERE s.property_id=? AND s.status IN ('confirmed','waiting','in_house') ORDER BY s.arrival_at, r.number", [params.propertyId]);
   }
   if (require("../lib/permissions").can(auth,"payments.view") && board.stays) {
-    board.due = await db.all("SELECT s.id, s.resident, s.status, r.number, SUM(i.amount-i.received) AS due FROM room_stays s JOIN invoices i ON i.stay_id=s.id JOIN rooms r ON r.id=s.room_id WHERE s.property_id=? AND i.status IN ('pending','failed') GROUP BY s.id,s.resident,s.status,r.number ORDER BY due DESC",[params.propertyId]);
+    // Starts from the unpaid invoices (index invoices_open, migration 044), not from every stay the property ever had.
+    board.due = await db.all("SELECT s.id, s.resident, s.status, r.number, SUM(i.amount-i.received) AS due FROM invoices i JOIN room_stays s ON s.id=i.stay_id JOIN rooms r ON r.id=s.room_id WHERE i.property_id=? AND i.status IN ('pending','failed') AND s.property_id=? GROUP BY s.id,s.resident,s.status,r.number ORDER BY due DESC",[params.propertyId,params.propertyId]);
   }
   if (require("../lib/permissions").can(auth,"maintenance.assign")) board.cleaners = await require("../db/turnover").cleaners(params.propertyId);
   res.end(JSON.stringify(board));

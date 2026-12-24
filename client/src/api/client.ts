@@ -53,7 +53,13 @@ type StepUpHandler = () => Promise<boolean>;
 let stepUpHandler: StepUpHandler | null = null;
 export function setStepUpHandler(h: StepUpHandler | null): void { stepUpHandler = h; }
 
-export async function api<T>(method: "GET" | "POST", path: string, body?: unknown, retried = false): Promise<T> {
+export interface ApiOptions {
+  /** Sent as Idempotency-Key: a repeat with the same key is answered with the first answer, not done again. */
+  idempotencyKey?: string;
+  retried?: boolean; // internal: the call was already repeated after a step-up
+}
+
+export async function api<T>(method: "GET" | "POST", path: string, body?: unknown, opts: ApiOptions = {}): Promise<T> {
   const token = getToken();
   let res: Response;
   try {
@@ -63,6 +69,7 @@ export async function api<T>(method: "GET" | "POST", path: string, body?: unknow
         "content-type": "application/json",
         ...(token ? { authorization: "Bearer " + token } : {}),
         ...(getDeviceId() ? { "x-maiki-device": getDeviceId()! } : {}),
+        ...(opts.idempotencyKey ? { "idempotency-key": opts.idempotencyKey } : {}),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
@@ -71,8 +78,8 @@ export async function api<T>(method: "GET" | "POST", path: string, body?: unknow
   }
   let json: unknown = {};
   try { json = await res.json(); } catch { /* empty body */ }
-  if (res.status === 428 && (json as ErrorBody)?.error === "step_up_required" && stepUpHandler && !retried) {
-    if (await stepUpHandler()) return api<T>(method, path, body, true);
+  if (res.status === 428 && (json as ErrorBody)?.error === "step_up_required" && stepUpHandler && !opts.retried) {
+    if (await stepUpHandler()) return api<T>(method, path, body, { ...opts, retried: true });
   }
   if (res.status === 401 && token && !WRONG_ANSWER.has((json as ErrorBody)?.error || "")) {
     setToken(null);

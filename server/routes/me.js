@@ -10,7 +10,65 @@ async function me(req, res) {
   const auth = requireAuth(req, res); if (!auth) return;
   const u = await repo.findUser(auth.sub);
   const prop = u.property_id ? await repo.getProperty(u.property_id) : null;
-  res.end(JSON.stringify({ id: u.id, name: u.name, role: u.role, propertyId: u.property_id, propertyName: prop ? prop.name : null, phone: notify.maskPhone(notify.normalizePhone(u.phone || "")), notifyChannel: u.notify_channel, mfa: (auth.amr || []).includes("otp"), mfaEnrolled: !!(await dbc.get("SELECT 1 AS x FROM user_mfa WHERE user_id = ? AND confirmed = 1", [u.id])), mfaRequiredForRole: require("./auth").MFA_ROLES.includes(u.role), permissions: perms.listFor(u.role, u.property_id), superAdmin: u.role === "admin" && !u.property_id, lang: u.lang === "sw" ? "sw" : "en" }));
+  res.end(JSON.stringify({ id: u.id, name: u.name, role: u.role, propertyId: u.property_id, propertyName: prop ? prop.name : null, phone: notify.maskPhone(notify.normalizePhone(u.phone || "")), notifyChannel: u.notify_channel, mfa: (auth.amr || []).includes("otp"), mfaEnrolled: !!(await dbc.get("SELECT 1 AS x FROM user_mfa WHERE user_id = ? AND confirmed = 1", [u.id])), mfaRequiredForRole: require("./auth").MFA_ROLES.includes(u.role), permissions: perms.listFor(u.role, u.property_id), superAdmin: u.role === "admin" && !u.property_id, lang: u.lang === "sw" ? "sw" : "en", email: u.email ? require("../lib/mailer").mask(u.email) : null, emailVerifiedAt: u.email_verified_at || null, emailCodes: require("../lib/mailer").enabled() }));
+}
+
+// Your email for sign-in codes, the backup for a lost phone. An address counts only once its owner has typed the code
+// sent to it, and adding or removing one needs your password again just before (a stolen session must not be able to
+// add its own address). The previous address, if any, is told when it is replaced.
+const mailer = require("../lib/mailer");
+const emailcodes = require("../lib/emailcodes");
+const stepup = require("../lib/stepup");
+const staffOnly = (req, res) => { const a = requireAuth(req, res); if (a && a.role === "guest") throw new HttpError(403, "forbidden"); return a; };
+// POST /v1/me/email {email}   send a 6-digit code to the new address
+async function setMyEmail(req, res, params, body) {
+  const auth = staffOnly(req, res); if (!auth) return;
+  const email = typeof body.email === "string" ? body.email.trim() : "";
+  if (!mailer.validAddress(email)) throw new HttpError(400, "invalid_request", "enter a valid email address, such as name@example.com");
+  stepup.requireFresh(auth);
+  const u = await repo.findUser(auth.sub);
+  if (u.email && u.email.toLowerCase() === email.toLowerCase()) throw new HttpError(409, "same_email", "that is already your confirmed address");
+  const sent = await emailcodes.issue(u, "verify", email);
+  await repo.audit(auth.sub, "auth.email_code_sent", { purpose: "verify" });
+  res.end(JSON.stringify(sent));
+}
+// POST /v1/me/email/confirm {code}   the address the code went to becomes yours
+async function confirmMyEmail(req, res, params, body) {
+  const auth = staffOnly(req, res); if (!auth) return;
+  const code = typeof body.code === "string" ? body.code.replace(/\s/g, "") : "";
+  const email = /^\d{6}$/.test(code) ? await emailcodes.use(auth.sub, "verify", code) : null;
+  if (!email) {
+    await repo.audit(auth.sub, "auth.email_confirm_failed", {});
+    throw new HttpError(400, "invalid_code", "that code did not work; check the latest email, or ask for a new code");
+  }
+  const u = await repo.findUser(auth.sub);
+  const taken = await dbc.get("SELECT id FROM users WHERE lower(email) = lower(?) AND id <> ?", [email, auth.sub]);
+  if (taken) throw new HttpError(409, "email_in_use", "another account already uses that address; each person needs their own");
+  await dbc.run("UPDATE users SET email = ?, email_verified_at = ? WHERE id = ?", [email, new Date().toISOString(), auth.sub]);
+  await repo.audit(auth.sub, "auth.email_confirmed", { replaced: !!u.email });
+  await notifyChange(u, `Your sign-in email is now ${mailer.mask(email)}`);
+  return me(req, res);
+}
+// POST /v1/me/email/remove
+async function removeMyEmail(req, res) {
+  const auth = staffOnly(req, res); if (!auth) return;
+  stepup.requireFresh(auth);
+  const u = await repo.findUser(auth.sub);
+  if (!u.email) throw new HttpError(409, "no_email", "there is no email on this account");
+  await dbc.run("UPDATE users SET email = NULL, email_verified_at = NULL WHERE id = ?", [auth.sub]);
+  await dbc.run("DELETE FROM email_codes WHERE user_id = ? AND used_at IS NULL", [auth.sub]);
+  await repo.audit(auth.sub, "auth.email_removed", {});
+  await notifyChange(u, "Your sign-in email was removed");
+  return me(req, res);
+}
+/** In the inbox, and by email to the address that was there before (best effort: the change is already made). */
+async function notifyChange(u, title) {
+  const body = "Emailed sign-in codes are the backup for a lost phone. If you did not make this change, tell your admin now.";
+  await require("../lib/tenant").system(() => require("../lib/inbox").add([u.id], { propertyId: u.property_id, kind: "security", title, body }));
+  if (u.email && mailer.enabled()) {
+    mailer.send({ to: u.email, subject: "Your Maiki OS sign-in email was changed", text: `${title}.\n\n${body}\n` })
+      .catch((e) => console.warn(`[email] notice to ${mailer.mask(u.email)} not sent: ${e.message}`));
+  }
 }
 async function setMyNotifications(req, res, params, body) {
   const auth = requireAuth(req, res); if (!auth) return;
@@ -36,6 +94,12 @@ async function runNotifications(req, res) {
   const auth = requireAuth(req, res); if (!auth) return;
   if (!perms.requirePerm(auth, res, "alerts.manage")) return;
   res.end(JSON.stringify(await notify.deliverDue({})));
+}
+// GET /v1/admin/backups   are the backups healthy? (super admin only)
+async function backups(req, res) {
+  const auth = requireAuth(req, res); if (!auth) return;
+  if (!require("../lib/scope").isSuper(auth)) throw new HttpError(403, "forbidden", "only the super admin sees the backups");
+  res.end(JSON.stringify(await require("../lib/backupStatus").read()));
 }
 // GET /v1/me/inbox[?unread=1]   your newest in-app messages and how many are unread
 async function myInbox(req, res) {
@@ -98,4 +162,4 @@ async function removePush(req, res, params, body) {
   res.end(JSON.stringify({ ok: true, removed: n, devices: await wp.count(auth.sub) }));
 }
 
-module.exports = { myPush, addPush, removePush, setMyLang, me, setMyNotifications, listNotifications, runNotifications, myInbox, readInbox };
+module.exports = { setMyEmail, confirmMyEmail, removeMyEmail, backups, myPush, addPush, removePush, setMyLang, me, setMyNotifications, listNotifications, runNotifications, myInbox, readInbox };

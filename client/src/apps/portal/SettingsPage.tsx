@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
-import { BellRing, KeyRound, Languages, LogOut, ShieldCheck, SunMoon, Waves } from "lucide-react";
+import { BellRing, KeyRound, Languages, LogOut, Mail, ShieldCheck, SunMoon, Waves } from "lucide-react";
 import { errText, get, post, setToken } from "../../api/client";
-import type { MfaConfirmResult, MfaEnrollment, Me, NotifyChannel } from "../../api/types";
+import type { EmailCodeSent, MfaConfirmResult, MfaEnrollment, Me, NotifyChannel } from "../../api/types";
 import { AuthenticatorKey } from "../../auth/LoginScreen";
 import { useToast } from "../../components/toast";
 import { AsyncButton, Button, Card, Input, Label, LoadError, Loading, PageHeader, RecoveryCodes, Select } from "../../components/ui";
@@ -39,6 +39,7 @@ export function SettingsPage() {
         <Card>
           <CardTitle icon={<ShieldCheck className="size-4" />}>Two-step sign-in</CardTitle>
           <MfaSetup me={me} />
+          <SignInEmail me={me} onSaved={r.reload} />
         </Card>
         <Card>
           <CardTitle icon={<KeyRound className="size-4" />}>Password</CardTitle>
@@ -89,6 +90,54 @@ function SignOutEverywhere() {
       >
         <LogOut className="size-4" />Sign out all my devices
       </AsyncButton>
+    </div>
+  );
+}
+
+/** The lost-phone backup: an email address, confirmed with a code, that can receive a sign-in code. */
+function SignInEmail({ me, onSaved }: { me: Me; onSaved: () => void }) {
+  const toast = useToast();
+  const [email, setEmail] = useState("");
+  const [code, setCode] = useState("");
+  const [sent, setSent] = useState<EmailCodeSent | null>(null);
+  return (
+    <div className="signin-email mt-5 border-t border-edge/[0.07] pt-5">
+      <div className="mb-1 flex items-center gap-2 text-sm font-semibold"><Mail className="size-3.5 text-gold" aria-hidden />Email for a lost phone</div>
+      {me.email
+        ? <p className="text-sm"><b className="text-green">Confirmed: </b><span className="email-current">{me.email}</span>. If you lose your phone, sign in with a code sent here.</p>
+        : <p className="text-sm text-mute">Add your own email. If you lose your phone, you can sign in with a code sent there, as well as with a recovery code.</p>}
+      {!me.emailCodes ? (
+        <p className="mt-2 text-[13px] text-amber-soft">This server cannot send email yet. Your admin sets it up.</p>
+      ) : sent ? (
+        <>
+          <p className="mt-2 text-sm" role="status">We sent a 6-digit code to {sent.to}. Type it here within {Math.round(sent.expiresInSec / 60)} minutes.</p>
+          <Input id="s-email-code" className="mt-2 font-mono tracking-widest" placeholder="6-digit code" inputMode="numeric" autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value)} />
+          <div className="mt-2.5 flex flex-wrap gap-2">
+            <AsyncButton size="sm" onClick={async () => {
+              try { await post("/v1/me/email/confirm", { code: code.trim() }); toast("Email confirmed"); setSent(null); setCode(""); setEmail(""); onSaved(); }
+              catch (x) { toast(errText(x), true); }
+            }}>Confirm</AsyncButton>
+            <Button size="sm" variant="ghost" onClick={() => { setSent(null); setCode(""); }}>Cancel</Button>
+          </div>
+        </>
+      ) : (
+        <>
+          <Label htmlFor="s-email">{me.email ? "Change to" : "Email address"}</Label>
+          <Input id="s-email" type="email" autoComplete="email" placeholder="name@example.com" value={email} onChange={(e) => setEmail(e.target.value)} />
+          <div className="mt-2.5 flex flex-wrap gap-2">
+            <AsyncButton size="sm" disabled={!email.trim()} onClick={async () => {
+              try { setSent(await post<EmailCodeSent>("/v1/me/email", { email: email.trim() })); }
+              catch (x) { toast(errText(x), true); }
+            }}>Send code</AsyncButton>
+            {me.email && (
+              <AsyncButton size="sm" variant="ghost" onClick={async () => {
+                try { await post("/v1/me/email/remove"); toast("Email removed"); onSaved(); }
+                catch (x) { toast(errText(x), true); }
+              }}>Remove</AsyncButton>
+            )}
+          </div>
+        </>
+      )}
     </div>
   );
 }

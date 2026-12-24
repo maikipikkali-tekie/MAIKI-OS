@@ -1,4 +1,5 @@
-// Sign-in: password (+ authenticator-app code for staff), lockout, recovery codes, forgotten passwords.
+// Sign-in: password (+ authenticator-app code for staff), lockout, recovery codes, emailed codes for a lost phone,
+// forgotten passwords.
 const crypto = require("crypto");
 const db = require("../db/connection");
 const repo = require("../db/repository");
@@ -13,6 +14,8 @@ const userstate = require("../lib/userstate");
 const stepup = require("../lib/stepup");
 const passwords = require("../lib/passwords");
 const tenant = require("../lib/tenant");
+const mailer = require("../lib/mailer");
+const emailcodes = require("../lib/emailcodes");
 
 const MFA_ROLES = (process.env.MAIKI_MFA_ROLES || "manager,admin,technician").split(",");
 const MAX_FAILS = Number(process.env.MAIKI_MAX_FAILED_LOGINS || 5);
@@ -100,7 +103,8 @@ async function login(req, res, params, body) {
   if (enrolled) {
     // Password is right, but the account is not signed in until the authenticator code is checked.
     const challenge = issueToken({ sub: u.id, role: u.role, propertyId: u.property_id, kind: "mfa", expiresInSec: 300, tv: u.token_version });
-    return send(res, 200, { mfaRequired: true, challenge });
+    // emailCode: this person can ask for a code by email instead (a confirmed address, and a server that can send).
+    return send(res, 200, { mfaRequired: true, challenge, ...(u.email && mailer.enabled() ? { emailCode: true } : {}) });
   }
   if (MFA_ROLES.includes(u.role)) {
     const setupToken = issueToken({ sub: u.id, role: u.role, propertyId: u.property_id, kind: "mfa_setup", expiresInSec: 600, tv: u.token_version });
@@ -123,7 +127,17 @@ async function halfSignedIn(token, kind) {
   return u;
 }
 
-// POST /v1/auth/mfa/verify {challenge, code}  (code = 6-digit app code OR a recovery code)
+// POST /v1/auth/mfa/email {challenge}   Lost phone: email an 8-digit sign-in code to the person's confirmed address.
+// Only after the password was right (the challenge proves it). Limited to 1 a minute and 5 an hour per person.
+async function mfaEmail(req, res, params, body) {
+  const u = await halfSignedIn(body.challenge, "mfa");
+  if (!u.email) throw new HttpError(409, "no_email", "this account has no confirmed email; use a recovery code, or ask your admin");
+  const sent = await emailcodes.issue(u, "signin", u.email);
+  await repo.audit(u.id, "auth.email_code_sent", { purpose: "signin" });
+  send(res, 200, sent);
+}
+
+// POST /v1/auth/mfa/verify {challenge, code}  (code = 6-digit app code, a recovery code, or an 8-digit emailed code)
 async function mfaVerify(req, res, params, body) {
   const u = await halfSignedIn(body.challenge, "mfa");
   const mfa = await mfaRow(u.id);
@@ -138,13 +152,19 @@ async function mfaVerify(req, res, params, body) {
   } else if (/^[0-9a-f]{5}-[0-9a-f]{5}$/i.test(code)) {
     const r = await db.run("UPDATE mfa_recovery_codes SET used_at = ? WHERE user_id = ? AND code_hash = ? AND used_at IS NULL", [new Date().toISOString(), u.id, S.sha256(code.toLowerCase())]);
     if (r.changes === 1) used = "recovery";
+  } else if (/^\d{8}$/.test(code)) {
+    if (await emailcodes.use(u.id, "signin", code)) used = "email";
   }
   if (!used) { await recordFailure(u, "bad_mfa_code"); throw bad(); }
   await refuseIfLocked(await repo.findUser(u.id)); // locked by other guesses while this one was being checked
   await clearFailures(u.id);
   await repo.audit(u.id, "auth.login", { mfa: used });
+  if (used === "email") {
+    await tenant.system(() => require("../lib/inbox").add([u.id], { propertyId: u.property_id, kind: "security", title: "You signed in with an emailed code",
+      body: "Lost your phone? Ask your admin to reset your authenticator, then set it up on your new phone. If this was not you, change your password and tell your admin now." }));
+  }
   const left = used === "recovery" ? Number((await db.get("SELECT COUNT(*) AS c FROM mfa_recovery_codes WHERE user_id = ? AND used_at IS NULL", [u.id])).c) : undefined;
-  send(res, 200, { token: session(u, ["pwd", "otp"]), role: u.role, name: u.name, mustChangePassword: Number(u.must_change_password) === 1, ...(left !== undefined ? { recoveryCodesLeft: left } : {}) });
+  send(res, 200, { token: session(u, used === "email" ? ["pwd", "email"] : ["pwd", "otp"]), role: u.role, name: u.name, mustChangePassword: Number(u.must_change_password) === 1, ...(left !== undefined ? { recoveryCodesLeft: left } : {}) });
 }
 
 // Who is enrolling? Either a setup token from login (first time) or a normal session (adding MFA voluntarily).
@@ -367,4 +387,4 @@ async function devUsers(req, res) {
   send(res, 200, { users: rows });
 }
 
-module.exports = { recover, tempExpiry, rememberOldPassword, stepUp, signoutAll, devUsers, refresh, login, mfaVerify, mfaEnroll, mfaConfirm, changePassword, adminResetMfa, adminResetPassword, ensureCredentials, MFA_ROLES };
+module.exports = { mfaEmail, recover, tempExpiry, rememberOldPassword, stepUp, signoutAll, devUsers, refresh, login, mfaVerify, mfaEnroll, mfaConfirm, changePassword, adminResetMfa, adminResetPassword, ensureCredentials, MFA_ROLES };

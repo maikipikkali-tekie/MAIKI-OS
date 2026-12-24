@@ -19,12 +19,18 @@ async function record(roomId,action,actor,at=iso(Date.now()),minutes=null){
 
 async function report(pid,range,finance){
   const now=Date.now(),start=iso(range.start),end=iso(range.end);
-  // One carry-in state per unit plus all changes during the requested period.
-  const changes=await db.all(`SELECT a.*,r.shared_room,r.number,u.name AS staff FROM room_activity a
+  // One carry-in state per unit (its last change before the period: one index step per unit, however long the
+  // history) plus all changes during the requested period.
+  const changes=await db.all(`SELECT a.*,r.shared_room,r.number,u.name AS staff FROM rooms r
+    JOIN room_activity a ON a.room_id=r.id AND a.revision=(
+      SELECT b.revision FROM room_activity b WHERE b.room_id=r.id AND b.at<? ORDER BY b.revision DESC LIMIT 1)
+    LEFT JOIN users u ON u.id=a.actor
+    WHERE r.property_id=? AND a.property_id=?
+    UNION ALL
+    SELECT a.*,r.shared_room,r.number,u.name AS staff FROM room_activity a
     JOIN rooms r ON r.id=a.room_id LEFT JOIN users u ON u.id=a.actor
-    WHERE a.property_id=? AND a.at<? AND (a.at>=? OR a.revision=(
-      SELECT MAX(b.revision) FROM room_activity b WHERE b.property_id=a.property_id AND b.room_id=a.room_id AND b.at<?))
-    ORDER BY a.at,a.revision`,[pid,end,start,start]);
+    WHERE a.property_id=? AND a.at>=? AND a.at<?
+    ORDER BY at,revision`,[start,pid,pid,pid,start,end]);
   const daily=[],units=new Map(),workers=new Map(),turns=[];
   let index=0;
   for(let t=range.start;t<range.end;t+=DAY){

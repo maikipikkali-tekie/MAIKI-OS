@@ -27,6 +27,11 @@ export interface Me {
   mfa: boolean;
   mfaEnrolled: boolean;
   mfaRequiredForRole: boolean;
+  /** Your confirmed email for sign-in codes (masked: j***@example.com), or null. */
+  email: string | null;
+  emailVerifiedAt: string | null;
+  /** Can this server send email? Off until the admin sets up SMTP. */
+  emailCodes: boolean;
   /** What this person's role may do right now (server/lib/permissions.js). The server checks every call anyway. */
   permissions: Permission[];
   /** Admin with no property: oversees every property and holds the system-wide powers. */
@@ -377,9 +382,18 @@ export interface SignInResult {
   mustChangePassword?: boolean;
   mfaRequired?: boolean;
   challenge?: string;
+  /** Lost phone: this person can ask for a sign-in code by email instead (POST /v1/auth/mfa/email). */
+  emailCode?: boolean;
   mfaSetupRequired?: boolean;
   setupToken?: string;
   recoveryCodesLeft?: number;
+}
+
+/** Where an emailed code went (masked), and for how long it works. */
+export interface EmailCodeSent {
+  sent: true;
+  to: string;
+  expiresInSec: number;
 }
 
 export interface MfaEnrollment {

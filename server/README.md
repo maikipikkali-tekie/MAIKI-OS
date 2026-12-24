@@ -8,9 +8,10 @@ Run commands from the repository root (see the root README). From this folder:
 ```
 npm start          # API on http://localhost:4000 (and the built web apps, if client/dist exists)
 npm run dev        # API in demo mode with sample tickets
-npm test           # 1369 API checks on throwaway databases (SQLite)
+npm test           # 1600 API checks on throwaway databases (SQLite)
 npm run test:pg    # the same checks on a real PostgreSQL server
-npm run test:ui    # 232 browser checks (build the client first; needs Playwright + Chromium)
+npm run test:ui    # 244 browser checks (build the client first; needs Playwright + Chromium)
+npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (build the client first)
 ```
 `MAIKI_DEV_LOGIN=1` lets anyone sign in with just a user ID. Demos and tests only, never on a real server.
 
@@ -40,6 +41,11 @@ npm run test:ui    # 232 browser checks (build the client first; needs Playwrigh
 | `WA_PHONE_ID`, `WA_TOKEN`, `WA_TEMPLATE`, `WA_LANG`, `WA_BASE_URL` | WhatsApp Cloud API (needs an approved template with one body variable) | template `maiki_ticket_alert` |
 | `MAIKI_NOTIFY_INTERVAL_MS` | alert delivery cycle | 15000 |
 | `MAIKI_TEMP_PASSWORD_DAYS` | how long a temporary password from an admin works (first-boot passwords do not expire) | 7 |
+| `MAIKI_SMTP_HOST` / `MAIKI_SMTP_PORT` / `MAIKI_SMTP_SECURE` | the mail server for emailed sign-in codes (lost phone); `starttls` or `tls`, certificate checked. `none` works only to this machine itself | off / 587 / starttls |
+| `MAIKI_SMTP_USER` / `MAIKI_SMTP_PASSWORD` / `MAIKI_MAIL_FROM` | the sending mailbox, and the address people see. The password is sent only over TLS | |
+| `MAIKI_PAYMENT_SITES` | mobile-money adapters per property: M-Pesa Daraja and Airtel Money, **sandbox only** (`docs/commissioning.md`) | none: the simulator on development servers |
+| `MAIKI_PAYMENTS_SANDBOX` | `1` lets a production-mode staging box use those sandboxes. Never on the live server | off |
+| `MAIKI_PAYMENT_CHECK_MS` / `MAIKI_PAYMENT_TIMEOUT_MIN` | how often waiting payments are checked, and when one counts as timed out | 10000 / 15 |
 | `MAIKI_STEPUP_SECONDS` | how long a password / code check counts as "fresh" for dangerous admin actions | 300 |
 | `MAIKI_WEBHOOK_WINDOW_MS` | how old a signed payment callback may be | 300000 |
 | `MAIKI_PAYMENT_SIMULATOR` | `0` stops the built-in M-Pesa / Airtel simulator from sending its own callback after a payment starts | on |
@@ -311,7 +317,7 @@ The pg driver path (`pg` package, TLS, SCRAM) is the one thing I could not run h
 - Rate limits and guest-code attempt counters live in memory (reset on restart; per process).
 - Real SMS/WhatsApp delivery is tested against mock providers only. You need provider accounts, an approved WhatsApp template, and a live test.
 - The sign-in token is kept in the tab's `sessionStorage` (gone when the tab closes), not in an HttpOnly cookie; the strict content policy is what keeps scripts away from it.
-- Technician offline mode saves actions (note, status, resolve) and re-sends them; if someone else changed the ticket meanwhile, the server may refuse the replay and the app says so. It does not sync a full offline copy of the database.
+- Offline mode (technician app, and Start / Done on the Cleaning page) keeps actions and photos on the device (IndexedDB) and sends them when the signal is back. Each carries an `Idempotency-Key`, so an action whose reply was lost is answered, not done twice. If someone else changed the ticket or room meanwhile, the server may refuse it and the app offers Retry or Discard. Only the technician app opens with no signal; the portal's Cleaning page works offline while it stays open. There is no full offline copy of the database. See `docs/phase-15.md`.
 - A property that loses internet cannot reach the central service desk until the link returns (local work continues). Edge-to-cloud sync is not built.
 - Energy readings are simulated; no inverter or meter protocol (Modbus, SunSpec, vendor clouds) is connected yet, and load and room switching changes Maiki's records only, not real relays.
 - Not built: on-call rotations and business-hours deadlines, hash-chained audit log, per-tenant encryption keys, data-retention purge, payment webhook source verification beyond the HMAC already there, listing/inviting users (accounts are seeded).

@@ -9,6 +9,8 @@ const repo = require("../db/repository");
 const { simulateStkPush, verifySignature } = require("../lib/provider");
 const { requireAuth, issueGuestToken } = require("../lib/auth");
 const perms = require("../lib/permissions");
+const mobile = require("../lib/payments");
+const { normalizePhone } = require("../lib/phone");
 
 // POST /v1/properties/:propertyId/invoices
 async function createInvoice(req, res, params, body) {
@@ -87,9 +89,16 @@ async function payInvoice(req, res, params, body) {
     return res.end(JSON.stringify({ error: "invalid_request", detail: "provider or phoneNumber invalid" }));
   }
 
-  // No live outbound adapter is installed. Do not let a demo callback settle a real stay.
-  if (process.env.NODE_ENV==="production")
-    throw new HttpError(503,"provider_unavailable","Live mobile collection is not connected");
+  // The property's adapter (lib/payments/config.js): the simulator on a development server, a provider's sandbox
+  // where one is set up, or none. A production server has no live adapter in this version, and the simulator never
+  // runs there, so a demo callback can never settle a real stay.
+  const adapter = mobile.config.adapterFor(invoice.property_id, provider);
+  if (!adapter) throw new HttpError(503,"provider_unavailable","Live mobile collection is not connected");
+  const phone = normalizePhone(String(phoneNumber));
+  if (adapter.kind === "sandbox") {
+    if (!phone || !/^\+254[17]\d{8}$/.test(phone)) throw new HttpError(400,"invalid_request","enter a Kenyan mobile number, such as 0712 345 678");
+    if (provider === "mpesa" && !Number.isInteger(Number(invoice.amount))) throw new HttpError(400,"whole_shillings","M-Pesa takes whole shillings: this bill has cents");
+  }
   const initiatedBy = auth.role === "guest" ? "guest_self_service" : auth.sub;
   const attemptId = await db.atomic(async()=>{
     const current=await finance.lockedInvoice(invoice.id);
@@ -97,7 +106,20 @@ async function payInvoice(req, res, params, body) {
       finance.conflict("Invoice settled, partially collected or awaiting confirmation");
     return repo.createPaymentAttempt({invoiceId: invoice.id, provider, phoneLast4: phoneNumber.slice(-4), initiatedBy});
   });
-  await repo.audit(initiatedBy, "payment.initiate", { invoiceId: invoice.id, attemptId, provider });
+  await repo.audit(initiatedBy, "payment.initiate", { invoiceId: invoice.id, attemptId, provider, adapter: adapter.kind === "sandbox" ? adapter.adapter.name : "simulator" });
+
+  if (adapter.kind === "sandbox") {
+    try { await mobile.start(adapter, { attemptId, invoice, phone }); }
+    catch (e) {
+      // The prompt never reached the phone: nothing is waiting, so the bill is free to be paid again.
+      await db.run("UPDATE payment_attempts SET status = 'failed', adapter = ?, result_desc = ? WHERE id = ? AND status = 'initiated'", [adapter.adapter.name, String(e.message).slice(0, 160), attemptId]);
+      await db.run("UPDATE invoices SET status = 'failed' WHERE id = ? AND status = 'pending' AND received = 0", [invoice.id]);
+      await repo.audit("system", "payment.start_refused", { attemptId, provider, why: String(e.message).slice(0, 160) });
+      throw new HttpError(502, "provider_refused", "the payment could not be started; try again, or take the payment another way");
+    }
+    res.statusCode = 202;
+    return res.end(JSON.stringify({ paymentAttemptId: attemptId, status: "pending" }));
+  }
 
   const providerKey = provider === "mpesa" ? "mpesa" : "airtel";
   const secret = await repo.getPropertySecret(invoice.property_id, providerKey);
@@ -207,6 +229,29 @@ function webhookHandler(provider) {
   };
 }
 
+// POST /v1/webhooks/mpesa/:propertyId/:token, /v1/webhooks/airtel/:propertyId/:token   A sandbox provider's callback.
+// Only a hint: lib/payments asks the provider itself before anything is settled. A wrong address is "not found".
+function sandboxCallback(providerKey) {
+  return async (req, res, params, body) => {
+    const pid = String(params.propertyId || "").slice(0, 60);
+    const r = await tenant.narrow(pid, () => mobile.callback(pid, providerKey, params.token, body));
+    res.statusCode = r.status;
+    res.end(JSON.stringify(r.body || { error: "not_found" }));
+  };
+}
+
+// GET /v1/properties/:propertyId/payments/reconciliation   the adapters and the latest runs
+// POST the same                                         run it now
+async function reconciliation(req, res, params) {
+  const auth = requireAuth(req, res);
+  if (!auth) return;
+  if (!perms.requirePerm(auth, res, "payments.view")) return;
+  if (!scope.canReach(auth, params.propertyId)) throw new HttpError(404, "not_found");
+  const rec = require("../lib/payments/reconcile");
+  const run = req.method === "POST" ? await rec.run(params.propertyId, auth.sub) : undefined;
+  res.end(JSON.stringify({ adapters: mobile.config.describe(params.propertyId), runs: await rec.recent(params.propertyId), ...(run ? { run } : {}) }));
+}
+
 // GET /v1/properties/:propertyId/transactions
 async function listTransactions(req, res, params) {
   const auth = requireAuth(req, res);
@@ -217,4 +262,4 @@ async function listTransactions(req, res, params) {
   res.end(JSON.stringify({ transactions }));
 }
 
-module.exports = { createInvoice, getInvoice, payInvoice, webhookHandler, listTransactions };
+module.exports = { createInvoice, getInvoice, payInvoice, webhookHandler, sandboxCallback, reconciliation, listTransactions };

@@ -18,6 +18,7 @@ const PROPERTY_TABLES = new Set(["properties", "property_secrets", "invoices", "
   "desk_requests",
   "cleaning_breaks",
   "allocation_queue",
+  "payment_reconciliations",
   "room_key_tasks",
   "room_activity",
   "maintenance_requests", "tickets", "room_types", "facilities", "support_teams", "dispatches", "inbox", "guest_requests", "maintenance_schedules",
@@ -33,6 +34,7 @@ const READ_FILTER = {
   desk_requests: "maiki_can(property_id)",
   cleaning_breaks: "maiki_can(property_id)",
   allocation_queue: "maiki_can(property_id)",
+  payment_reconciliations: "maiki_can(property_id)",
   room_key_tasks: "maiki_can(property_id)",
   stay_entries: "maiki_can(property_id)", finance_closes: "maiki_can(property_id)",
   residents: "maiki_can(property_id)", academic_terms: "maiki_can(property_id)",
@@ -113,11 +115,15 @@ if (DRIVER === "sqlite") {
   const DB_PATH = process.env.SQLITE_PATH || path.join(__dirname, "maiki.db");
   const isNew = !fs.existsSync(DB_PATH);
   const raw = new DatabaseSync(DB_PATH);
-  // Disposable fixture files only. Keep process-restart tests file-backed.
+  // Write-ahead log on every file database. The driver is synchronous, so each commit blocks the server:
+  // the default rollback journal costs about 9 ms a write on Windows, WAL with FULL sync about 2.5 ms,
+  // and a commit still survives a power cut. Backups use VACUUM INTO, which reads a consistent snapshot.
+  if (DB_PATH !== ":memory:") raw.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
+  // Disposable fixture files only: they may lose their last commits on a power cut. Keep process-restart tests file-backed.
   if(process.env.MAIKI_TEST_FIXTURE==="1" && process.env.NODE_ENV!=="production" &&
      path.dirname(path.dirname(DB_PATH))===require("node:os").tmpdir() &&
      /^maiki-test-[a-z0-9]+$/i.test(path.basename(path.dirname(DB_PATH))) && path.basename(DB_PATH)==="fixture.db"){
-    raw.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;");
+    raw.exec("PRAGMA synchronous=NORMAL;");
   }
   raw.exec("PRAGMA foreign_keys = ON;");
   // Another process (a backup, a test tool, a second server) can hold the file for a moment: wait for it rather than fail.
@@ -206,12 +212,22 @@ if (DRIVER === "sqlite") {
     if (process.env.MAIKI_PG_MINI === "1") ({ Pool } = require("./pgmini"));
     else throw new Error("DB_DRIVER=postgres requires the 'pg' package. Run `npm install pg` on the server this is deployed to.");
   }
-  const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+  // Limits, so one slow query or a stuck transaction can't hold the database (0 turns a limit off; a bad value keeps the default).
+  const ms = (name, def) => { const n = Number(process.env[name]); return Number.isInteger(n) && n >= 0 ? n : def; };
+  const pool = new Pool({
+    connectionString: process.env.DATABASE_URL,
+    max: ms("PG_POOL_MAX", 10) || 10,                                        // connections open at once
+    connectionTimeoutMillis: ms("PG_CONNECT_TIMEOUT_MS", 10000),             // give up waiting for a connection
+    idleTimeoutMillis: ms("PG_IDLE_TIMEOUT_MS", 30000),                      // close a connection left unused
+  });
+  // Set on each new connection (sent first, so it runs before any query on it): the database stops a query running
+  // longer than this, and ends a transaction left open and idle.
+  const limits = `SET statement_timeout = ${ms("PG_STATEMENT_TIMEOUT_MS", 30000)}; SET idle_in_transaction_session_timeout = ${ms("PG_IDLE_IN_TX_TIMEOUT_MS", 60000)}`;
   // The database dropped a connection (a restart, say). The pool replaces it and a query in progress fails by itself;
   // without these handlers Node would stop the whole app. One is needed for idle connections, one for those in use.
   if (pool.on) {
     pool.on("error", (e) => console.warn(`[db] connection lost: ${e.message}`));
-    pool.on("connect", (client) => client.on("error", () => {}));
+    pool.on("connect", (client) => { client.on("error", () => {}); client.query(limits).catch((e) => console.warn(`[db] could not set limits: ${e.message}`)); });
   }
 
   // Postgres uses $1, $2... placeholders; sqlite uses ?. Repository code

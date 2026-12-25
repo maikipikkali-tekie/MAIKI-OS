@@ -69,6 +69,35 @@ function stripWebp(buf) {
   return Buffer.concat([head, body]);
 }
 
+// Decompression bombs: a 3 MB file can claim 50,000 x 50,000 pixels and freeze the phone or tablet that opens
+// it. Read the size the picture declares in its header and refuse anything no phone camera takes.
+const MAX_SIDE = 12000, MAX_PIXELS = 50e6; // 50 megapixels; phones shrink photos to ~2-12 MP before sending
+/** The width and height a picture declares, or null when its header doesn't say (a browser can't draw those either). */
+function dimensions(buf, mime) {
+  try {
+    if (mime === "image/png") return buf.toString("latin1", 12, 16) === "IHDR" ? { w: buf.readUInt32BE(16), h: buf.readUInt32BE(20) } : null;
+    if (mime === "image/jpeg") {
+      let i = 2;
+      while (i + 9 <= buf.length && buf[i] === 0xff) {
+        const m = buf[i + 1];
+        if (m === 0xd8 || m === 0x01 || (m >= 0xd0 && m <= 0xd7)) { i += 2; continue; }
+        if (m === 0xda) return null;
+        // Start-of-frame markers (C0-CF, except C4 Huffman, C8 reserved, CC arithmetic tables) carry the size.
+        if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return { h: buf.readUInt16BE(i + 5), w: buf.readUInt16BE(i + 7) };
+        i += 2 + buf.readUInt16BE(i + 2);
+      }
+      return null;
+    }
+    if (mime === "image/webp") {
+      const kind = buf.toString("latin1", 12, 16);
+      if (kind === "VP8X") return { w: buf.readUIntLE(24, 3) + 1, h: buf.readUIntLE(27, 3) + 1 };
+      if (kind === "VP8 ") return { w: buf.readUInt16LE(26) & 0x3fff, h: buf.readUInt16LE(28) & 0x3fff };
+      if (kind === "VP8L") { const v = buf.readUInt32LE(21); return { w: (v & 0x3fff) + 1, h: ((v >>> 14) & 0x3fff) + 1 }; }
+    }
+  } catch { /* header cut short */ }
+  return null;
+}
+
 /** Takes "data:image/jpeg;base64,..." or bare base64; returns { mime, data (Buffer), size, sha256 }. */
 function parse(image) {
   if (typeof image !== "string" || !image) throw new HttpError(400, "invalid_request", "image is required");
@@ -80,7 +109,10 @@ function parse(image) {
   const mime = sniff(buf);
   if (!mime) throw new HttpError(415, "unsupported_image", "send a JPEG, PNG or WebP photo");
   buf = mime === "image/jpeg" ? stripJpeg(buf) : mime === "image/png" ? stripPng(buf) : stripWebp(buf);
+  const d = dimensions(buf, mime);
+  if (d && (!d.w || !d.h || d.w > MAX_SIDE || d.h > MAX_SIDE || d.w * d.h > MAX_PIXELS))
+    throw new HttpError(400, "image_too_large", "the picture's size is not one a phone camera takes; take or send the photo again");
   return { mime, data: buf, size: buf.length, sha256: crypto.createHash("sha256").update(buf).digest("hex") };
 }
 
-module.exports = { parse, sniff, MAX_BYTES, MAX_BODY };
+module.exports = { parse, sniff, dimensions, MAX_BYTES, MAX_BODY, MAX_SIDE, MAX_PIXELS };

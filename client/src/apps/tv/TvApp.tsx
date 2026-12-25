@@ -211,7 +211,7 @@ function Player({ screenKey, onUnpaired }: { screenKey: string; onUnpaired: () =
   return (
     <div className={`tv-root ${idle ? "tv-idle" : ""}`} data-screen={state?.screen.id || ""} data-channel={channelId || ""} onClick={() => { setSound(true); setWelcome(false); }}>
       <video ref={video} className={`tv-video ${cur && !cur.image && !failed ? "" : "hidden"}`} playsInline autoPlay muted
-        onError={() => setFailed(cur ? cur.title : "")} onEnded={() => setNow(Date.now())} data-entry={cur ? cur.mediaId : ""} />
+        onError={() => setFailed(cur ? cur.title : "")} onEnded={() => setNow(Date.now())} data-entry={cur && !cur.image ? cur.mediaId : ""} />
       {cur?.image && media && <img className="tv-picture" src={media.url} alt={cur.title} data-entry={cur.mediaId} />}
       {(!cur || failed) && (
         <div className="tv-card">

@@ -153,6 +153,8 @@ const untilQueued = async (page, owner, n, ms = 15000) => { const t0 = Date.now(
   // Kiswahili on the guest's phone
   await g.click(".lang-switch"); await g.waitForSelector("text=Ukaaji wako");
   T("the guest switches the page to Swahili", (await g.locator("button:has-text('Msaada')").count()) === 1 && (await g.evaluate(() => document.documentElement.lang)) === "sw");
+  await g.click(".tabs button:has-text('Chumba changu')"); await g.waitForSelector("button:has-text('Tuma kwa mapokezi')");
+  T("the Reception card speaks Kiswahili too", (await g.locator("select[aria-label='Ombi kwa mapokezi'] option[value=extension]").innerText()) === "Omba kuondoka baadaye" && (await g.locator("button:has-text('Tuma kwa mapokezi')").count()) === 1 && (await g.locator("text=Mapokezi lazima wathibitishe").count()) === 1);
   await g.click(".lang-switch"); await g.waitForSelector("text=Your stay");
   T("and back to English", (await g.locator("button:has-text('Help')").count()) === 1);
 
@@ -319,6 +321,9 @@ const untilQueued = async (page, owner, n, ms = 15000) => { const t0 = Date.now(
   await tp.click(".lang-choice [data-lang=sw]"); await tp.waitForSelector("text=Usalama wa akaunti");
   await tp.waitForTimeout(300);
   T("the language changed on the account page is saved on the account", (await api("GET", "/v1/me", null, techTok)).j.lang === "sw" && (await tp.evaluate(() => location.hash)) === "#/account");
+  await tp.click(".acct-password"); await tp.waitForSelector("h2:has-text('Badilisha nenosiri')");
+  T("the password screen speaks Kiswahili too", (await tp.locator("label[for=cur]").innerText()) === "Nenosiri la sasa" && (await tp.locator("label[for=nw]").innerText()) === "Nenosiri jipya" && (await tp.locator("button:has-text('Hifadhi')").count()) === 1);
+  await tp.click("button:has-text('Ghairi')"); await tp.waitForSelector("text=Usalama wa akaunti");
   await tp.click(".lang-choice [data-lang=en]"); await tp.waitForSelector("text=Account safety");
   await tp.waitForTimeout(300);
   await tp.click(".acct-password"); await tp.waitForSelector("h2:has-text('Change password')");
@@ -815,6 +820,11 @@ const untilQueued = async (page, owner, n, ms = 15000) => { const t0 = Date.now(
   await ad.goto(BASE + "/#/audit"); await ad.waitForSelector("#audit-verify");
   await ad.click("#audit-verify"); await ad.waitForSelector(".audit-verify-result");
   T("'Verify integrity' confirms the audit trail is untouched", (await ad.locator(".audit-verify-result[data-ok='1']:has-text('Intact')").count()) === 1);
+  // checking against the daily fingerprint email: one that doesn't match is shown as a rewrite
+  await ad.click("#audit-anchor-toggle"); await ad.fill("#audit-anchor-seq", "1"); await ad.fill("#audit-anchor-hash", "0".repeat(64));
+  await ad.click("#audit-verify"); await ad.waitForSelector(".audit-verify-result[data-ok='0'] .audit-anchor-bad");
+  T("an emailed fingerprint that doesn't match is reported, not 'Intact'", /Does not match the email for entry #1/.test(await ad.locator(".audit-anchor-bad").innerText()));
+  await ad.click("#audit-anchor-toggle");
   // a second admin with a real password and authenticator (demo sign-ins skip the step-up)
   const made = (await api("POST", "/v1/admin/users", { name: "Asha Okoth", role: "admin" }, await dev("u_admin"))).j;
   const sx = await (await browser.newContext({ viewport: { width: 1360, height: 860 } })).newPage(); watch(sx, "stepup-admin");

@@ -4,6 +4,29 @@
 import type { Category, Priority, PriceUnit, ResolutionCode, TicketStatus } from "../api/types";
 
 export const SW: Record<string, string> = {
+  // Guest page: reception requests
+  "Reception": "Mapokezi",
+  "Scheduled checkout · {when} EAT": "Muda wa kuondoka uliopangwa · {when} EAT",
+  "Reception request": "Ombi kwa mapokezi",
+  "Request later checkout": "Omba kuondoka baadaye",
+  "Request a room change": "Omba kubadilisha chumba",
+  "Register an expected visitor": "Sajili mgeni unayemtarajia",
+  "Request details": "Maelezo ya ombi",
+  "Visitor name and expected time": "Jina la mgeni na muda anaotarajiwa",
+  "Requested date and time": "Tarehe na saa unayoomba",
+  "Room preference": "Chumba unachopendelea",
+  "Reception must confirm changes and verify visitors in person. Leave out ID numbers and payment details.": "Mapokezi lazima wathibitishe mabadiliko na wahakiki wageni ana kwa ana. Usiandike namba za kitambulisho wala maelezo ya malipo.",
+  "Sent to reception": "Imetumwa kwa mapokezi",
+  "Send to reception": "Tuma kwa mapokezi",
+  "Refresh requests": "Onyesha upya maombi",
+  "Later checkout": "Kuondoka baadaye",
+  "Room change": "Kubadilisha chumba",
+  "Expected visitor": "Mgeni anayetarajiwa",
+  "Waiting for reception": "Inasubiri mapokezi",
+  "Visitor is in": "Mgeni yuko ndani",
+  "Declined": "Imekataliwa",
+  "Visitor has left": "Mgeni ameondoka",
+
   // Time and freshness
   "just now": "sasa hivi",
   "{n}s ago": "sekunde {n} zilizopita",
@@ -357,6 +380,22 @@ export const SW: Record<string, string> = {
   "Sign in on another phone with a code sent to your email, or with one of your recovery codes. Then ask an admin to reset your authenticator, and use Sign out all my devices.": "Ingia kwenye simu nyingine kwa nambari inayotumwa kwa barua pepe yako, au kwa mojawapo ya nambari zako za kurejesha. Kisha mwombe msimamizi aweke upya programu yako ya uthibitishaji, na utumie Toka kwenye vifaa vyangu vyote.",
   "Keep working. Notes, updates and photos are saved on this phone and sent by themselves when the signal comes back.": "Endelea kufanya kazi. Maelezo, taarifa na picha huhifadhiwa kwenye simu hii na kutumwa zenyewe mtandao ukirudi.",
   "Add a note on the job, or call the person who sent you. Their name is on the job under Sent by.": "Ongeza maelezo kwenye kazi, au mpigie aliyekutuma. Jina lake liko kwenye kazi chini ya Imetumwa na.",
+  // Password screen
+  "Password changed": "Nenosiri limebadilishwa",
+  "That is not the temporary password you signed in with. Nothing was changed.": "Hilo si nenosiri la muda uliloingia nalo. Hakuna kilichobadilishwa.",
+  "That is not your current password. Nothing was changed.": "Hilo si nenosiri lako la sasa. Hakuna kilichobadilishwa.",
+  "Choose a new password": "Chagua nenosiri jipya",
+  "You are using a temporary password. Choose your own to continue.": "Unatumia nenosiri la muda. Chagua lako mwenyewe ili kuendelea.",
+  "Temporary password (the one you just used)": "Nenosiri la muda (ulilotumia sasa hivi)",
+  "Current password": "Nenosiri la sasa",
+  "Hide password": "Ficha nenosiri",
+  "Show password": "Onyesha nenosiri",
+  "Your new password needs at least 10 characters.": "Nenosiri lako jipya linahitaji angalau herufi 10.",
+  "The two new passwords are not the same. Use the eye button to check them.": "Manenosiri mawili mapya hayafanani. Tumia kitufe cha jicho kuyaangalia.",
+  "New password": "Nenosiri jipya",
+  "New password again": "Nenosiri jipya tena",
+  "At least 10 characters. A few unrelated words work well. Avoid your name, your user ID and common passwords.": "Angalau herufi 10. Maneno machache yasiyohusiana yanafaa. Epuka jina lako, kitambulisho chako na manenosiri ya kawaida.",
+  "Not the same as the one above yet.": "Bado halifanani na lililo juu.",
 };
 
 type PrioText = { name: string; meaning: string; examples: string; reply: string; fix: string };

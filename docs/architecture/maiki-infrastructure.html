@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Maiki OS: how it connects</title>
+<style>
+*{box-sizing:border-box;margin:0}
+html,body{width:1680px;height:1188px;background:#f7f9fb;font-family:"Segoe UI",system-ui,sans-serif;color:#13232f}
+#page{position:relative;width:1680px;height:1188px}
+h1{position:absolute;left:40px;top:28px;font-size:30px;font-weight:700;letter-spacing:-.3px}
+h1 span{color:#0e8f9c}
+.sub{position:absolute;left:40px;top:72px;font-size:14px;color:#51626e}
+.legend{position:absolute;right:40px;top:36px;display:flex;gap:22px;font-size:13px;color:#33444f;align-items:center}
+.legend i{display:inline-block;width:38px;height:0;border-top:3px solid #0e8f9c;vertical-align:middle;margin-right:7px}
+.legend i.p{border-top:3px dashed #c98a12}.legend i.f{border-top:3px dotted #7a4fd0}
+.a{position:absolute}
+.colh{position:absolute;font-size:11.5px;font-weight:700;letter-spacing:1.3px;text-transform:uppercase;color:#6b7c88}
+.box{position:absolute;background:#fff;border:1.5px solid #cfd9e0;border-radius:12px;padding:9px 12px;box-shadow:0 1px 2px rgba(10,30,40,.05);z-index:2}
+.box b{display:block;font-size:14.5px}
+.box small{display:block;font-size:12px;color:#51626e;line-height:1.35;margin-top:2px}
+.box.paused{border:2px dashed #c98a12;background:#fffaf0}
+.box.future{border:2px dotted #7a4fd0;background:#f7f3ff}
+.tag{position:absolute;top:-9px;right:10px;font-size:10px;font-weight:700;letter-spacing:.6px;padding:1px 7px;border-radius:9px;color:#fff;background:#c98a12}
+.tag.f{background:#7a4fd0}
+.edge{background:#eaf7f8;border-color:#8fcfd5}
+.server{position:absolute;background:#fff;border:2px solid #0e8f9c;border-radius:16px;z-index:1}
+.server>b{position:absolute;left:16px;top:10px;font-size:17px}.server>small{position:absolute;left:150px;top:14px;font-size:12.5px;color:#51626e}
+.sec{position:absolute;left:14px;right:14px;top:42px;background:#13232f;color:#e9f3f6;border-radius:10px;padding:8px 12px;font-size:12px;line-height:1.5}
+.sec b{color:#7fe0e8;font-size:12.5px}
+.mod{padding:8px 10px}.mod b{font-size:13.5px}.mod small{font-size:11.5px}
+.zone{position:absolute;border:2px solid #b9c7d0;border-radius:16px;background:#eef3f6;z-index:0}
+svg#wires{position:absolute;left:0;top:0;width:1680px;height:1188px;z-index:3;pointer-events:none;overflow:visible}
+.lbl{font-size:10.5px;fill:#33444f;paint-order:stroke;stroke:#f7f9fb;stroke-width:4px;stroke-linejoin:round}
+.foot{position:absolute;left:40px;bottom:12px;font-size:11px;color:#6b7c88}
+</style></head><body><div id="page">
+<h1>Maiki OS <span>· how it all connects</span></h1>
+<div class="sub">One property operating system: people, apps, the central server, its data, outside services and the equipment on each property. Drawn from the code on 25 December 2026.</div>
+<div class="legend"><span><i></i>Built and in use</span><span><i class="p"></i>Built, paused for the pilot</span><span><i class="f"></i>Future</span></div>
+<div class="colh" style="left:335px;top:108px">People and screens</div><div class="box " id="portal" style="left:335px;top:128px;width:190px;height:70px"><b>Staff portal</b><small>Managers, reception, admins</small></div>
+<div class="box " id="tech" style="left:540px;top:128px;width:190px;height:70px"><b>Technician app</b><small>/tech on the phone, works with no signal</small></div>
+<div class="box " id="guest" style="left:745px;top:128px;width:190px;height:70px"><b>Guest page</b><small>/guest with the room code</small></div>
+<div class="box " id="resident" style="left:950px;top:128px;width:190px;height:70px"><b>Residents</b><small>Long-stay tenants: unit, bills, requests</small></div>
+<div class="box paused" id="tvapp" style="left:1155px;top:128px;width:190px;height:70px"><span class="tag">PAUSED</span><b>TV screens</b><small>/tv, paired once with a 6-digit code</small></div>
+<div class="colh" style="left:335px;top:216px">Front door</div><div class="box edge" id="caddy" style="left:335px;top:232px;width:1010px;height:72px"><b>Over the internet, HTTPS only → Caddy</b><small>Automatic HTTPS certificate, compression and access log, then everything goes to the app on port 4000. On the test server today: Tailscale Funnel (a fixed HTTPS address, no domain or router changes)</small></div>
+<div class="server" id="server" style="left:335px;top:320px;width:1010px;height:424px"><b>Maiki OS server</b><small>Node 22 · one app container on one Docker host · every app and API behind it</small><div class="sec" id="security"><b>Security on every request:</b> only its own web names (421 otherwise) · size, time and connection limits · password + authenticator, emailed code as lost-phone backup · "confirm it's you" for risky actions · roles and permissions · each property sees only its own data (row-level security) · rate limits · attack detection and auto-block · sealed audit trail</div></div>
+<div class="box mod" id="m-desk" style="left:349px;top:424px;width:238px;height:90px"><b>Support desk</b><small>Tickets, photos, deadlines, L1/L2/L3 teams</small></div>
+<div class="box mod" id="m-dispatch" style="left:597px;top:424px;width:238px;height:90px"><b>Dispatch</b><small>Sends a technician to one ticket</small></div>
+<div class="box mod" id="m-rooms" style="left:845px;top:424px;width:238px;height:90px"><b>Rooms and stays</b><small>Room states, check-in, beds, night billing, guest codes</small></div>
+<div class="box mod" id="m-notify" style="left:1093px;top:424px;width:238px;height:90px"><b>Alerts</b><small>Outbox with retries: SMS, WhatsApp, email, phone push</small></div>
+<div class="box mod" id="m-setup" style="left:349px;top:528px;width:238px;height:90px"><b>Setup and people</b><small>Properties, rooms, teams, access rules</small></div>
+<div class="box mod" id="m-reports" style="left:597px;top:528px;width:238px;height:90px"><b>Reports and overview</b><small>Across properties, for owners and managers</small></div>
+<div class="box mod" id="m-connect" style="left:845px;top:528px;width:238px;height:90px"><b>Maiki Connect</b><small>Internet links and network health</small></div>
+<div class="box mod" id="m-finance" style="left:1093px;top:528px;width:238px;height:90px"><b>Finance and payments</b><small>Invoices, prices, mobile money, checked callbacks</small></div>
+<div class="box mod" id="m-energy" style="left:349px;top:632px;width:238px;height:90px"><b>Maiki Energy</b><small>Solar, battery, grid, generator, room meters</small></div>
+<div class="box mod" id="m-gateway" style="left:597px;top:632px;width:238px;height:90px"><b>Room equipment</b><small>Reads room meters, locks, Wi-Fi points, TVs</small></div>
+<div class="box mod paused" id="m-media" style="left:845px;top:632px;width:238px;height:90px"><span class="tag">PAUSED</span><b>Maiki Media</b><small>Own TV: library, channels, guide, adverts, plays on TV screens</small></div>
+<div class="box mod paused" id="m-vision" style="left:1093px;top:632px;width:238px;height:90px"><span class="tag">PAUSED</span><b>Maiki Vision</b><small>CCTV: cameras, events, offline alarms, viewing log</small></div>
+<div class="colh" style="left:40px;top:300px">Data</div><div class="box " id="db" style="left:40px;top:320px;width:260px;height:84px"><b>PostgreSQL</b><small>Managed database; row-level security per property (SQLite on a developer PC)</small></div>
+<div class="box " id="files" style="left:40px;top:416px;width:260px;height:84px"><b>Uploads volume</b><small>Ticket photos (hash-checked), media, camera pictures</small></div>
+<div class="box " id="backup" style="left:40px;top:512px;width:260px;height:84px"><b>Nightly backup</b><small>Database + uploads, checked, encrypted with age</small></div>
+<div class="box " id="offsite" style="left:40px;top:608px;width:260px;height:84px"><b>Off-site storage</b><small>Another company's object storage via rclone</small></div>
+<div class="box " id="keys" style="left:40px;top:704px;width:260px;height:84px"><b>Keys outside the data</b><small>Master key, read at start: seals the audit trail, encrypts secrets</small></div>
+<div class="colh" style="left:1380px;top:300px">Outside services</div><div class="box " id="sms" style="left:1380px;top:320px;width:260px;height:70px"><b>Africa's Talking</b><small>SMS alerts</small></div>
+<div class="box " id="wa" style="left:1380px;top:400px;width:260px;height:70px"><b>WhatsApp Cloud API</b><small>Alerts with an approved template</small></div>
+<div class="box " id="smtp" style="left:1380px;top:480px;width:260px;height:70px"><b>Mail server (SMTP)</b><small>Emailed sign-in codes, TLS only</small></div>
+<div class="box " id="push" style="left:1380px;top:560px;width:260px;height:70px"><b>Phone push services</b><small>Google, Apple, Mozilla; job alerts to technicians' phones, encrypted</small></div>
+<div class="box " id="mpesa" style="left:1380px;top:640px;width:260px;height:70px"><b>M-Pesa Daraja</b><small>Mobile money: request + signed callback (sandbox for now)</small></div>
+<div class="box " id="airtel" style="left:1380px;top:720px;width:260px;height:70px"><b>Airtel Money</b><small>Mobile money (sandbox for now)</small></div>
+<div class="zone" style="left:40px;top:800px;width:1600px;height:300px"></div><div class="colh" style="left:58px;top:1068px">On each property: its own network and equipment</div><div class="box " id="inverter" style="left:349px;top:890px;width:238px;height:160px"><b>Solar and meters</b><small>Inverter readings through an installer's data address; simulated until connected</small></div>
+<div class="box " id="roomdev" style="left:597px;top:890px;width:238px;height:160px"><b>Room equipment gateway</b><small>Meters, smart locks, Wi-Fi points and TVs per room, read-only for now</small></div>
+<div class="box future" id="iptv" style="left:845px;top:890px;width:238px;height:160px"><span class="tag f">FUTURE TV</span><b>Live TV and room TVs</b><small>Live channels (IPTV), room TVs and set-top boxes, welcome screen with the guest's name, casting from the guest's phone</small></div>
+<div class="box paused" id="cams" style="left:1093px;top:890px;width:238px;height:160px"><span class="tag">PAUSED</span><b>IP cameras and NVR</b><small>Still pictures fetched by the server; private addresses only; never in guest rooms</small></div>
+<div class="box future" id="edgebox" style="left:58px;top:890px;width:260px;height:160px"><span class="tag f">FUTURE</span><b>On-site edge box</b><small>Keeps the property working when its internet drops, then syncs. Bridges local cameras, TVs and room equipment</small></div>
+<div class="box future" id="cctvlive" style="left:1380px;top:890px;width:240px;height:160px"><span class="tag f">FUTURE CCTV</span><b>Live video and recording</b><small>Camera streams as live web video, recordings kept on site, motion and AI events, clips attached to tickets</small></div>
+<svg id="wires"></svg>
+<div class="foot">Maiki OS · infrastructure overview · Vision and Media are switched off for the 1–5 property pilot (MAIKI_MODULES_OFF=media,vision) · purple items are plans, not built yet</div>
+</div>
+<script>
+const C={b:"#0e8f9c",p:"#c98a12",f:"#7a4fd0"};
+const svg=document.getElementById("wires"),NS="http://www.w3.org/2000/svg";
+const defs=document.createElementNS(NS,"defs");
+for(const [k,c] of Object.entries(C)){const m=document.createElementNS(NS,"marker");m.setAttribute("id","a"+k);m.setAttribute("viewBox","0 0 10 10");m.setAttribute("refX","9");m.setAttribute("refY","5");m.setAttribute("markerWidth","7");m.setAttribute("markerHeight","7");m.setAttribute("orient","auto-start-reverse");const p=document.createElementNS(NS,"path");p.setAttribute("d","M0,0L10,5L0,10z");p.setAttribute("fill",c);m.appendChild(p);defs.appendChild(m);}
+svg.appendChild(defs);
+const R=id=>{const r=document.getElementById(id).getBoundingClientRect();return {l:r.left,r:r.right,t:r.top,b:r.bottom,x:(r.left+r.right)/2,y:(r.top+r.bottom)/2};};
+function pt(r,side,off=0){return side==="r"?[r.r,r.y+off]:side==="l"?[r.l,r.y+off]:side==="t"?[r.x+off,r.t]:[r.x+off,r.b];}
+function wire(a,b,{s="r",e="l",k="b",both=false,label,lx=0,ly=0,ao=0,bo=0}={}){
+ const A=pt(R(a),s,ao),B=pt(R(b),e,bo),d=Math.max(40,Math.abs((s==="r"||s==="l")?B[0]-A[0]:B[1]-A[1])*.45);
+ const v={r:[d,0],l:[-d,0],t:[0,-d],b:[0,d]};
+ const c1=[A[0]+v[s][0],A[1]+v[s][1]],c2=[B[0]+v[e][0],B[1]+v[e][1]];
+ const p=document.createElementNS(NS,"path");
+ p.setAttribute("d",`M${A}C${c1} ${c2} ${B}`);p.setAttribute("fill","none");p.setAttribute("stroke",C[k]);p.setAttribute("stroke-width","2.2");
+ if(k==="p")p.setAttribute("stroke-dasharray","8 5");if(k==="f")p.setAttribute("stroke-dasharray","2 5"),p.setAttribute("stroke-linecap","round"),p.setAttribute("stroke-width","2.8");
+ p.setAttribute("marker-end",`url(#a${k})`);if(both)p.setAttribute("marker-start",`url(#a${k})`);
+ svg.appendChild(p);
+ if(label){const t=document.createElementNS(NS,"text");t.setAttribute("class","lbl");t.setAttribute("x",(A[0]+B[0])/2+lx);t.setAttribute("y",(A[1]+B[1])/2+ly);t.setAttribute("text-anchor","middle");t.textContent=label;svg.appendChild(t);}
+}
+for(const id of ["portal","tech","guest","resident","tvapp"]) wire(id,"caddy",{s:"b",e:"t",k:id==="tvapp"?"p":"b",bo:{portal:-410,tech:-205,guest:0,resident:205,tvapp:410}[id]});
+wire("caddy","security",{s:"b",e:"t",ao:330,bo:330});
+wire("server","db",{s:"l",e:"r",ao:-160});
+wire("server","files",{s:"l",e:"r",ao:-65});
+wire("db","backup",{s:"l",e:"l"});
+wire("files","backup",{s:"b",e:"t"});
+wire("backup","offsite",{s:"b",e:"t"});
+wire("keys","server",{s:"r",e:"l",bo:130});
+for(const id of ["sms","wa","smtp","push"]) wire("m-notify",id,{});
+wire("m-finance","mpesa",{both:true});
+wire("m-finance","airtel",{both:true});
+wire("m-energy","inverter",{s:"b",e:"t"});
+wire("m-gateway","roomdev",{s:"b",e:"t"});
+wire("m-vision","cams",{s:"b",e:"t",k:"p",label:"still pictures",lx:-44});
+wire("iptv","m-media",{s:"t",e:"b",k:"f",label:"live channels",lx:-44});
+wire("cams","cctvlive",{k:"f"});
+wire("cctvlive","m-vision",{s:"t",e:"b",k:"f",bo:95,label:"live view, events, clips",lx:-40,ly:40});
+wire("edgebox","server",{s:"t",e:"l",k:"f",bo:195,label:"sync when the link returns",lx:40,ly:60});
+</script></body></html>

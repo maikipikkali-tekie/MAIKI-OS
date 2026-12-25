@@ -68,11 +68,19 @@ async function unblockIp(req, res, params, body) {
   json(res, 200, { ok: true, blocked: await threats.listBlocks() });
 }
 
-// GET /v1/security/audit-verify   Re-checks the whole hash chain of the audit trail.
+// GET /v1/security/audit-verify[?seq=N&hash=H]   Re-checks the whole hash chain of the audit trail; with seq and hash
+// (from a fingerprint email) it also checks that entry N still has that fingerprint.
 async function auditVerify(req, res) {
   const auth = admin(req, res); if (!auth) return;
-  const result = await auditchain.verify();
-  await repo.audit(auth.sub, "security.audit_verified", { ok: result.ok, checked: result.checked, brokenAt: result.brokenAt });
+  const q = new URL(req.url, "http://x").searchParams;
+  let anchor = null;
+  if (q.has("seq") || q.has("hash")) {
+    const seq = Number(q.get("seq")), hash = String(q.get("hash") || "").trim().toLowerCase();
+    if (!Number.isInteger(seq) || seq < 1 || !/^[0-9a-f]{64}$/.test(hash)) return json(res, 400, { error: "invalid_request", detail: "seq must be an entry number and hash the 64-character fingerprint" });
+    anchor = { seq, hash };
+  }
+  const result = await auditchain.verify(anchor);
+  await repo.audit(auth.sub, "security.audit_verified", { ok: result.ok, checked: result.checked, brokenAt: result.brokenAt, ...(anchor ? { anchorSeq: anchor.seq, anchorOk: result.anchor.ok } : {}) });
   json(res, 200, result);
 }
 

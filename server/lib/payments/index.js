@@ -165,6 +165,23 @@ function schedule() {
   }, every).unref();
 }
 
+/**
+ * The payment callback log is also the replay store: a callback is only accepted within its freshness window
+ * (minutes), so rows older than that only matter as history. Keep MAIKI_WEBHOOK_LOG_DAYS (default 30, at least 1)
+ * and delete the rest, so a flood of forged callbacks can't grow the table, and every replay check, for ever.
+ */
+async function pruneWebhookLog(days = Number(process.env.MAIKI_WEBHOOK_LOG_DAYS || 30)) {
+  const keep = Math.max(1, Number.isFinite(days) ? days : 30);
+  const cutoff = Date.now() - keep * 86400000;
+  return tenant.system(async () => (await db.run("DELETE FROM payment_webhook_log WHERE received_at < ?",
+    [db.driver === "sqlite" ? sqlTime(cutoff) : new Date(cutoff).toISOString()])).changes || 0);
+}
+function schedulePrune(every = 3600000) {
+  const go = () => pruneWebhookLog().catch((e) => console.error("[payments] log prune failed:", e.message));
+  setTimeout(go, 60000).unref();
+  setInterval(go, every).unref();
+}
+
 /** An inbox item for everyone who handles the property's money. */
 async function alertFinance(propertyId, dedupeKey, title, body) {
   await tenant.system(async () => {
@@ -173,4 +190,4 @@ async function alertFinance(propertyId, dedupeKey, title, body) {
   });
 }
 
-module.exports = { ms, sqlTime, start, settle, confirm, callback, callbackUrl, sweep, schedule, alertFinance, config };
+module.exports = { ms, sqlTime, start, settle, confirm, callback, callbackUrl, sweep, schedule, schedulePrune, pruneWebhookLog, alertFinance, config };

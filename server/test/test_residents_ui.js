@@ -130,7 +130,7 @@ async function run() {
     await guest.getByLabel("Reception request").selectOption("visitor");
     await guest.getByLabel("Request details").fill("Pat, 14:00");
     await guest.getByText("Send to reception").click();
-    await guest.getByText(/visitor · pending/i).waitFor();
+    await guest.getByText("Expected visitor · Waiting for reception").waitFor();
     await page.reload();
     await page.getByText(/Reception · 1 open/).click();
     page.once("dialog",d=>d.accept());

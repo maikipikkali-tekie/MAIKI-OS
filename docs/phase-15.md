@@ -366,4 +366,26 @@ Buttons there get a shine on hover, a ripple from where the finger touched, and 
 press. The effects only apply inside `.fx` (the technician and guest apps); the portal keeps its calmer
 look. Reduced motion (the device setting or the app's switch) stops all of it.
 
-`npm run test:ui` covers both: 15 new browser checks, 259 in all.
+`npm run test:ui` covers both: 16 new browser checks, 260 in all.
+
+**The password screen in Kiswahili.** The change-password screen, its hints and its error messages now
+follow the language switch (`client/src/auth/ChangePassword.tsx`, `client/src/components/password.tsx`).
+
+## Hardening pass: audit seal, host check, sign-outs across processes, photo limits
+
+| Weakness | What an attacker could do | What stops it now |
+|---|---|---|
+| Audit chain used plain SHA-256 | With write access to the database, rewrite an entry and recompute every later hash, so "Verify integrity" still passed | Each entry is sealed with an HMAC keyed from `MAIKI_MASTER_KEY` (migration 048, `lib/auditchain.js`). A marker entry written on upgrade means wiped seals are caught too |
+| Any `Host` header answered | A hostile web page could use DNS rebinding to talk to the server from a visitor's browser | In production only the server's own names are answered; others get 421 (`lib/hosts.js`, `MAIKI_ALLOWED_HOSTS`) |
+| Sign-outs cached per process | With two server processes, "sign out all my devices" or switching an account off reached the other process only on restart | Every process re-reads token versions, disabled accounts and teams every 10 s (`lib/userstate.js`) |
+| Photo size by bytes only | A small, highly compressed picture with huge dimensions could exhaust memory wherever it is decoded; a ticket could take unlimited photos | Width and height are read from the header (12000 px a side, 50 megapixels at most); 30 photos per ticket, 10 from the guest |
+| Payment callback log grew forever | The replay store slowed down with every callback | Indexed by payload hash and time, pruned hourly after 30 days |
+
+| Someone with the database and the master key | Could rewrite history and re-seal it | The newest entry's number and fingerprint are emailed off the server daily (`lib/auditwitness.js`, `MAIKI_AUDIT_WITNESS_TO`). Audit & security → **Emailed fingerprint** checks that entry still matches |
+| Dispatches cached per process | A technician sent on one process got "not found" on another, and a recalled one kept access there | Active dispatches are re-read with sign-outs every 10 s |
+
+The guest page's Reception card (later checkout, room change, expected visitor) now follows the language switch too. Its request lines read in words ("Expected visitor · Waiting for reception") instead of codes.
+
+The TV player now marks only the element actually on screen with the programme's entry. When a channel showed a picture, the hidden video kept the picture's entry too, which made a browser check fail depending on the time of day.
+
+New suite `server/test/test_hardening2.js`: 42 checks on SQLite (33 on PostgreSQL; the database-file attacks need SQLite). 1642 API checks in 36 suites, 262 browser checks.

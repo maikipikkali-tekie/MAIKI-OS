@@ -320,6 +320,10 @@ async function addComment({ ticket, actor, access, body, internal, meta }) {
 // A photo is a comment with a picture: it appears in the timeline like a WhatsApp image message.
 async function addPhoto({ ticket, actor, access, photo, caption, internal }) {
   const isGuest = typeof actor.sub === "string" && actor.sub.startsWith("guest_");
+  // A ceiling per ticket, so one ticket (or one guest's phone) can't fill the disk with photos.
+  const cap = isGuest ? Number(process.env.MAIKI_GUEST_PHOTO_MAX || 10) : Number(process.env.MAIKI_TICKET_PHOTO_MAX || 30);
+  const have = Number((await db.get(`SELECT COUNT(*) AS n FROM attachments WHERE ticket_id = ?${isGuest ? " AND guest = 1" : ""}`, [ticket.id])).n || 0);
+  if (have >= cap) throw new HttpError(409, "too_many_photos", isGuest ? `this report already has ${have} photos; tell us more in a message instead` : `this ticket already has ${have} photos, the most allowed`);
   const attId = id("att");
   const key = await files.put(attId, photo.mime, photo.data); // the picture goes to disk; the database keeps who, where and its hash
   await db.run(
@@ -566,7 +570,7 @@ async function progress({ ticket, actor, step }) {
   if (!d || d.technicianId !== actor.sub) throw new HttpError(403, "forbidden", "only the technician sent to this job can say this");
   const at = now();
   await db.run(`UPDATE dispatches SET ${p.col} = ? WHERE ticket_id = ? AND ended_at IS NULL`, [at, ticket.id]);
-  d[p.key] = new Date(at).toISOString();
+  userstate.addDispatch({ ...d, [p.key]: new Date(at).toISOString() }); // a refresh reading at this moment keeps this
   await addEvent(ticket.id, actor.sub, "comment", "public", p.text, { progress: step });
   if (step === "arrived" && (TRANSITIONS[ticket.status] || []).includes("in_progress")) {
     try { await changeStatus({ ticket: await getTicket(ticket.id), actor, to: "in_progress" }); } catch (e) { if (!(e instanceof HttpError)) throw e; }

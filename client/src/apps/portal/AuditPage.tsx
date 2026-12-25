@@ -421,24 +421,45 @@ function FilterTag({ children, onClear }: { children: ReactNode; onClear: () => 
 }
 
 // Re-checks the audit trail's hash chain on the server: any edited, removed or inserted row shows up.
-interface VerifyResult { ok: boolean; checked: number; legacy: number; brokenAt: number | null; reason: string | null }
+// With an entry number and fingerprint from the daily fingerprint email it also proves that the history up to
+// that entry is still the one that was sent out (someone holding the database and the master key could re-seal a
+// rewrite, but not change an email that already left).
+interface VerifyResult { ok: boolean; checked: number; legacy: number; brokenAt: number | null; reason: string | null; anchor?: { seq: number; ok: boolean; reason: string | null } }
 function VerifyButton() {
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<VerifyResult | null>(null);
+  const [open, setOpen] = useState(false);
+  const [seq, setSeq] = useState("");
+  const [hash, setHash] = useState("");
+  const withAnchor = open && seq.trim() !== "" && hash.trim() !== "";
   return (
-    <span className="flex items-center gap-2">
+    <span className="flex flex-wrap items-center gap-2">
       <Button variant="ghost" size="sm" id="audit-verify" disabled={busy} onClick={async () => {
         setBusy(true);
-        try { setResult(await get<VerifyResult>("/v1/security/audit-verify")); }
+        try {
+          const q = withAnchor ? `?seq=${encodeURIComponent(seq.trim())}&hash=${encodeURIComponent(hash.trim())}` : "";
+          setResult(await get<VerifyResult>("/v1/security/audit-verify" + q));
+        }
         catch (x) { toast(errText(x), true); }
         finally { setBusy(false); }
       }}><ShieldCheck className="size-4" />Verify integrity</Button>
+      <Button variant="ghost" size="sm" id="audit-anchor-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>Emailed fingerprint</Button>
+      {open && (
+        <span className="flex flex-wrap items-center gap-2">
+          <Input id="audit-anchor-seq" aria-label="Entry number from the fingerprint email" placeholder="Entry #" inputMode="numeric" className="w-24" value={seq} onChange={(e) => setSeq(e.target.value)} />
+          <Input id="audit-anchor-hash" aria-label="Fingerprint from the email" placeholder="Fingerprint (64 characters)" className="w-72 font-mono" value={hash} onChange={(e) => setHash(e.target.value)} />
+        </span>
+      )}
       {result && (
         <span className="audit-verify-result" data-ok={result.ok ? "1" : "0"}>
-          {result.ok
-            ? <StatusPill tone="green">Intact · {result.checked} entries</StatusPill>
-            : <StatusPill tone="red">Tampered at entry #{result.brokenAt}: {result.reason}</StatusPill>}
+          {result.anchor && !result.anchor.ok
+            ? <StatusPill tone="red"><span className="audit-anchor-bad">Does not match the email for entry #{result.anchor.seq}: {result.anchor.reason}</span></StatusPill>
+            : !result.ok
+              ? <StatusPill tone="red">Tampered at entry #{result.brokenAt}: {result.reason}</StatusPill>
+              : result.anchor
+                ? <StatusPill tone="green">Intact · matches the emailed fingerprint for entry #{result.anchor.seq}</StatusPill>
+                : <StatusPill tone="green">Intact · {result.checked} entries</StatusPill>}
         </span>
       )}
     </span>

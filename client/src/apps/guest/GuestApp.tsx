@@ -18,6 +18,9 @@ import { t, useLang } from "../../i18n";
 import { LangButton } from "../../components/lang";
 
 const KEY = "maiki.guest";
+// Reception requests as the guest reads them (the API sends the codes).
+const DESK_KIND: Record<string, string> = { extension: "Later checkout", transfer: "Room change", visitor: "Expected visitor" };
+const DESK_STATUS: Record<string, string> = { pending: "Waiting for reception", inside: "Visitor is in", handled: "Done", declined: "Declined", left: "Visitor has left" };
 interface GuestSession { pid: string; room: string }
 type Tab = "room" | "info" | "help";
 
@@ -188,23 +191,23 @@ function StayCards({ onExpired }: { onExpired: () => void }) {
     <>
       <Sheet className="space-y-3">
         <SectionTitle className="flex items-center gap-2"><IconTile icon={ConciergeBell} tone="gold" size="sm" />{t("Reception")}</SectionTitle>
-        {r.data.departureAt && <p>Scheduled checkout · {new Date(r.data.departureAt).toLocaleString("en-KE",{timeZone:"Africa/Nairobi"})} EAT</p>}
-        <select aria-label="Reception request" className="w-full rounded-xl bg-panel p-3" value={kind} onChange={e=>{choose(e.target.value);edit("");}}>
-          <option value="extension">Request later checkout</option>
-          <option value="transfer">Request a room change</option>
-          <option value="visitor">Register an expected visitor</option>
+        {r.data.departureAt && <p>{t("Scheduled checkout · {when} EAT",{when:new Date(r.data.departureAt).toLocaleString("en-KE",{timeZone:"Africa/Nairobi"})})}</p>}
+        <select aria-label={t("Reception request")} className="w-full rounded-xl bg-panel p-3" value={kind} onChange={e=>{choose(e.target.value);edit("");}}>
+          <option value="extension">{t("Request later checkout")}</option>
+          <option value="transfer">{t("Request a room change")}</option>
+          <option value="visitor">{t("Register an expected visitor")}</option>
         </select>
-        <input aria-label="Request details" className="w-full rounded-xl bg-panel p-3" maxLength={120} value={detail} onChange={e=>edit(e.target.value)}
-          placeholder={kind==="visitor"?"Visitor name and expected time":kind==="extension"?"Requested date and time":"Room preference"}/>
-        <p className="text-sm text-mute">Reception must confirm changes and verify visitors in person. Leave out ID numbers and payment details.</p>
+        <input aria-label={t("Request details")} className="w-full rounded-xl bg-panel p-3" maxLength={120} value={detail} onChange={e=>edit(e.target.value)}
+          placeholder={t(kind==="visitor"?"Visitor name and expected time":kind==="extension"?"Requested date and time":"Room preference")}/>
+        <p className="text-sm text-mute">{t("Reception must confirm changes and verify visitors in person. Leave out ID numbers and payment details.")}</p>
         <div className="flex flex-wrap items-center gap-3">
         <AsyncButton disabled={detail.trim().length<2 || r.data.desk.some(d=>d.kind===kind&&["pending","inside"].includes(d.status))} onClick={async()=>{
-          try{await post("/v1/guest/desk",{kind,detail});edit("");r.reload();toast("Sent to reception");}
+          try{await post("/v1/guest/desk",{kind,detail});edit("");r.reload();toast(t("Sent to reception"));}
           catch(e){toast(errText(e),true);}
-        }}><Send className="size-4" />Send to reception</AsyncButton>
-        <button className="cursor-pointer text-sm text-mute underline" onClick={r.reload}>Refresh requests</button>
+        }}><Send className="size-4" />{t("Send to reception")}</AsyncButton>
+        <button className="cursor-pointer text-sm text-mute underline" onClick={r.reload}>{t("Refresh requests")}</button>
         </div>
-        {r.data.desk.map((d,i)=><p key={i} className="capitalize">{d.kind} · {d.status}</p>)}
+        {r.data.desk.map((d,i)=><p key={i} className="desk-line" data-kind={d.kind} data-status={d.status}>{t(DESK_KIND[d.kind]??d.kind)} · {t(DESK_STATUS[d.status]??d.status)}</p>)}
       </Sheet>
       {wifi && (
         <Sheet className="wifi-card">

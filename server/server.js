@@ -22,6 +22,7 @@ const rl = require("./lib/ratelimit");
 const { HttpError } = require("./lib/errors");
 const tenant = require("./lib/tenant");
 const migrate = require("./db/migrate");
+const hosts = require("./lib/hosts");
 const reqctx = require("./lib/reqctx");
 const security = require("./routes/security");
 const setup = require("./routes/setup");
@@ -377,6 +378,11 @@ const server = http.createServer({
     res.statusCode = 414; res.setHeader("Connection", "close");
     return res.end(JSON.stringify({ error: "uri_too_long" }));
   }
+  // Only the names this server is meant to answer to (lib/hosts.js): blocks DNS rebinding and stray proxies.
+  if (!hosts.ok(req.headers.host)) {
+    res.statusCode = 421; res.setHeader("Connection", "close");
+    return res.end(JSON.stringify({ error: "misdirected_request", detail: "this server does not answer to that name" }));
+  }
   let url;
   try { url = new URL(req.url, `http://localhost:${PORT}`); }
   catch { res.statusCode = 400; return res.end(JSON.stringify({ error: "bad_request" })); }
@@ -508,7 +514,7 @@ async function start() {
     process.exit(1);
   }
   if (process.env.NODE_ENV === "production") console.warn("[startup] Live mobile collection unavailable. Simulator disabled in production.");
-  await migrate.run();
+  const migrated = await migrate.run();
   await perms.load(); // role permissions, including any changes an admin made
   if (seedMode() === "demo") {
     await require("./db/connection").atomic(async () => {
@@ -531,11 +537,15 @@ async function start() {
   await require("./lib/filestore").moveFromDatabase(require("./db/connection")); // photos saved in the database before files
   await threats.loadBlocks(); // addresses still under a block
   await userstate.load(); // live role / property / switched-off state for every account
+  await require("./lib/auditchain").sealAfterUpgrade(migrated.includes("048_audit_seal")); // first start with the keyed audit seal
   await propnames.load(); // property names for ticket cards
   if (process.env.MAIKI_DEV_LOGIN === "1") console.warn("[auth] WARNING: MAIKI_DEV_LOGIN=1 lets anyone sign in with just a user ID. For local demos and tests ONLY.");
 
+  userstate.schedule(); // sign-outs and switch-offs made by another server process reach this one within seconds
   require("./db/backup").schedule();
   require("./lib/payments").schedule();            // asks the sandbox providers about payments still waiting
+  require("./lib/payments").schedulePrune();
+  require("./lib/auditwitness").schedule(); // the audit fingerprint emailed off the server (MAIKI_AUDIT_WITNESS_TO)       // trims the payment callback log to the last 30 days
   require("./lib/payments/reconcile").schedule();  // nightly mobile-money reconciliation
   require("./lib/autoCheckout").start(envMs("MAIKI_CHECKOUT_INTERVAL_MS", 60000));
   // SLA engine: warn, breach, escalate, auto-close. Every minute.

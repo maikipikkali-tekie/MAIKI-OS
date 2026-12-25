@@ -8,9 +8,9 @@ Run commands from the repository root (see the root README). From this folder:
 ```
 npm start          # API on http://localhost:4000 (and the built web apps, if client/dist exists)
 npm run dev        # API in demo mode with sample tickets
-npm test           # 1600 API checks on throwaway databases (SQLite)
+npm test           # 1642 API checks on throwaway databases (SQLite)
 npm run test:pg    # the same checks on a real PostgreSQL server
-npm run test:ui    # 259 browser checks (build the client first; needs Playwright + Chromium)
+npm run test:ui    # 262 browser checks (build the client first; needs Playwright + Chromium)
 npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (build the client first)
 ```
 `MAIKI_DEV_LOGIN=1` lets anyone sign in with just a user ID. Demos and tests only, never on a real server.
@@ -46,6 +46,11 @@ npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (b
 | `MAIKI_PAYMENT_SITES` | mobile-money adapters per property: M-Pesa Daraja and Airtel Money, **sandbox only** (`docs/commissioning.md`) | none: the simulator on development servers |
 | `MAIKI_PAYMENTS_SANDBOX` | `1` lets a production-mode staging box use those sandboxes. Never on the live server | off |
 | `MAIKI_PAYMENT_CHECK_MS` / `MAIKI_PAYMENT_TIMEOUT_MIN` | how often waiting payments are checked, and when one counts as timed out | 10000 / 15 |
+| `MAIKI_ALLOWED_HOSTS` | comma list of the names this server answers to; any other `Host` gets 421 (stops DNS rebinding). Localhost always works | production: `MAIKI_DOMAIN` + the host of `MAIKI_APP_URL`; otherwise no check |
+| `MAIKI_STATE_REFRESH_MS` | how often each process re-reads sign-outs, disabled accounts and teams from the database (`0` = off) | 10000 |
+| `MAIKI_WEBHOOK_LOG_DAYS` | how long payment callbacks are kept as the replay store (at least 1) | 30 |
+| `MAIKI_AUDIT_WITNESS_TO` / `MAIKI_AUDIT_WITNESS_HOURS` | mailboxes outside the server that get the audit trail's fingerprint (newest entry number and hash), and how often. Needs the SMTP settings | off / 24 |
+| `MAIKI_TICKET_PHOTO_MAX` / `MAIKI_GUEST_PHOTO_MAX` | photos per ticket from staff, and from the guest's room | 30 / 10 |
 | `MAIKI_STEPUP_SECONDS` | how long a password / code check counts as "fresh" for dangerous admin actions | 300 |
 | `MAIKI_WEBHOOK_WINDOW_MS` | how old a signed payment callback may be | 300000 |
 | `MAIKI_PAYMENT_SIMULATOR` | `0` stops the built-in M-Pesa / Airtel simulator from sending its own callback after a payment starts | on |
@@ -251,6 +256,23 @@ npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (b
   SHA-256 over all its fields. `GET /v1/security/audit-verify` (admins; Audit & security → **Verify integrity**) walks the chain and returns
   `{ok, checked, legacy, brokenAt, reason}`: an edited entry, a removed one or a broken link is named by its position. Entries from before
   this version (`legacy`) are not chained. This is on top of the database triggers that refuse UPDATE / DELETE.
+  Each entry is also **sealed** (`row_mac`, migration 048): an HMAC of its hash with a key derived from `MAIKI_MASTER_KEY`, which is never
+  in the database. Someone who can write to the database can recompute plain hashes but not the seals, so a rewritten history fails as
+  "seal does not match". On upgrade the server writes one `audit.chain_sealed` entry; every entry from there on must carry a seal, so
+  wiping the seals is caught too. Changing the master key makes older seals fail: keep it with the backups' key.
+  Once a day the newest entry's number and fingerprint are **emailed off the server** (`lib/auditwitness.js`,
+  `MAIKI_AUDIT_WITNESS_TO`, audited `audit.witness_sent`). Someone holding both the database and the master key could re-seal a
+  rewritten history, but not change an email that already left: `GET /v1/security/audit-verify?seq=N&hash=H` (Audit & security →
+  **Emailed fingerprint**, then **Verify integrity**) says whether entry N still has that fingerprint.
+- **Host check**: in production only the server's own names are answered (`MAIKI_ALLOWED_HOSTS`, default `MAIKI_DOMAIN` and the
+  `MAIKI_APP_URL` host, plus localhost); anything else gets 421 `misdirected_request`. This stops a hostile web page using DNS rebinding.
+- **Sign-outs across processes**: every process re-reads token versions, disabled accounts and teams every 10 s
+  (`MAIKI_STATE_REFRESH_MS`), and active technician dispatches with them, so a technician sent or recalled on one process gains
+  or loses the property on the others too; a change made in this process is never overwritten by an older read.
+- **Photo limits**: the server reads the width and height from PNG, JPEG and WebP headers and refuses pictures over 12000 px a side or
+  50 megapixels (400 `image_too_large`, stops decompression bombs); a ticket holds at most 30 photos, 10 from the guest (409 `too_many_photos`).
+- **Payment callback log**: indexed by payload hash and time, and pruned hourly after `MAIKI_WEBHOOK_LOG_DAYS` (30) days, far beyond the
+  5-minute freshness window, so the replay store stays fast and small.
 - **HTTP layer**: 16 KB header limit (431), at most 100 headers, header / request / keep-alive / idle time limits against slow-loris,
   a cap on open connections per address, 414 for URLs over 2048 characters, 405 for methods other than GET / HEAD / POST,
   415 for bodies that are not `application/json` (stops cross-site form posts), and bodies parsed by `lib/safejson.js`: `__proto__` /
@@ -313,11 +335,12 @@ To run the suite on your own Postgres: `server/scripts/pg-fresh.sh <dbname>` cre
 The pg driver path (`pg` package, TLS, SCRAM) is the one thing I could not run here; the SQL, migrations and application logic are what was tested.
 
 ## Known limits (honest list)
-- Sign-outs, step-up freshness and the connection cap are per server process: the token version is stored in the database, but with several processes behind a balancer the others only see a bump when they reload the account (restart). Use one process, or add a shared cache, before scaling out.
+- With several server processes, a sign-out, switch-off or technician dispatch reaches the others within `MAIKI_STATE_REFRESH_MS` (10 s), not at once; the connection cap and step-up freshness stay per process.
+- The audit fingerprint proves the history up to the last email; anything written after it is covered by the next one. Set `MAIKI_AUDIT_WITNESS_TO` to a mailbox the server's operators cannot quietly edit.
 - Rate limits and guest-code attempt counters live in memory (reset on restart; per process).
 - Real SMS/WhatsApp delivery is tested against mock providers only. You need provider accounts, an approved WhatsApp template, and a live test.
 - The sign-in token is kept in the tab's `sessionStorage` (gone when the tab closes), not in an HttpOnly cookie; the strict content policy is what keeps scripts away from it.
 - Offline mode (technician app, and Start / Done on the Cleaning page) keeps actions and photos on the device (IndexedDB) and sends them when the signal is back. Each carries an `Idempotency-Key`, so an action whose reply was lost is answered, not done twice. If someone else changed the ticket or room meanwhile, the server may refuse it and the app offers Retry or Discard. Only the technician app opens with no signal; the portal's Cleaning page works offline while it stays open. There is no full offline copy of the database. See `docs/phase-15.md`.
 - A property that loses internet cannot reach the central service desk until the link returns (local work continues). Edge-to-cloud sync is not built.
 - Energy readings are simulated; no inverter or meter protocol (Modbus, SunSpec, vendor clouds) is connected yet, and load and room switching changes Maiki's records only, not real relays.
-- Not built: on-call rotations and business-hours deadlines, hash-chained audit log, per-tenant encryption keys, data-retention purge, payment webhook source verification beyond the HMAC already there, listing/inviting users (accounts are seeded).
+- Not built: on-call rotations and business-hours deadlines, per-tenant encryption keys, data-retention purge, payment webhook source verification beyond the HMAC already there, listing/inviting users (accounts are seeded).

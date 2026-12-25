@@ -55,6 +55,14 @@ function refused(extra) {
     T(`GET ${p.replace(K, "…")} is not there (404)`, (await call("GET", p, null, sup)).s === 404);
   T("writes to a paused module are not there either", (await call("POST", `${K}/media/channels`, { number: 9, name: "Sneaky" }, sup)).s === 404 && (await call("POST", `${K}/vision/cameras`, { name: "Sneaky", zone: "gate", source: "simulated" }, sup)).s === 404);
   T("the TV player cannot pair (404)", (await call("POST", "/v1/tv/pair", {})).s === 404);
+  // the next parts (site relay, live video, playback, clips, box reports, live TV, the guest's TV remote) go with them
+  const nextParts = [["GET", `${K}/vision/relay`], ["POST", `${K}/vision/relay`], ["POST", `${K}/vision/relay/test`], ["POST", "/v1/vision/relay/prop_kilimani/report"],
+    ["GET", "/v1/vision/cameras/cam_x/live"], ["GET", "/v1/vision/stream/a.b"], ["GET", "/v1/vision/cameras/cam_x/recordings"], ["GET", "/v1/vision/cameras/cam_x/playback"],
+    ["GET", "/v1/vision/clip/a.b"], ["GET", "/v1/vision/events/cev_x/clip"], ["GET", "/v1/vision/events/cev_x/clip/frame"],
+    ["GET", "/v1/tv/channels/chn_x/live"], ["GET", "/v1/tv/live/a.b"], ["GET", "/v1/tv/commands"], ["GET", "/v1/guest/media/tv"], ["POST", "/v1/guest/media/tv"]];
+  const open = [];
+  for (const [m, p] of nextParts) if ((await call(m, p, m === "POST" ? {} : null, sup)).s !== 404) open.push(`${m} ${p}`);
+  T(`the ${nextParts.length} relay, live video, playback, clip, live TV and TV remote routes are not there either (404)`, open.length === 0, open.join(", "));
   T("the TV page is not served", (await call("GET", "/tv")).s === 404);
   r = await call("GET", "/v1/admin/access", null, sup);
   const keys = (r.j.permissions || []).map((p) => p.key);
@@ -75,6 +83,7 @@ function refused(extra) {
   r = await call("GET", `${K}/vision`, null, sup2);
   T("CCTV answers too, with no demo cameras made while paused", r.s === 200 && (r.j.cameras || []).length === 0);
   T("the TV player can pair again", (await call("POST", "/v1/tv/pair", {})).s === 200);
+  T("the site relay settings answer again (the next parts come back with the module)", (await call("GET", `${K}/vision/relay`, null, sup2)).s === 200);
   T("the permissions are back", ((await call("GET", "/v1/me", null, sup2)).j.permissions || []).includes("media.view"));
   await stop();
 

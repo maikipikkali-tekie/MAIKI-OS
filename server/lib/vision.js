@@ -215,6 +215,7 @@ async function frameOf(cam, { index = 1, now = Date.now() } = {}) {
     if (simOffline(cam, now)) return { error: "no picture (camera offline)" };
     return { body: Buffer.from(renderFrame(cam, now, { index })), mime: "image/svg+xml", at: now };
   }
+  if (cam.stream_path && !cam.url_sealed) return { error: "this camera has live video only: open it to watch" };
   const c = cache.get(cam.id);
   if (c && now - c.at < 800) return c;
   let out;
@@ -224,7 +225,7 @@ async function frameOf(cam, { index = 1, now = Date.now() } = {}) {
   } catch (e) { out = { error: e.message, at: now }; }
   cache.set(cam.id, out);
   if (cache.size > 2000) cache.delete(cache.keys().next().value);
-  await noteHealth(cam, !out.error, out.error || "", now);
+  if (!cam.stream_path) await noteHealth(cam, !out.error, out.error || "", now); // a camera on the relay: the relay says whether it is up
   return out;
 }
 
@@ -241,10 +242,10 @@ function afterHours(s, t) {
   const m = Math.floor(eatHour(t) * 60), a = toMin(s.after_from), b = toMin(s.after_to);
   return a <= b ? m >= a && m < b : m >= a || m < b;
 }
-async function addEvent(cam, kind, { at = Date.now(), severity = "info", detail = "", frameKey = null, frameSha = null, by = null } = {}) {
+async function addEvent(cam, kind, { at = Date.now(), severity = "info", detail = "", frameKey = null, frameSha = null, by = null, clipStart = null, clipSecs = null, sourceRef = null } = {}) {
   const id = newId("cev");
-  await db.run("INSERT INTO camera_events (id, property_id, camera_id, kind, severity, at, detail, frame_key, frame_sha, by_user) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    [id, cam.property_id, cam.id, kind, severity, new Date(at).toISOString(), detail.slice(0, 300), frameKey, frameSha, by]);
+  await db.run("INSERT INTO camera_events (id, property_id, camera_id, kind, severity, at, detail, frame_key, frame_sha, by_user, clip_start, clip_secs, source_ref) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    [id, cam.property_id, cam.id, kind, severity, new Date(at).toISOString(), detail.slice(0, 300), frameKey, frameSha, by, clipStart == null ? null : new Date(clipStart).toISOString(), clipSecs, sourceRef]);
   return id;
 }
 const publish = (pid) => { try { require("./events").publish({ type: "vision", propertyId: pid }); } catch { /* optional */ } };
@@ -343,11 +344,12 @@ async function tickProperty(pid, now = Date.now()) {
       }
       });
       await noteHealth(cam, !simOffline(cam, now), "no picture (camera offline)", now);
-    } else {
+    } else if (!cam.stream_path) {
       const c = cache.get(cam.id);
       if (!c || now - c.at > 50000) await frameOf(cam, { now });
     }
   }
+  await relayHealth(pid, cams, now); // cameras on the site relay: stream running, still recording
   lastTick.set(pid, nowMin + MIN);
   for (const a of alerts) {
     await require("./inbox").add(await managersOf(pid), { propertyId: pid, kind: "cctv_after_hours", title: `CCTV: ${a.e.detail} (${a.cam.name})`, link: "#/vision", dedupeKey: `cctv:after:${a.cam.id}:${Math.floor(a.at / (15 * MIN))}` });
@@ -365,6 +367,96 @@ async function tickProperty(pid, now = Date.now()) {
   return { fresh };
 }
 let ticking = false; // one tick at a time: the first one (catching up hours of demo events) can outlast the interval
+// ------------------------------------------------------------------ the site relay (live video, recordings, box reports)
+// A camera with a stream path is watched through the property's relay (lib/relay.js): its health is whether the relay
+// has its stream running, and (for cameras set to record all the time) whether new recording keeps arriving. Problems
+// become events, and the ones someone has to fix become one open CCTV ticket for the property.
+const HOUR = 60 * MIN;
+const clean = (s, max) => String(s == null ? "" : s).replace(/[\u0000-\u001f\u007f<>]/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
+const when = (ms) => new Date(ms).toLocaleString("en-GB", { timeZone: "Africa/Nairobi", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+async function healthTicket(cam, title, description, priority = "P2") {
+  const sup = require("../db/support");
+  const { ticket, created } = await sup.raiseMonitoringTicket({ propertyId: cam.property_id, category: "cctv", priority, title, description: `${description}\n\nRaised automatically by Maiki Vision.` });
+  // one open CCTV ticket per property: a new problem while it is open goes on it as a note, never lost
+  if (!created) await sup.addSystemNote(ticket.id, `Also: ${title}.\n${description}`);
+  await db.run("UPDATE cameras SET health_ticket_id = ? WHERE id = ?", [ticket.id, cam.id]);
+  await require("./inbox").add(await managersOf(cam.property_id), { propertyId: cam.property_id, kind: "cctv_health", title: `${title}. Ticket raised.`, link: "#/vision", ticketId: ticket.id, dedupeKey: `cctv:health:${cam.id}:${title}:${ticket.id}` });
+  publish(cam.property_id);
+  return ticket;
+}
+async function relayHealth(pid, cams, now = Date.now()) {
+  const onRelay = cams.filter((c) => c.source !== "simulated" && c.stream_path);
+  if (!onRelay.length) return;
+  const relay = require("./relay");
+  let t = null, list;
+  try {
+    t = await relay.target(pid);
+    if (!t) throw new Error("no site relay is set for this property");
+    list = await relay.paths(t);
+    await relay.noteCheck(pid, true);
+  } catch (e) {
+    if (t) await relay.noteCheck(pid, false, e.message);
+    for (const c of onRelay) await noteHealth(c, false, `site relay: ${e.message}`, now);
+    return;
+  }
+  const staleMin = Number(process.env.MAIKI_RECORDING_STALE_MIN || 10);
+  for (const c of onRelay) {
+    const p = list.get(c.stream_path);
+    await noteHealth(c, !!(p && p.ready), p ? "the camera's stream is not running on the site relay" : "the site relay has no stream with this camera's path", now);
+    if (!p || !p.ready || c.recording !== "continuous") continue;
+    let spans; try { spans = await relay.recordings(t, c.stream_path, now - HOUR, now); } catch { continue; }
+    const lastEnd = spans.reduce((m, s) => Math.max(m, s.start + s.secs * 1000), 0);
+    if (lastEnd && now - lastEnd < staleMin * MIN) {
+      if (!c.recording_ok_at || now - Date.parse(iso(c.recording_ok_at)) > 5 * MIN) await db.run("UPDATE cameras SET recording_ok_at = ? WHERE id = ?", [new Date(now).toISOString(), c.id]);
+      continue;
+    }
+    // one event per stop: recording again moves recording_ok_at on, and the next stop is new
+    const since = c.recording_ok_at ? iso(c.recording_ok_at) : new Date(now - DAY).toISOString();
+    if (await db.get("SELECT id FROM camera_events WHERE camera_id = ? AND kind = 'recording_stopped' AND at >= ?", [c.id, since])) continue;
+    const detail = lastEnd ? `Not recording since ${when(lastEnd)}` : "Nothing recorded in the last hour";
+    await addEvent(c, "recording_stopped", { at: now, severity: "critical", detail });
+    await healthTicket(c, `CCTV: ${c.name} camera is not recording`, `${detail} (${c.name}, ${c.zone.replace("_", " ")}). The picture is live but nothing is being saved.\nCheck the site relay's disk and its recording settings.`);
+  }
+}
+// What the box may report, and how serious each is.
+const REPORTED = { motion: "info", person: "info", vehicle: "info", line: "warning", tamper: "critical" };
+const DEFAULT_TEXT = { motion: "Movement", person: "Person seen", vehicle: "Vehicle seen", line: "Someone crossed the line", tamper: "Camera covered, moved or blinded" };
+const REF_RE = /^[A-Za-z0-9_.:-]{1,80}$/;
+/** A signed report from the property's box (routes/vision.js checks the signature first). */
+async function ingestReport(pid, b, now = Date.now()) {
+  const cams = await db.all("SELECT * FROM cameras WHERE property_id = ? AND removed_at IS NULL AND stream_path <> '' ORDER BY position, created_at", [pid]);
+  const byPath = new Map(cams.map((c) => [c.stream_path, c]));
+  const out = { accepted: 0, duplicate: 0, ignored: 0 };
+  for (const e of Array.isArray(b.events) ? b.events.slice(0, 200) : []) {
+    const cam = e && byPath.get(String(e.camera || "")), sev = e && REPORTED[e.kind], at = e ? Date.parse(e.at) : NaN, ref = e && typeof e.id === "string" && REF_RE.test(e.id) ? e.id : null;
+    if (!cam || !sev || !Number.isFinite(at) || Math.abs(now - at) > DAY || !ref) { out.ignored++; continue; }
+    if (await db.get("SELECT id FROM camera_events WHERE property_id = ? AND source_ref = ?", [pid, ref])) { out.duplicate++; continue; }
+    const detail = clean(e.detail, 120) || DEFAULT_TEXT[e.kind];
+    try { await addEvent(cam, e.kind, { at, severity: sev, detail, clipStart: at - 10000, clipSecs: 30, sourceRef: ref }); }
+    catch { out.duplicate++; continue; } // the same report arriving twice at once: the unique index keeps one
+    out.accepted++;
+    if (e.kind === "tamper") await healthTicket(cam, `CCTV: ${cam.name} camera tampered with`, `${detail} at ${when(at)} (${cam.name}, ${cam.zone.replace("_", " ")}).\nGo and look at the camera, and watch the clip in Maiki Vision.`, "P1");
+    else if (e.kind === "line" || (e.kind === "person" && afterHours(await settings(pid), at))) {
+      await require("./inbox").add(await managersOf(pid), { propertyId: pid, kind: "cctv_after_hours", title: `CCTV: ${detail} (${cam.name})`, link: "#/vision", dedupeKey: `cctv:report:${cam.id}:${Math.floor(at / (15 * MIN))}` });
+    }
+  }
+  if (b.diskPct !== undefined && b.diskPct !== null) {
+    const d = Number(b.diskPct);
+    if (Number.isInteger(d) && d >= 0 && d <= 100) {
+      const r = await db.get("SELECT disk_pct FROM site_relays WHERE property_id = ?", [pid]);
+      const prev = r && r.disk_pct != null ? Number(r.disk_pct) : 0;
+      await db.run("UPDATE site_relays SET disk_pct = ?, reported_at = ? WHERE property_id = ?", [d, new Date(now).toISOString(), pid]);
+      const cam = cams[0];
+      if (cam && d >= 95 && prev < 95) {
+        await addEvent(cam, "storage", { at: now, severity: "critical", detail: `Site relay disk ${d}% full: recording will stop` });
+        await healthTicket(cam, "CCTV: site relay disk almost full", `The site relay's disk is ${d}% full. When it is full, cameras stop recording.\nShorten how many days are kept, or add a bigger disk.`);
+      } else if (cam && d >= 85 && prev < 85) await addEvent(cam, "storage", { at: now, severity: "warning", detail: `Site relay disk ${d}% full` });
+    }
+  }
+  if (out.accepted) publish(pid);
+  return out;
+}
+
 async function tickAll(now = Date.now()) {
   if (ticking) return;
   ticking = true;
@@ -422,5 +514,5 @@ async function seedIfEmpty(pid) {
 
 module.exports = {
   ZONES, renderFrame, actors, busy, simOffline, isPrivate, resolveCamera, fetchSnapshot, digestHeader, cameraSecrets, frameOf, settings, ensureSettings, afterHours,
-  addEvent, noteHealth, tickProperty, tickAll, saveFrameFile, readFrameFile, removeFrameFile, seedIfEmpty, iso, cache, lastTick,
+  addEvent, noteHealth, tickProperty, tickAll, saveFrameFile, readFrameFile, removeFrameFile, seedIfEmpty, iso, cache, lastTick, relayHealth, ingestReport, healthTicket,
 };

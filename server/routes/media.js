@@ -19,6 +19,8 @@ const perms = require("../lib/permissions");
 const { HttpError } = require("../lib/errors");
 const V = require("../lib/validate");
 const { id: newId } = require("../lib/ids");
+const relay = require("../lib/relay");
+const stays = require("../db/stays");
 
 const json = (res, status, obj) => { res.statusCode = status; res.end(JSON.stringify(obj)); };
 const qs = (req) => new URL(req.url, "http://x").searchParams;
@@ -72,7 +74,7 @@ function shapeChannel(c, ctx, at = Date.now()) {
   const items = ctx.playlist.filter((p) => p.channel_id === c.id);
   const ok = items.filter((p) => M.isSchedulable(ctx.items.get(p.media_id)) && M.lengthMs(ctx.items.get(p.media_id), p.secs, c) > 0);
   return {
-    id: c.id, number: Number(c.number), name: c.name, kind: c.kind, description: c.description || "", ads: !!Number(c.ads), imageSecs: Number(c.image_secs),
+    id: c.id, number: Number(c.number), name: c.name, kind: c.kind, description: c.description || "", ads: !!Number(c.ads), imageSecs: Number(c.image_secs), livePath: c.live_path || "",
     playlist: items.map((p) => ({ mediaId: p.media_id, secs: p.secs == null ? null : Number(p.secs) })), playableCount: ok.length,
     loopMinutes: Math.round(ok.reduce((s, p) => s + M.lengthMs(ctx.items.get(p.media_id), p.secs, c), 0) / 60000),
     now: n.now ? shapeEntry(n.now) : null, next: n.next ? shapeEntry(n.next) : null,
@@ -111,7 +113,7 @@ async function overview(req, res, { propertyId: pid }) {
   json(res, 200, {
     settings: {
       folder: s.folder || "", folderPath: perms.can(auth, "media.setup") ? M.propertyFolder(pid, s.folder) : "", adEveryMin: Number(s.ad_every_min), adsPerBreak: Number(s.ads_per_break),
-      welcomeTitle: s.welcome_title || "", welcomeText: s.welcome_text || "", wifiOnTv: !!Number(s.wifi_on_tv), lastScanAt: s.last_scan_at, lastScanNote: s.last_scan_note || "",
+      welcomeTitle: s.welcome_title || "", welcomeText: s.welcome_text || "", wifiOnTv: !!Number(s.wifi_on_tv), greetByName: s.greet_by_name === undefined ? true : !!Number(s.greet_by_name), lastScanAt: s.last_scan_at, lastScanNote: s.last_scan_note || "",
       maxUploadMb: Math.round(M.maxUploadBytes() / 1048576),
     },
     channels: ctx.channels.map((c) => shapeChannel(c, ctx)),
@@ -133,8 +135,9 @@ async function roomTvsOf(pid, shapedScreens) {
     WHERE r.property_id = ? ORDER BY r.floor, r.number`, [pid]);
   const byRoom = new Map();
   for (const x of shapedScreens) if (x.roomId) byRoom.set(x.roomId, [...(byRoom.get(x.roomId) || []), x]);
+  const inHouse = new Set((await db.all("SELECT room_id FROM room_stays WHERE property_id = ? AND status = 'in_house'", [pid])).map((r) => r.room_id));
   return rows.map((r) => ({
-    roomId: r.id, number: r.number, floor: Number(r.floor), device: r.status === "online" ? "online" : "offline",
+    roomId: r.id, number: r.number, floor: Number(r.floor), device: r.status === "online" ? "online" : "offline", guestIn: inHouse.has(r.id),
     screens: (byRoom.get(r.id) || []).map((x) => ({ id: x.id, name: x.name, online: x.online, channelId: x.channelId, channelName: x.channelName, nowPlaying: x.nowPlaying })),
   }));
 }
@@ -285,6 +288,14 @@ async function file(req, res, { id }) {
 }
 
 // ------------------------------------------------------------------ channels, playlist, programmes
+// A live channel (IPTV) names its stream on the property's site relay; "" (or null) makes it a playlist channel again.
+function livePathOf(v, old) {
+  if (v === undefined) return old;
+  if (v === null || v === "") return "";
+  const p = V.text(v, { field: "livePath", max: 100 });
+  if (!relay.validPath(p)) throw new HttpError(400, "invalid_request", "livePath is the channel's name on the site relay: letters, digits, - and _, such as tv/news");
+  return p;
+}
 async function channelIn(pid, number, exceptId = null) {
   const r = await db.get("SELECT id FROM tv_channels WHERE property_id = ? AND number = ? AND removed_at IS NULL", [pid, number]);
   if (r && r.id !== exceptId) throw new HttpError(409, "conflict", `channel ${number} already exists`);
@@ -298,7 +309,9 @@ async function createChannel(req, res, { propertyId: pid }, b) {
   await db.run("INSERT INTO tv_channels (id, property_id, number, name, kind, description, ads, image_secs, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     [id, pid, n, V.text(b.name, { field: "name", min: 1, max: 40, required: true }), V.oneOf(b.kind, ["tv", "signage"], { field: "kind", fallback: "tv" }),
       V.text(b.description, { field: "description", max: 200 }), b.ads === false ? 0 : 1, intIn(b.imageSecs, 3, 120, "imageSecs", 10), nowIso()]);
-  await repo.audit(auth.sub, "media.channel_created", { propertyId: pid, channelId: id, number: n });
+  const livePath = livePathOf(b.livePath, "");
+  if (livePath) await db.run("UPDATE tv_channels SET live_path = ? WHERE id = ?", [livePath, id]);
+  await repo.audit(auth.sub, "media.channel_created", { propertyId: pid, channelId: id, number: n, ...(livePath ? { livePath } : {}) });
   publish(pid);
   const ctx = await M.context(pid);
   json(res, 201, { channel: shapeChannel(ctx.channels.find((c) => c.id === id), ctx) });
@@ -315,7 +328,8 @@ async function updateChannel(req, res, { id }, b) {
     b.kind === undefined ? c.kind : V.oneOf(b.kind, ["tv", "signage"], { field: "kind" }),
     b.description === undefined ? c.description : V.text(b.description, { field: "description", max: 200 }),
     b.ads === undefined ? c.ads : b.ads ? 1 : 0, b.imageSecs === undefined ? c.image_secs : intIn(b.imageSecs, 3, 120, "imageSecs"), nowIso(), c.id]);
-  await repo.audit(auth.sub, "media.channel_updated", { propertyId: c.property_id, channelId: c.id });
+  if (b.livePath !== undefined) await db.run("UPDATE tv_channels SET live_path = ? WHERE id = ?", [livePathOf(b.livePath, c.live_path || ""), c.id]);
+  await repo.audit(auth.sub, "media.channel_updated", { propertyId: c.property_id, channelId: c.id, ...(b.livePath !== undefined ? { livePath: b.livePath || "" } : {}) });
   publish(c.property_id);
   const ctx = await M.context(c.property_id);
   json(res, 200, { channel: shapeChannel(ctx.channels.find((x) => x.id === c.id), ctx) });
@@ -603,6 +617,7 @@ async function saveSettings(req, res, { propertyId: pid }, b) {
     b.welcomeTitle === undefined ? s.welcome_title : V.text(b.welcomeTitle, { field: "welcomeTitle", max: 60 }),
     b.welcomeText === undefined ? s.welcome_text : V.text(b.welcomeText, { field: "welcomeText", max: 300 }),
     b.wifiOnTv === undefined ? s.wifi_on_tv : b.wifiOnTv ? 1 : 0, nowIso(), auth.sub, pid]);
+  if (b.greetByName !== undefined) await db.run("UPDATE media_settings SET greet_by_name = ? WHERE property_id = ?", [b.greetByName ? 1 : 0, pid]);
   await repo.audit(auth.sub, "media.settings_changed", { propertyId: pid, folder, changed: Object.keys(b) });
   publish(pid);
   json(res, 200, { ok: true, folderPath: M.propertyFolder(pid, folder) });
@@ -647,14 +662,21 @@ async function tvState(req, res) {
   const channels = M.channelsFor(ctx, s);
   const mine = M.messagesFor(msgs, s);
   const ann = mine.filter((m) => m.kind === "announcement").sort((a, b) => String(M.iso(b.starts_at)).localeCompare(String(M.iso(a.starts_at))))[0] || null;
+  // A room TV follows the stay: the guest's first name (if the property allows), their check-out time, what is open
+  // now. A new stay (or none) is a new "stay" value, and the TV goes back to its own channel and volume.
+  const guestStay = s.place === "room" && s.room_id ? await stays.active(s.room_id) : null;
   const body = {
     screen: { id: s.id, name: s.name, place: s.place, roomNumber: room ? room.number : null },
     property: { name: prop ? prop.name : "" },
     welcome: s.place === "room" ? {
       title: st.welcome_title || "Karibu!", text: st.welcome_text || "",
       wifi: Number(st.wifi_on_tv) && prop && prop.wifi_name ? { name: prop.wifi_name, password: prop.wifi_password || null } : null,
+      guestName: guestStay && Number(st.greet_by_name ?? 1) ? await firstName(guestStay) : null,
+      checkoutAt: guestStay ? M.iso(guestStay.departure_at) : null,
+      openNow: (await require("../db/property").listFacilities(pid, { staff: false })).filter((f) => f.openNow).slice(0, 6).map((f) => f.name),
     } : null,
-    channels: channels.map((c) => ({ id: c.id, number: Number(c.number), name: c.name, kind: c.kind })),
+    stay: guestStay ? require("crypto").createHash("sha256").update(`stay:${guestStay.id}`).digest("hex").slice(0, 12) : null,
+    channels: channels.map((c) => ({ id: c.id, number: Number(c.number), name: c.name, kind: c.kind, live: !!c.live_path })),
     channelId: (channels.find((c) => c.id === s.channel_id) || channels[0] || {}).id || null,
     canSwitch: s.place === "room" && !!Number(s.guest_can_switch) && channels.length > 1,
     ticker: mine.filter((m) => m.kind === "ticker").map((m) => m.text),
@@ -664,6 +686,109 @@ async function tvState(req, res) {
   json(res, 200, { ...body, version, serverTime: nowIso() });
 }
 // GET /v1/tv/channels/:id/schedule   the running order around now, with a playable link for each item
+async function firstName(stay) {
+  let name = stay.resident || "";
+  if (!name && stay.resident_id) { const r = await db.get("SELECT name FROM residents WHERE id = ?", [stay.resident_id]); name = r ? r.name : ""; }
+  const first = String(name).replace(/[\u0000-\u001f\u007f<>]/g, " ").trim().split(/\s+/)[0] || "";
+  return first ? first.slice(0, 30) : null;
+}
+
+// ------------------------------------------------------------------ live channels (IPTV through the site relay)
+const LIVE_TTL = 30 * 60000, SEGMENT_TTL = 3 * 60000;
+const liveLink = (p) => `/v1/tv/live/${relay.sign(p, p.f && p.f.endsWith(".m3u8") ? LIVE_TTL : SEGMENT_TTL)}`;
+// GET /v1/tv/channels/:id/live   how this screen plays a live channel
+async function tvLive(req, res, { id }) {
+  const s = await screenAuth(req);
+  const ctx = await M.context(s.property_id);
+  const ch = M.channelsFor(ctx, s).find((c) => c.id === id);
+  if (!ch || !ch.live_path) throw new HttpError(404, "not_found");
+  if (await relay.simulated(s.property_id)) return json(res, 200, { kind: "sim", simulated: true }); // a development machine: the channel's own playlist, marked live
+  let t = null; try { t = await relay.target(s.property_id); } catch { /* below */ }
+  if (!t) throw new HttpError(503, "relay_unavailable", "this live channel is not available right now");
+  json(res, 200, { kind: "hls", url: liveLink({ k: "tv", p: s.property_id, ch: ch.id, s: ch.live_path, f: "index.m3u8" }), expiresInSec: LIVE_TTL / 1000 });
+}
+// GET /v1/tv/live/:token   one file of a live channel (a signed link)
+async function tvLiveFile(req, res, { token }) {
+  const p = relay.verify(token);
+  if (!p || p.k !== "tv" || !relay.validPath(p.s) || !relay.validFile(p.f)) throw new HttpError(403, "forbidden", "this link is not valid or has expired");
+  if (p.f.endsWith(".m3u8")) {
+    const ch = await tenant.system(() => db.get("SELECT id FROM tv_channels WHERE id = ? AND property_id = ? AND live_path = ? AND removed_at IS NULL", [p.ch, p.p, p.s]));
+    if (!ch) throw new HttpError(404, "not_found");
+  }
+  await tenant.system(() => require("./vision").sendStreamFile(res, p, liveLink, qs(req)));
+}
+
+// ------------------------------------------------------------------ the guest's phone as the remote
+// The guest page sends a command; the room's TVs wait for commands (long poll) and carry them out. Commands live in
+// memory for a minute: a TV that was off does not replay old button presses when it comes back.
+const queues = new Map(); // screen id -> { seq, list: [{ seq, at, ...command }], waiters: Set<fn> }
+const queueOf = (id) => { let q = queues.get(id); if (!q) { q = { seq: 0, list: [], waiters: new Set() }; queues.set(id, q); } return q; };
+function pushCommand(screenId, cmd) {
+  const q = queueOf(screenId);
+  q.seq++;
+  q.list.push({ seq: q.seq, at: Date.now(), ...cmd });
+  while (q.list.length > 20 || (q.list[0] && Date.now() - q.list[0].at > 60000)) q.list.shift();
+  for (const w of [...q.waiters]) w();
+}
+// GET /v1/tv/commands?after=<seq>&wait=<s>   (no "after": just learn where the queue is, so nothing old is replayed)
+async function tvCommands(req, res) {
+  const s = await screenAuth(req);
+  const q = qs(req), learn = !q.has("after"), after = Math.max(0, Math.floor(Number(q.get("after")) || 0)), wait = Math.max(0, Math.min(25, Number(q.get("wait")) || 0));
+  const qu = queueOf(s.id);
+  const fresh = () => (learn || after > qu.seq ? [] : qu.list.filter((c) => c.seq > after && Date.now() - c.at < 60000));
+  let out = fresh();
+  if (!out.length && wait && !learn && after <= qu.seq) {
+    await new Promise((done) => {
+      const finish = () => { clearTimeout(timer); qu.waiters.delete(finish); done(); };
+      const timer = setTimeout(finish, wait * 1000);
+      qu.waiters.add(finish);
+      req.on("close", finish);
+    });
+    out = fresh();
+  }
+  if (res.destroyed) return;
+  json(res, 200, { seq: qu.seq, commands: out.map(({ seq, kind, channelId, volume }) => ({ seq, kind, ...(channelId ? { channelId } : {}), ...(volume !== undefined ? { volume } : {}) })) });
+}
+function guestOf(req, res) {
+  const a = requireAuth(req, res); if (!a) return null;
+  if (a.role !== "guest" || !a.scope || !a.scope.roomId || !a.scope.stayId) throw new HttpError(403, "forbidden", "guest session required");
+  return a;
+}
+async function guestScreens(a) {
+  return db.all("SELECT * FROM tv_screens WHERE property_id = ? AND room_id = ? AND place = 'room' AND removed_at IS NULL AND guest_can_switch = 1 ORDER BY name", [a.propertyId, a.scope.roomId]);
+}
+// GET /v1/guest/media/tv   the TVs in the guest's own room and their channels
+async function guestTv(req, res) {
+  const a = guestOf(req, res); if (!a) return;
+  const screens = await guestScreens(a);
+  if (!screens.length) return json(res, 200, { screens: [], channels: [] });
+  const ctx = await M.context(a.propertyId);
+  const channels = M.channelsFor(ctx, screens[0]);
+  json(res, 200, {
+    screens: screens.map((x) => ({ id: x.id, name: x.name, online: !!M.iso(x.last_seen_at) && Date.now() - Date.parse(M.iso(x.last_seen_at)) < SCREEN_ONLINE_MS, nowPlaying: x.now_playing || "" })),
+    channels: channels.map((c) => ({ id: c.id, number: Number(c.number), name: c.name, live: !!c.live_path })),
+  });
+}
+// POST /v1/guest/media/tv   { kind: channel|next|prev|volume|mute, channelId?, volume? (0-100), screenId? }
+async function guestTvCommand(req, res, _p, b) {
+  const a = guestOf(req, res); if (!a) return;
+  const hit = rl.hit(`guest-tv:${a.scope.stayId}`, 60, 60000);
+  if (!hit.allowed) throw new HttpError(429, "rate_limited", "slow down a little");
+  const kind = V.oneOf(b.kind, ["channel", "next", "prev", "volume", "mute"], { field: "kind" });
+  let screens = await guestScreens(a);
+  if (b.screenId) screens = screens.filter((x) => x.id === String(b.screenId));
+  if (!screens.length) throw new HttpError(404, "not_found", "no TV in your room takes commands from your phone");
+  const cmd = { kind };
+  if (kind === "channel") {
+    const ctx = await M.context(a.propertyId);
+    if (!M.channelsFor(ctx, screens[0]).some((c) => c.id === b.channelId)) throw new HttpError(400, "invalid_request", "that channel is not available on your TV");
+    cmd.channelId = String(b.channelId);
+  }
+  if (kind === "volume") cmd.volume = intIn(b.volume, 0, 100, "volume");
+  for (const x of screens) pushCommand(x.id, cmd);
+  json(res, 200, { sent: screens.length });
+}
+
 async function tvSchedule(req, res, { id }) {
   const s = await screenAuth(req);
   const ctx = await M.context(s.property_id);
@@ -698,5 +823,5 @@ async function tvPlays(req, res, _p, b) {
 module.exports = {
   overview, library, scanFolder, uploadStart, uploadChunk, uploadFinish, uploadCancel, updateItem, removeItem, file, createChannel, updateChannel, removeChannel, setPlaylist, guide, addSlot, removeSlot,
   campaigns, createCampaign, updateCampaign, removeCampaign, createMessage, endMessage, listScreens, pairScreen, updateScreen, tuneScreens, removeScreen, saveSettings,
-  tvPair, tvPairPoll, tvState, tvSchedule, tvPlays, PLACES,
+  tvPair, tvPairPoll, tvState, tvSchedule, tvPlays, tvLive, tvLiveFile, tvCommands, guestTv, guestTvCommand, pushCommand, PLACES,
 };

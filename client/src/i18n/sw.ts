@@ -4,6 +4,16 @@
 import type { Category, Priority, PriceUnit, ResolutionCode, TicketStatus } from "../api/types";
 
 export const SW: Record<string, string> = {
+  // Guest page: the phone as the TV remote
+  "Your TV": "TV yako",
+  "Use your phone as the TV remote.": "Tumia simu yako kama rimoti ya TV.",
+  "Previous channel": "Chaneli iliyotangulia",
+  "Next channel": "Chaneli inayofuata",
+  "Sound on or off": "Washa au zima sauti",
+  "Volume": "Sauti",
+  "Channels": "Chaneli",
+  "Sent to your TV": "Imetumwa kwa TV yako",
+  "Your TV seems to be off. Turn it on, then try again.": "TV yako inaonekana imezimwa. Iwashe, kisha ujaribu tena.",
   // Guest page: reception requests
   "Reception": "Mapokezi",
   "Scheduled checkout · {when} EAT": "Muda wa kuondoka uliopangwa · {when} EAT",

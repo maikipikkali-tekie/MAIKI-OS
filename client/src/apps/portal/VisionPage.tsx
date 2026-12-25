@@ -4,9 +4,10 @@
 // Pictures come through the Maiki server with the sign-in (camera addresses and passwords never reach the browser),
 // and every look at a camera is written to the viewing log.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { AlertTriangle, ArrowDown, ArrowUp, Camera as CameraIcon, CarFront, CheckCheck, Cctv, Eye, Footprints, Grid2x2, Grid3x3, Maximize2, Moon, Pause, Play, Plus, Save, Square, Ticket, User, Wifi, WifiOff } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowUp, Camera as CameraIcon, CarFront, CheckCheck, Cctv, Eye, Film, Footprints, Grid2x2, Grid3x3, HardDrive, Maximize2, Moon, Pause, Play, Plus, Rewind, Save, ScanLine, Server, ShieldX, Square, Ticket, User, VideoOff, Wifi, WifiOff } from "lucide-react";
 import { errText, get, post } from "../../api/client";
-import type { Camera, CameraEvent, CameraEventKind, CameraView, CameraZone, VisionOverview } from "../../api/types";
+import type { Camera, CameraEvent, CameraEventKind, CameraView, CameraZone, ClipInfo, PlaybackInfo, Recordings, SiteRelay, VisionOverview } from "../../api/types";
+import { LiveCamera, Playback, Timeline, clock } from "../../components/livevideo";
 import { ChartCard, Nothing, SimpleTable, Stat, download } from "../../components/charts";
 import { CineCard, EditPanel, EditSection, Rail, SaveBar, Sheet, TwoStep, reducedMotion, tint, useFrame } from "../../components/cinema";
 import { useToast } from "../../components/toast";
@@ -24,7 +25,11 @@ const EVENT: Record<CameraEventKind, [string, ReactNode]> = {
   motion: ["Movement", <Footprints className="size-4 text-mute" />], person: ["People", <User className="size-4 text-aqua" />], vehicle: ["Vehicle", <CarFront className="size-4 text-aqua" />],
   after_hours: ["After hours", <Moon className="size-4 text-red-soft" />], offline: ["Camera offline", <WifiOff className="size-4 text-amber" />], online: ["Camera back", <Wifi className="size-4 text-green" />],
   snapshot: ["Snapshot", <CameraIcon className="size-4 text-gold" />],
+  line: ["Line crossed", <ScanLine className="size-4 text-amber" />], tamper: ["Tampering", <ShieldX className="size-4 text-red-soft" />],
+  storage: ["Relay storage", <HardDrive className="size-4 text-amber" />], recording_stopped: ["Not recording", <VideoOff className="size-4 text-red-soft" />],
 };
+/** A camera on the site relay with no snapshot address: it has live video, but no still pictures for the wall. */
+const videoOnly = (c: Camera) => c.source !== "simulated" && !!c.streamPath && !c.host;
 const KINDS: Camera["kind"][] = ["dome", "bullet", "turret", "ptz", "fisheye", "doorbell"];
 const KIND_LABEL: Record<Camera["kind"], string> = { dome: "Dome", bullet: "Bullet", turret: "Turret", ptz: "Pan-tilt-zoom", fisheye: "Fisheye (360°)", doorbell: "Doorbell" };
 const STATUS: Record<Camera["status"], { tone: "green" | "red" | "mute"; label: string }> = { online: { tone: "green", label: "Live" }, offline: { tone: "red", label: "Offline" }, unknown: { tone: "mute", label: "Checking" } };
@@ -65,11 +70,12 @@ export function VisionPage() {
 }
 
 function CamTile({ cam, everyMs, onOpen, big }: { cam: Camera; everyMs: number; onOpen?: () => void; big?: boolean }) {
-  const f = useFrame(`/v1/vision/cameras/${cam.id}/frame`, everyMs);
+  const f = useFrame(videoOnly(cam) ? null : `/v1/vision/cameras/${cam.id}/frame`, everyMs);
   return (
     <div className={cx("cam-tile", onOpen && "cursor-pointer")} onClick={onOpen} data-camera={cam.id} role={onOpen ? "button" : undefined} tabIndex={onOpen ? 0 : undefined}
       onKeyDown={(e) => { if (onOpen && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); onOpen(); } }} aria-label={onOpen ? `Open ${cam.name}` : undefined}>
-      {f.src && !f.err ? <img src={f.src} alt={`${cam.name} live`} /> : <div className="cam-off">{f.err || "Connecting…"}</div>}
+      {videoOnly(cam) ? <div className="cam-off"><Play className="mr-1 inline size-4" />{cam.status === "offline" ? "Offline" : "Live video: open to watch"}</div>
+        : f.src && !f.err ? <img src={f.src} alt={`${cam.name} live`} /> : <div className="cam-off">{f.err || "Connecting…"}</div>}
       <div className={cx("cam-label", big && "text-sm")}>
         <span className="truncate">{cam.source === "simulated" ? "" : <><b>{String(cam.index).padStart(2, "0")}</b> {cam.name}</>}</span>
         <span className="flex items-center gap-1.5">{cam.recording !== "off" && <span className="inline-block size-2 rounded-full bg-red" aria-label="Recording" />}{ZONE[cam.zone]}</span>
@@ -141,14 +147,14 @@ export function Spotlight({ d, onOpen }: { d: VisionOverview; onOpen: (c: Camera
     const id = window.setInterval(() => setPick((p) => { const all = ids.split(","); return all[(all.indexOf(p || all[0]) + 1) % all.length]; }), 8000);
     return () => clearInterval(id);
   }, [patrol, ids, list.length]);
-  const f = useFrame(cam ? `/v1/vision/cameras/${cam.id}/frame` : null, 1000);
+  const f = useFrame(cam && !videoOnly(cam) ? `/v1/vision/cameras/${cam.id}/frame` : null, 1000);
   const last = useAsync(() => (d.can.events && cam ? get<{ events: CameraEvent[] }>(`/v1/properties/${pid}/vision/events?camera=${cam.id}&limit=1&kind=motion,person,vehicle,after_hours,snapshot`) : Promise.resolve(null)), [pid, cam?.id]);
   if (!cam) return null;
   const e = last.data?.events[0];
   const snap = async () => { try { await post(`/v1/vision/cameras/${cam.id}/snapshot`, {}); toast("Snapshot saved with the time and your name"); } catch (er) { toast(errText(er), true); } };
   return (
     <section className="cine-billboard vision-spotlight" data-camera={cam.id}>
-      <div className="cine-billboard-art">{f.src && !f.err ? <img className="cine-art" src={f.src} alt={`${cam.name} live`} /> : <div className="cine-art grid place-items-center text-sm text-mute">{f.err || "Connecting…"}</div>}</div>
+      <div className="cine-billboard-art">{f.src && !f.err ? <img className="cine-art" src={f.src} alt={`${cam.name} live`} /> : <div className="cine-art grid place-items-center text-sm text-mute">{videoOnly(cam) ? "Live video: open the camera to watch" : f.err || "Connecting…"}</div>}</div>
       <div className="cine-vignette" />
       <div className="cine-billboard-body">
         <div className="cine-live"><span className="cine-dot" />{cam.status === "offline" ? "Offline" : "Live"} · camera {two(cam.index)} · {patrol ? "patrolling" : "held"}</div>
@@ -207,6 +213,7 @@ function Moments() {
             {!open.ackAt && open.severity !== "info" && <button className="cine-btn cine-btn-primary" onClick={() => act(() => post(`/v1/vision/events/${open.id}/ack`), "Marked as seen")}><CheckCheck />Seen</button>}
             {!open.ticketId && <button className="cine-btn" onClick={() => act(() => post(`/v1/vision/events/${open.id}/ticket`, {}), "Ticket raised")}><Ticket />Raise a ticket</button>}
           </div>
+          {open.hasClip && <div className="mt-4"><EventClip id={open.id} /></div>}
         </Sheet>
       )}
     </>
@@ -218,6 +225,7 @@ function Focus({ cam, d, onBack }: { cam: Camera; d: VisionOverview; onBack: () 
   const toast = useToast();
   const now = useNow(10000);
   const ev = useAsync(() => (d.can.events ? get<{ events: CameraEvent[] }>(`/v1/properties/${pid}/vision/events?camera=${cam.id}&limit=12`) : Promise.resolve(null)), [pid, cam.id], { live: (e) => e.type === "vision" });
+  const [view, setView] = useState<"live" | "recordings">("live");
   return (
     <div className="vision-focus grid gap-5 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
       <div className="space-y-3">
@@ -227,8 +235,14 @@ function Focus({ cam, d, onBack }: { cam: Camera; d: VisionOverview; onBack: () 
           <StatusPill tone={STATUS[cam.status].tone}>{STATUS[cam.status].label}</StatusPill>
           {d.can.events && <AsyncButton size="sm" className="ml-auto vision-snapshot" onClick={async () => { try { await post(`/v1/vision/cameras/${cam.id}/snapshot`, {}); toast("Snapshot saved with the time and your name"); ev.reload(); } catch (e) { toast(errText(e), true); } }}><Save className="size-4" />Save snapshot</AsyncButton>}
         </div>
-        <CamTile cam={cam} everyMs={1000} big />
-        <div className="text-xs text-mute">{cam.make || cam.model ? `${[cam.make, cam.model].filter(Boolean).join(" ")} · ` : ""}{cam.resolution || "resolution not set"} · recording {RECORDING[cam.recording].long} · kept {cam.retentionDays} days{cam.watchAfterHours ? " · watched after hours" : ""} · last picture {ago(cam.lastFrameAt, now)}</div>
+        <div className="inline-flex rounded-lg border border-edge/10 bg-abyss/40 p-1" role="tablist" aria-label="Live or recordings">
+          {([["live", "Live"], ["recordings", "Recordings"]] as const).map(([k, label]) => (
+            <button key={k} role="tab" aria-selected={view === k} data-focus-tab={k} onClick={() => setView(k)} className={cx("cursor-pointer rounded-md px-3 py-1 text-[13px] font-semibold", view === k ? "bg-gold text-ink" : "text-mute hover:text-fg")}>{label}</button>
+          ))}
+        </div>
+        {view === "live" ? (cam.live ? <div className="cam-tile vision-live"><LiveCamera cameraId={cam.id} name={cam.name} className="w-full" /><div className="cam-label text-sm"><span className="truncate"><b>{String(cam.index).padStart(2, "0")}</b> {cam.name}</span><span className="flex items-center gap-1.5"><span className="cine-dot" />Live</span></div></div> : <CamTile cam={cam} everyMs={1000} big />)
+          : <CameraRecordings cam={cam} />}
+        <div className="text-xs text-mute">{cam.make || cam.model ? `${[cam.make, cam.model].filter(Boolean).join(" ")} · ` : ""}{cam.resolution || "resolution not set"} · recording {RECORDING[cam.recording].long} · kept {cam.retentionDays} days{cam.watchAfterHours ? " · watched after hours" : ""}{cam.streamPath ? ` · stream ${cam.streamPath} on the site relay` : ` · last picture ${ago(cam.lastFrameAt, now)}`}</div>
       </div>
       {d.can.events && (
         <Card className="p-4">
@@ -247,6 +261,7 @@ function Focus({ cam, d, onBack }: { cam: Camera; d: VisionOverview; onBack: () 
 function EventRow({ e, reload, compact }: { e: CameraEvent; reload: () => void; compact?: boolean }) {
   const toast = useToast();
   const [pic, setPic] = useState(false);
+  const [clip, setClip] = useState(false);
   const f = useFrame(pic && e.hasFrame ? `/v1/vision/events/${e.id}/frame` : null, 0);
   const open = !e.ackAt && e.severity !== "info";
   return (
@@ -256,10 +271,12 @@ function EventRow({ e, reload, compact }: { e: CameraEvent; reload: () => void; 
         <div className="min-w-0 flex-1"><div className={cx("truncate", e.severity === "critical" && "font-semibold")}>{EVENT[e.kind][0]}{compact ? "" : ` · ${e.cameraName}`}</div><div className="truncate text-xs text-mute">{when(e.at)} · {e.detail}{e.ackByName ? ` · seen by ${e.ackByName}` : ""}{e.ticketId && <> · {ticketLink(e.ticketId, e.ticketNumber)}</>}</div></div>
         {e.severity === "critical" && <StatusPill tone="red">Check</StatusPill>}
         {e.hasFrame && <Button size="sm" variant="ghost" onClick={() => setPic(!pic)} aria-expanded={pic}><Eye className="size-4" />{pic ? "Hide" : "Picture"}</Button>}
+        {e.hasClip && <Button size="sm" variant="ghost" className="vision-clip" onClick={() => setClip(!clip)} aria-expanded={clip}><Film className="size-4" />{clip ? "Hide clip" : "Clip"}</Button>}
         {!compact && open && <AsyncButton size="sm" variant="ghost" className="vision-ack" onClick={async () => { await post(`/v1/vision/events/${e.id}/ack`); reload(); }}><CheckCheck className="size-4" />Seen</AsyncButton>}
         {!compact && !e.ticketId && e.kind !== "online" && <AsyncButton size="sm" variant="ghost" onClick={async () => { try { const r = await post<{ ticketId: string; ticketNumber: string | null }>(`/v1/vision/events/${e.id}/ticket`, {}); toast(`Ticket ${r.ticketNumber || ""} raised`.replace("  ", " "), false, { action: { label: "Open", run: () => { location.hash = `#/ticket/${r.ticketId}`; } } }); reload(); } catch (er) { toast(errText(er), true); } }}><Ticket className="size-4" />Ticket</AsyncButton>}
       </div>
       {pic && <div className="mt-2 max-w-xl">{f.src ? <img src={f.src} alt={`${EVENT[e.kind][0]} at ${e.cameraName}`} className="w-full rounded-lg" /> : <div className="text-xs text-mute">{f.err || "Loading the picture…"}</div>}</div>}
+      {clip && <div className="mt-2 max-w-xl"><EventClip id={e.id} /></div>}
     </div>
   );
 }
@@ -334,6 +351,7 @@ function Cameras({ d, reload }: { d: VisionOverview; reload: () => void }) {
         </div>
       </ChartCard>
       {edit && <CameraForm cam={edit === "new" ? null : edit} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); reload(); }} />}
+      {d.can.setup && <RelaySettings reload={reload} />}
       {d.can.setup && <VisionSettings d={d} reload={reload} />}
       <Note>Cameras are only allowed in shared areas: never in guest rooms. Camera addresses and passwords are stored encrypted and never shown again; pictures pass through the Maiki server.</Note>
     </div>
@@ -344,14 +362,14 @@ function CameraForm({ cam, onClose, onSaved }: { cam: Camera | null; onClose: ()
   const toast = useToast();
   const start = useMemo(() => ({
     name: cam?.name || "", zone: (cam?.zone || "entrance") as CameraZone, kind: cam?.kind || "dome", source: cam?.source || "snapshot", url: "", auth: cam?.auth === "none" || !cam ? "digest" : cam.auth,
-    username: "", password: "", make: cam?.make || "", model: cam?.model || "", resolution: cam?.resolution || "", recording: cam?.recording || "motion", retentionDays: cam?.retentionDays || 30, watchAfterHours: cam?.watchAfterHours || false,
+    username: "", password: "", streamPath: cam?.streamPath || "", make: cam?.make || "", model: cam?.model || "", resolution: cam?.resolution || "", recording: cam?.recording || "motion", retentionDays: cam?.retentionDays || 30, watchAfterHours: cam?.watchAfterHours || false,
   }), [cam]);
   const [f, setF] = useState(start);
   const dirty = JSON.stringify(f) !== JSON.stringify(start);
   const [test, setTest] = useState<{ ok: boolean; reason?: string; preview?: string; ms?: number } | null>(null);
   const body = () => {
     const b: Record<string, unknown> = { name: f.name, zone: f.zone, kind: f.kind, source: f.source, make: f.make, model: f.model, resolution: f.resolution, recording: f.recording, retentionDays: Number(f.retentionDays), watchAfterHours: f.source === "simulated" && f.watchAfterHours };
-    if (f.source === "snapshot") { if (f.url) b.url = f.url; b.auth = f.auth; if (f.username) b.username = f.username; if (f.password) b.password = f.password; }
+    if (f.source === "snapshot") { if (f.url) b.url = f.url; b.auth = f.auth; if (f.username) b.username = f.username; if (f.password) b.password = f.password; b.streamPath = f.streamPath.trim(); }
     return b;
   };
   const save = async () => {
@@ -380,7 +398,8 @@ function CameraForm({ cam, onClose, onSaved }: { cam: Camera | null; onClose: ()
       <EditSection title="Connection" hint={f.source === "snapshot" ? <>Common addresses: Hikvision <span className="font-mono">/ISAPI/Streaming/channels/101/picture</span> · Dahua <span className="font-mono">/cgi-bin/snapshot.cgi?channel=1</span> · Uniview <span className="font-mono">/images/snapshot.jpg</span>. Use a viewer account, not the admin one. The camera must be on the property network.</> : undefined}>
         <div><Label>Picture from</Label><Select value={f.source} onChange={set("source")}><option value="snapshot">The camera's snapshot address</option><option value="simulated">Demo (simulated)</option></Select></div>
         {f.source === "snapshot" && <>
-          <div><Label>Snapshot address</Label><Input value={f.url} onChange={set("url")} placeholder={cam ? `${cam.host || "saved"}: leave empty to keep` : "http://192.168.1.64/ISAPI/Streaming/channels/101/picture"} className="font-mono" /></div>
+          <div><Label>Stream on the site relay (for live video and recordings)</Label><Input value={f.streamPath} maxLength={100} onChange={set("streamPath")} placeholder="e.g. cam-gate: the camera's path in the relay's settings" className="font-mono vision-stream-path" /></div>
+          <div><Label>Snapshot address{f.streamPath ? " (optional)" : ""}</Label><Input value={f.url} onChange={set("url")} placeholder={cam ? `${cam.host || "none"}: leave empty to keep` : "http://192.168.1.64/ISAPI/Streaming/channels/101/picture"} className="font-mono" /></div>
           <div className="grid gap-3 sm:grid-cols-3">
             <div><Label>Sign-in</Label><Select value={f.auth} onChange={set("auth")}><option value="digest">Digest (Hikvision, Dahua…)</option><option value="basic">Basic</option><option value="none">None</option></Select></div>
             <div><Label>User name</Label><Input value={f.username} onChange={set("username")} autoComplete="off" placeholder={cam ? "leave empty to keep" : "e.g. viewer"} /></div>
@@ -399,7 +418,7 @@ function CameraForm({ cam, onClose, onSaved }: { cam: Camera | null; onClose: ()
         </div>
         {f.source === "simulated"
           ? <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f.watchAfterHours} onChange={(e) => setF({ ...f, watchAfterHours: e.target.checked })} />Alert managers when someone is seen here after hours</label>
-          : <p className="text-xs text-mute">A snapshot camera shows live pictures, takes snapshots and is watched for going offline. Spotting people, vehicles and after-hours movement on it is not available yet (demo cameras show how it will look).</p>}
+          : <p className="text-xs text-mute">With a stream on the site relay the camera has live video and recordings, and the relay reports movement, people, vehicles, line crossings and tampering. With only a snapshot address it shows still pictures, takes snapshots and is watched for going offline.</p>}
       </EditSection>
     </EditPanel>
   );
@@ -436,10 +455,87 @@ function Views() {
   const [days, setDays] = useState(7);
   const v = useAsync(() => get<{ views: CameraView[] }>(`/v1/properties/${pid}/vision/views?days=${days}`), [pid, days]);
   return (
-    <ChartCard title="Who watched which camera" sub="One line per person and camera for each 10 minutes of watching" className="vision-views"
+    <ChartCard title="Who watched which camera" sub="One line per person and camera for each 10 minutes of watching, live or recorded" className="vision-views"
       actions={<Select aria-label="Period" className="w-36" value={days} onChange={(e) => setDays(Number(e.target.value))}>{[1, 7, 30, 90].map((n) => <option key={n} value={n}>Last {n === 1 ? "day" : `${n} days`}</option>)}</Select>}
-      csv={() => download("maiki-cctv-viewing-log", [["Time", "Person", "Role", "Camera", "Address"], ...(v.data?.views || []).map((x) => [x.at, x.user, x.role, x.camera, x.ip])])}>
-      {!v.data ? <Loading /> : v.data.views.length ? <SimpleTable head={["When", "Who", "Camera", "From"]} rows={v.data.views.map((x) => [when(x.at), `${x.user}${x.role ? ` (${x.role})` : ""}`, x.camera, x.ip || "–"])} /> : <Nothing>No one watched a camera in this period.</Nothing>}
+      csv={() => download("maiki-cctv-viewing-log", [["Time", "Person", "Role", "Camera", "What", "Moment watched", "Address"], ...(v.data?.views || []).map((x) => [x.at, x.user, x.role, x.camera, x.kind, x.atTime || "", x.ip])])}>
+      {!v.data ? <Loading /> : v.data.views.length ? <SimpleTable head={["When", "Who", "Camera", "What", "From"]} rows={v.data.views.map((x) => [when(x.at), `${x.user}${x.role ? ` (${x.role})` : ""}`, x.camera, VIEW_KIND[x.kind || "live"] + (x.atTime ? ` of ${when(x.atTime)}` : ""), x.ip || "–"])} /> : <Nothing>No one watched a camera in this period.</Nothing>}
     </ChartCard>
+  );
+}
+
+const VIEW_KIND: Record<CameraView["kind"], string> = { live: "Live", playback: "Recording", clip: "Event clip" };
+
+// ------------------------------------------------------------------ recordings: a day's timeline, then play from any moment
+const dayOf = (ms: number) => new Date(ms + 3 * 3600000).toISOString().slice(0, 10);
+function CameraRecordings({ cam }: { cam: Camera }) {
+  const today = dayOf(Date.now());
+  const earliest = dayOf(Date.now() - cam.retentionDays * 86400000);
+  const [day, setDay] = useState(today);
+  const [at, setAt] = useState<number | null>(null);
+  const rec = useAsync(() => get<Recordings>(`/v1/vision/cameras/${cam.id}/recordings?day=${day}`), [cam.id, day]);
+  const pb = useAsync(() => (at == null ? Promise.resolve(null) : get<PlaybackInfo>(`/v1/vision/cameras/${cam.id}/playback?start=${encodeURIComponent(new Date(at).toISOString())}&secs=120`)), [cam.id, at]);
+  const framePath = (iso: string) => `/v1/vision/cameras/${cam.id}/frame?at=${encodeURIComponent(iso)}`;
+  return (
+    <Card className="vision-recordings space-y-3 p-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <Rewind className="size-4 text-mute" /><b>Recordings</b>
+        <Input type="date" aria-label="Day" className="w-44" value={day} min={earliest} max={today} onChange={(e) => { if (e.target.value) { setDay(e.target.value); setAt(null); } }} />
+        <span className="text-xs text-mute">kept {cam.retentionDays} days{rec.data?.simulated ? " · simulated camera" : ""}</span>
+      </div>
+      {!rec.data ? (rec.error != null ? <LoadError error={rec.error} /> : <Loading />) : !rec.data.recorded ? <Note>This camera is not recorded: give it a stream on the site relay (Cameras › Edit).</Note> : (
+        <>
+          <Timeline rec={rec.data} at={at} onPick={setAt} />
+          <p className="text-xs text-mute">{rec.data.spans.length ? `${Math.round(rec.data.spans.reduce((n, x) => n + x.secs, 0) / 60)} minutes recorded this day. Click the bar to watch from that moment (arrow keys step a minute, with Shift an hour).` : "Nothing recorded this day."}</p>
+        </>
+      )}
+      {at != null && (pb.data ? <Playback info={pb.data} framePath={framePath} name={cam.name} /> : pb.error != null ? <LoadError error={pb.error} /> : <Loading label={`Finding ${clock(at)}…`} />)}
+    </Card>
+  );
+}
+/** The clip around an event: 10 seconds before it, 30 seconds in all. */
+function EventClip({ id }: { id: string }) {
+  const c = useAsync(() => get<ClipInfo>(`/v1/vision/events/${id}/clip`), [id]);
+  if (!c.data) return c.error != null ? <LoadError error={c.error} /> : <Loading label="Loading the clip…" />;
+  return <div data-clip={id}><Playback info={c.data} framePath={(iso) => `/v1/vision/events/${id}/clip/frame?at=${encodeURIComponent(iso)}`} name={c.data.camera} /><p className="mt-1 text-xs text-mute">{clock(Date.parse(c.data.start))} – {clock(Date.parse(c.data.start) + c.data.secs * 1000)} · {c.data.detail}</p></div>;
+}
+
+// ------------------------------------------------------------------ the site relay: the property's video box
+const RELAY_STATUS: Record<SiteRelay["status"], { tone: "green" | "red" | "mute"; label: string }> = { online: { tone: "green", label: "Connected" }, offline: { tone: "red", label: "Not reachable" }, unknown: { tone: "mute", label: "Not checked yet" } };
+type RelayInfo = { relay: SiteRelay; cameras: { id: string; name: string; streamPath: string; status: Camera["status"] }[]; ports: { hls: number; playback: number; api: number } };
+function RelaySettings({ reload }: { reload: () => void }) {
+  const { pid } = usePortal();
+  const toast = useToast();
+  const now = useNow(30000);
+  const r = useAsync(() => get<RelayInfo>(`/v1/properties/${pid}/vision/relay`), [pid]);
+  const [url, setUrl] = useState("");
+  const [token, setToken] = useState("");
+  const [test, setTest] = useState<{ ok: boolean; reason?: string; ms?: number; streams?: { name: string; ready: boolean }[] } | null>(null);
+  if (!r.data) return r.error != null ? <LoadError error={r.error} /> : null;
+  const x = r.data.relay;
+  const save = async () => { try { await post(`/v1/properties/${pid}/vision/relay`, { url, ...(token ? { token } : {}) }); toast("Site relay saved"); setToken(""); r.reload(); reload(); } catch (e) { toast(errText(e), true); } };
+  const tryIt = async () => { try { setTest(await post(`/v1/properties/${pid}/vision/relay/test`, { url: url || undefined, token: token || undefined })); } catch (e) { setTest({ ok: false, reason: errText(e) }); } };
+  return (
+    <Card className="vision-relay cine-form p-4">
+      <EditSection title="Site relay" hint={<>The small video box on the property's network (MediaMTX). It takes the cameras' streams, records them and serves live video; Maiki reaches it for you, so its address and password never reach a browser. Ports: live {r.data.ports.hls}, recordings {r.data.ports.playback}, status {r.data.ports.api} (or one port for all behind a proxy).</>}>
+        <div className="flex flex-wrap items-center gap-2 text-sm" data-relay-status={x.configured ? x.status : "none"}>
+          <Server className="size-4 text-mute" />
+          {x.configured ? <><b className="font-mono">{x.host}</b><StatusPill tone={RELAY_STATUS[x.status].tone}>{RELAY_STATUS[x.status].label}</StatusPill>
+            <span className="text-xs text-mute">{x.lastCheckAt ? `checked ${ago(x.lastCheckAt, now)}` : ""}{x.lastError ? ` · ${x.lastError}` : ""}{x.diskPct != null ? ` · disk ${x.diskPct}% full` : ""}{x.reportedAt ? ` · last report ${ago(x.reportedAt, now)}` : ""}</span></>
+            : <span className="text-mute">{x.simulated ? "No relay set: on this machine cameras and live channels are simulated." : "No relay set: cameras show still pictures only and live channels are off."}</span>}
+        </div>
+        {x.diskPct != null && x.diskPct >= 85 && <Note className="mt-2">The relay's disk is {x.diskPct}% full. Keep fewer days of recordings, or give it a bigger disk.</Note>}
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div><Label>Relay address</Label><Input value={url} onChange={(e) => setUrl(e.target.value)} placeholder={x.configured ? `${x.host}: type it again to change` : "http://10.0.0.5 or http://maiki-relay.local"} className="font-mono vision-relay-url" /></div>
+          <div><Label>Relay password</Label><Input type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="new-password" placeholder={x.hasPassword ? "saved: leave empty to keep" : "at least 16 characters"} className="vision-relay-token" /></div>
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <AsyncButton variant="ghost" onClick={tryIt} className="vision-relay-test">Test</AsyncButton>
+          <AsyncButton onClick={save} disabled={!url.trim()} className="vision-relay-save">Save relay</AsyncButton>
+          {x.configured && <TwoStep label="Remove relay" confirm="Tap again: live video and recordings stop" run={async () => { try { await post(`/v1/properties/${pid}/vision/relay`, { remove: true }); toast("Site relay removed"); r.reload(); reload(); } catch (e) { toast(errText(e), true); } }} />}
+          {test && (test.ok ? <span className="text-sm text-green">Connected in {test.ms} ms · {test.streams?.length || 0} streams{test.streams?.length ? `: ${test.streams.slice(0, 6).map((s) => `${s.name}${s.ready ? "" : " (not running)"}`).join(", ")}` : ""}</span> : <span className="text-sm text-red-soft">{test.reason}</span>)}
+        </div>
+        {r.data.cameras.length > 0 && <p className="text-xs text-mute">On the relay: {r.data.cameras.map((c) => `${c.name} (${c.streamPath})`).join(", ")}.</p>}
+      </EditSection>
+    </Card>
   );
 }

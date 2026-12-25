@@ -438,7 +438,7 @@ function Channels({ d, reload }: { d: MediaOverview; reload: () => void }) {
                 </div>
                 <div className="p-3.5">
                   <div className="flex items-center gap-2"><div className="min-w-0 flex-1 truncate font-semibold">{c.name}</div><span className="text-xs text-gold">{d.can.manage ? "Edit" : "Open"}</span></div>
-                  <div className="mt-0.5 truncate text-xs text-mute">{c.kind === "signage" ? "Screens loop" : "TV channel"} · {c.playlist.length} items · loop {len(c.loopMinutes * 60)} · {on} screen{on === 1 ? "" : "s"} · {c.ads ? "adverts on" : "no adverts"}</div>
+                  <div className="mt-0.5 truncate text-xs text-mute">{c.kind === "signage" ? "Screens loop" : c.livePath ? `Live channel (${c.livePath})` : "TV channel"} · {c.playlist.length} items · loop {len(c.loopMinutes * 60)} · {on} screen{on === 1 ? "" : "s"} · {c.ads ? "adverts on" : "no adverts"}</div>
                 </div>
               </button>
             </Card>
@@ -457,7 +457,7 @@ function ChannelEditor({ ch, d, items, onClose, onSaved }: { ch: TvChannel | nul
   const [part, setPart] = useState<"details" | "playlist" | "schedule">("details");
   const start = useMemo(() => ({
     number: String(ch ? ch.number : (Math.max(0, ...d.channels.map((c) => c.number)) || 0) + 1), name: ch?.name || "", kind: (ch?.kind || "tv") as "tv" | "signage",
-    description: ch?.description || "", ads: ch ? ch.ads : true, imageSecs: String(ch?.imageSecs || 10),
+    description: ch?.description || "", ads: ch ? ch.ads : true, imageSecs: String(ch?.imageSecs || 10), livePath: ch?.livePath || "",
   }), [ch, d.channels]);
   const [f, setF] = useState(start);
   const [list, setList] = useState(ch?.playlist || []);
@@ -465,7 +465,7 @@ function ChannelEditor({ ch, d, items, onClose, onSaved }: { ch: TvChannel | nul
   const byId = useMemo(() => new Map(items.map((i) => [i.id, i])), [items]);
   const detailsDirty = JSON.stringify(f) !== JSON.stringify(start);
   const listDirty = JSON.stringify(list) !== JSON.stringify(ch?.playlist || []);
-  const detailsBody = { number: Number(f.number), name: f.name, kind: f.kind, description: f.description, ads: f.ads, imageSecs: Number(f.imageSecs) || 10 };
+  const detailsBody = { number: Number(f.number), name: f.name, kind: f.kind, description: f.description, ads: f.ads, imageSecs: Number(f.imageSecs) || 10, livePath: f.kind === "tv" ? f.livePath.trim() : "" };
   const save = async () => {
     try {
       if (!ch) { await post(`/v1/properties/${pid}/media/channels`, detailsBody); toast(`Channel ${f.number} · ${f.name} added`); onSaved(); onClose(); return; }
@@ -493,6 +493,8 @@ function ChannelEditor({ ch, d, items, onClose, onSaved }: { ch: TvChannel | nul
             <div><Label>Name</Label><Input value={f.name} maxLength={40} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="Kids, Sports, Restaurant screens…" className="media-channel-name" /></div>
           </div>
           <div><Label>Kind</Label><Select value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value as "tv" | "signage" })}><option value="tv">TV channel (guests can pick it)</option><option value="signage">Screens loop (lobby, restaurant)</option></Select></div>
+          {f.kind === "tv" && <div><Label>Live channel (stream on the site relay)</Label><Input value={f.livePath} maxLength={100} onChange={(e) => setF({ ...f, livePath: e.target.value })} placeholder="Empty: plays its playlist. e.g. tv/news: plays that live stream" className="font-mono media-live-path" />
+            <p className="mt-1 text-xs text-mute">A live channel plays a TV stream (IPTV) that the property's site relay takes in. Without a relay it is simulated on this machine and off on a live server.</p></div>}
           <div><Label>Description</Label><Textarea rows={2} maxLength={200} value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} placeholder="Shown in the guide and on the TV & media page" /></div>
           <div className="grid gap-3 sm:grid-cols-2">
             <div><Label>Pictures stay on screen for</Label><Select value={f.imageSecs} onChange={(e) => setF({ ...f, imageSecs: e.target.value })}>{[5, 8, 10, 15, 20, 30, 45, 60].map((n) => <option key={n} value={String(n)}>{n} seconds</option>)}</Select></div>
@@ -818,10 +820,11 @@ function Screens({ d, reload }: { d: MediaOverview; reload: () => void }) {
                 <div className="roomtv-grid">
                   {list.map((r) => { const st = roomTvState(r); const s = r.screens[0]; return (
                     <button key={r.roomId} type="button" className="roomtv" data-room-tv={r.number} data-state={st} data-device={r.device} onClick={() => openRoom(r)}
-                      aria-label={`Room ${r.number}: ${st === "none" ? "TV not connected to Maiki TV" : st === "on" ? `on, ${s.channelName || "no channel"}` : "connected, off"}`}>
+                      data-guest={r.guestIn ? "1" : "0"} aria-label={`Room ${r.number}: ${st === "none" ? "TV not connected to Maiki TV" : st === "on" ? `on, ${s.channelName || "no channel"}` : "connected, off"}${r.guestIn ? ", guest in" : ""}`}>
                       <div className="roomtv-num">{r.number}</div>
                       <div className="roomtv-what">{st === "none" ? (d.can.setup ? "Connect" : "Not connected") : st === "on" ? s.nowPlaying || s.channelName || "On" : `Off · ${s.channelName || "no channel"}`}</div>
                       {r.device === "offline" && <div className="roomtv-warn">TV reported off</div>}
+                      {r.guestIn && <div className="roomtv-guest">Guest in</div>}
                     </button>
                   ); })}
                 </div>
@@ -929,7 +932,7 @@ function TvSettings({ d, reload }: { d: MediaOverview; reload: () => void }) {
   const { pid } = usePortal();
   const toast = useToast();
   const s = d.settings;
-  const start = useMemo(() => ({ folder: s.folder, adEveryMin: s.adEveryMin, adsPerBreak: s.adsPerBreak, welcomeTitle: s.welcomeTitle, welcomeText: s.welcomeText, wifiOnTv: s.wifiOnTv }), [s]);
+  const start = useMemo(() => ({ folder: s.folder, adEveryMin: s.adEveryMin, adsPerBreak: s.adsPerBreak, welcomeTitle: s.welcomeTitle, welcomeText: s.welcomeText, wifiOnTv: s.wifiOnTv, greetByName: s.greetByName }), [s]);
   const [f, setF] = useState(start);
   const dirty = JSON.stringify(f) !== JSON.stringify(start);
   const save = async () => { try { await post(`/v1/properties/${pid}/media/settings`, f); toast("Saved"); reload(); } catch (e) { toast(errText(e), true); } };
@@ -945,10 +948,11 @@ function TvSettings({ d, reload }: { d: MediaOverview; reload: () => void }) {
           <div><Label>Adverts per break</Label><Select value={f.adsPerBreak} onChange={(e) => setF({ ...f, adsPerBreak: Number(e.target.value) })}>{[1, 2, 3, 4].map((n) => <option key={n} value={n}>{n}</option>)}</Select></div>
         </div>
       </EditSection>
-      <EditSection title="Room TVs" hint="Shown when a room TV is first switched on.">
+      <EditSection title="Room TVs" hint="Shown when a room TV is first switched on, and again for each new guest. It also shows the check-out time and what is open now.">
         <div><Label>Welcome title</Label><Input value={f.welcomeTitle} maxLength={60} onChange={(e) => setF({ ...f, welcomeTitle: e.target.value })} /></div>
         <div><Label>Welcome text</Label><Textarea rows={3} value={f.welcomeText} maxLength={300} onChange={(e) => setF({ ...f, welcomeText: e.target.value })} /></div>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f.wifiOnTv} onChange={(e) => setF({ ...f, wifiOnTv: e.target.checked })} />Show the Wi-Fi name and password on room TVs</label>
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" className="media-greet" checked={f.greetByName} onChange={(e) => setF({ ...f, greetByName: e.target.checked })} />Greet the guest by first name ("Karibu, Wanjiru!")</label>
       </EditSection>
       <SaveBar dirty={dirty} onSave={save} onReset={() => setF(start)} />
     </Card>

@@ -317,6 +317,9 @@ async function addComment({ ticket, actor, access, body, internal, meta }) {
   if (!internal && access.work) await notify.ticketEvent("reply", await getTicket(ticket.id), { actorId: actor.sub });
 }
 
+/** A note from Maiki itself (monitoring) on a ticket: staff see it in the timeline, guests never do. */
+async function addSystemNote(ticketId, body) { await addEvent(ticketId, null, "internal_note", "internal", String(body).slice(0, 2000), { system: true }); }
+
 // A photo is a comment with a picture: it appears in the timeline like a WhatsApp image message.
 async function addPhoto({ ticket, actor, access, photo, caption, internal }) {
   const isGuest = typeof actor.sub === "string" && actor.sub.startsWith("guest_");
@@ -598,7 +601,7 @@ async function recall({ ticket, actor }) {
 }
 
 module.exports = {
-  dispatch, recall, endDispatch, progress,
+  dispatch, recall, endDispatch, progress, addSystemNote,
   PRIORITIES, CATEGORIES, CHANNELS, STATUSES, RESOLUTION_CODES, TRANSITIONS, OPEN, AUTO_CLOSE_HOURS,
   seedSupportIfEmpty, membershipsOf, listTeams, getTeam, accessFor, whyNotMember, membersOfTeam, setMember, removeMember, pruneMemberships,
   createTicket, getTicket, getTicketByNumber, listTickets, timeline, shape, sortByUrgency, slaState,openRows,countOpen,

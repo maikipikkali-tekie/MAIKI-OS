@@ -681,6 +681,31 @@ const untilQueued = async (page, owner, n, ms = 15000) => { const t0 = Date.now(
   T("the campaign editor changes how often an advert plays", true);
   await ad.click("[data-tab=guide]"); await ad.waitForSelector(".media-guide li", { timeout: 15000 });
   T("the guide shows the running order", (await ad.locator(".media-guide [data-entry], .media-guide li, .media-guide tr").count()) > 3);
+  // a room TV greets the guest by name, and the guest's phone is its remote
+  const fdT = await dev("u_frontdesk");
+  const vacant = (await api("GET", "/v1/properties/prop_kilimani/rooms", null, fdT)).j.rooms.find((x) => x.state === "vacant" && !["109", "204"].includes(x.number));
+  await api("POST", `/v1/properties/prop_kilimani/rooms/${vacant.number}/action`, { action: "book", arrivalAt: new Date(Date.now() + 3600000).toISOString(), departureAt: new Date(Date.now() + 50 * 3600000).toISOString(), resident: "Wanjiru Kamau" }, fdT);
+  const inR = await api("POST", `/v1/properties/prop_kilimani/rooms/${vacant.number}/action`, { action: "check_in" }, fdT);
+  const roomTvPage = await (await browser.newContext({ viewport: { width: 1280, height: 720 } })).newPage(); watch(roomTvPage, "room tv");
+  await roomTvPage.goto(BASE + "/tv"); await roomTvPage.waitForSelector(".tv-code[data-code]:not([data-code=''])", { timeout: 20000 });
+  const rtCode = await roomTvPage.getAttribute(".tv-code", "data-code");
+  const rtPaired = await api("POST", "/v1/properties/prop_kilimani/media/screens", { code: rtCode, name: `Room ${vacant.number} TV`, place: "room", roomId: `room_prop_kilimani_${vacant.number}`, channelId: tvChannels[0].id }, await dev("u_admin"));
+  await roomTvPage.waitForSelector(".tv-welcome [data-guest='Wanjiru']", { timeout: 25000 });
+  T("a room TV greets the checked-in guest by first name, with the check-out time", inR.s === 200 && rtPaired.s === 201 && /Wanjiru!/.test(await roomTvPage.locator(".tv-welcome").innerText()) && /check-out/.test(await roomTvPage.locator(".tv-welcome").innerText()) && !/Kamau/.test(await roomTvPage.locator(".tv-welcome").innerText()));
+  const rtCodeG = (await api("POST", `/v1/properties/prop_kilimani/rooms/${vacant.number}/access-code`, { hours: 24 }, fdT)).j.code;
+  const g2 = await (await browser.newContext({ viewport: { width: 390, height: 800 }, isMobile: true, hasTouch: true })).newPage(); watch(g2, "guest tv");
+  await g2.goto(BASE + `/guest?r=${vacant.number}`); await g2.fill("input[placeholder='XXXX-XXXX']", rtCodeG); await g2.click("button:has-text('Open my room')");
+  await g2.waitForSelector(".tv-remote .tv-channel", { timeout: 20000 });
+  T("the guest's phone shows a 'Your TV' remote with the TV channels", (await g2.locator(".tv-remote .tv-channel").count()) >= 2);
+  await g2.click(`.tv-remote .tv-channel[data-channel='${tvChannels[1].id}']`);
+  await roomTvPage.waitForFunction((id) => document.querySelector(".tv-root")?.getAttribute("data-channel") === id, tvChannels[1].id, { timeout: 15000 });
+  T("tapping a channel on the phone changes the room TV at once", true);
+  await roomTvPage.waitForSelector(".tv-remote-note", { timeout: 5000 });
+  T("...and the TV says the change came from the phone", /from your phone/.test(await roomTvPage.locator(".tv-remote-note").innerText()));
+  await api("POST", `/v1/properties/prop_kilimani/rooms/${vacant.number}/action`, { action: "check_out" }, fdT);
+  await roomTvPage.waitForFunction((id) => document.querySelector(".tv-root")?.getAttribute("data-channel") === id, tvChannels[0].id, { timeout: 25000 });
+  T("on check-out the room TV goes back to its own channel", true);
+  await roomTvPage.context().close(); await g2.context().close();
 
   // ---------- CCTV (Maiki Vision)
   await ad.click(".nav a:has-text('Vision')"); await ad.waitForSelector(".vision-wall .cam-tile img", { timeout: 20000 });
@@ -695,11 +720,22 @@ const untilQueued = async (page, owner, n, ms = 15000) => { const t0 = Date.now(
   T("9 at a time shows all eight cameras", true);
   await ad.locator(".vision-wall .cam-tile").first().click(); await ad.waitForSelector(".vision-focus img", { timeout: 15000 });
   T("a camera opens large, with a snapshot button", (await ad.locator(".vision-snapshot").count()) === 1);
+  await ad.waitForSelector(".vision-live [data-live=sim] img", { timeout: 15000 });
+  T("it plays live (a demo camera: drawn pictures, marked Simulated)", /Simulated/.test(await ad.locator(".vision-live").innerText()));
+  await ad.click("[data-focus-tab=recordings]"); await ad.waitForSelector(".vision-recordings .vision-timeline .vision-span", { timeout: 15000 });
+  T("Recordings shows the day as a timeline of what was recorded", (await ad.locator(".vision-recordings .vision-span").count()) >= 1);
+  const tlBox = await ad.locator(".vision-timeline").boundingBox();
+  await ad.mouse.click(tlBox.x + tlBox.width * 0.02, tlBox.y + tlBox.height / 2);
+  await ad.waitForSelector(".vision-recordings [data-playback=sim] img", { timeout: 15000 });
+  const at1 = await ad.getAttribute("[data-playback=sim]", "data-at"); await ad.waitForTimeout(1600);
+  T("clicking the timeline plays back from that moment, stepping forward", Date.parse(await ad.getAttribute("[data-playback=sim]", "data-at")) > Date.parse(at1) && Date.parse(at1) < Date.now() - 3600000, at1);
   await ad.click("[data-tab=events]"); await ad.waitForSelector(".vision-events [data-event]");
   const evRows = await ad.locator(".vision-events [data-event]").count();
   T("events come 30 at a time", evRows > 0 && evRows <= 30);
   if (await ad.locator(".vision-more").count()) { await ad.click(".vision-more"); await ad.waitForFunction((n) => document.querySelectorAll(".vision-events [data-event]").length > n, evRows); }
   T("'Show more' adds the next ones", (await ad.locator(".vision-events [data-event]").count()) >= evRows);
+  await ad.locator(".vision-events .vision-clip").first().click(); await ad.waitForSelector(".vision-events [data-clip] [data-playback] img", { timeout: 15000 });
+  T("an event opens its clip (10 seconds before to 20 after)", /–/.test(await ad.locator(".vision-events [data-clip]").first().innerText()));
   await ad.click("[data-tab=cameras]"); await ad.waitForSelector(".vision-cameras [data-camera-row]");
   const cam1 = await ad.locator(".vision-cameras [data-camera-row]").first().getAttribute("data-camera-row");
   await ad.locator(".vision-cameras .vision-down").first().click();
@@ -713,6 +749,9 @@ const untilQueued = async (page, owner, n, ms = 15000) => { const t0 = Date.now(
   T("...and closes with Esc when nothing changed", true);
   await ad.click("[data-tab=views]"); await ad.waitForSelector(".vision-views table tbody tr", { timeout: 15000 });
   T("the viewing log shows who watched the cameras", /Platform Admin|admin/i.test(await ad.locator(".vision-views").innerText()));
+  T("...live, recordings (with the moment watched) and event clips", /Recording of/.test(await ad.locator(".vision-views").innerText()) && /Event clip/.test(await ad.locator(".vision-views").innerText()));
+  await ad.click("[data-tab=cameras]"); await ad.waitForSelector(".vision-relay [data-relay-status]");
+  T("Cameras has the site relay settings (none on this machine: simulated)", (await ad.getAttribute(".vision-relay [data-relay-status]", "data-relay-status")) === "none" && /simulated/.test(await ad.locator(".vision-relay").innerText()));
   let mvfits = true;
   for (const h of ["#/media", "#/vision", "#/overview"]) for (const w of [390, 768, 1440]) { await ad.setViewportSize({ width: w, height: 900 }); await ad.goto(BASE + "/" + h); await ad.waitForSelector("#view .rise"); await ad.waitForTimeout(600); if (!(await noSideScroll())) mvfits = false; }
   T("no sideways scroll on TV & media, CCTV and Overview at phone, tablet and desktop widths", mvfits);

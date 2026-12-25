@@ -1,0 +1,81 @@
+# Maiki OS site relay: MediaMTX on the property's own video box (a small PC or NVR-class box on the property network).
+#
+# What it does: takes each camera's stream (RTSP) and each live TV channel (IPTV), records the cameras to its own
+# disk, and serves live video (HLS, port 8888), recordings (playback, port 9996) and stream status (API, port 9997).
+# Only the Maiki server talks to it: browsers and TVs get short-lived signed links from Maiki, never this box's address.
+#
+# Before you start (see docs/cctv-tv-enable.md):
+#   1. Pick a long random relay password (at least 16 characters). It goes in three places only: below
+#      (REPLACE_WITH_RELAY_PASSWORD), the reporter's settings (deploy/relay-reporter.js) and the portal
+#      (CCTV › Cameras › Site relay). Never in a chat or email.
+#   2. Replace MAIKI_SERVER_ADDRESS with the address the Maiki server reaches this box from (its Tailscale or LAN address).
+#   3. Add one path per camera (cam-<name>) and per live TV channel (tv/<name>) at the bottom. The path name is what you
+#      type as the camera's "Stream on the site relay" (or the channel's "Live channel") in the portal.
+#   4. Start: docker run -d --name maiki-relay --restart unless-stopped --network host \
+#        -v $PWD/mediamtx.yml:/mediamtx.yml:ro -v /srv/maiki-recordings:/recordings bluenviron/mediamtx:latest
+#
+# Recording keeps 30 days by default (recordDeleteAfter). Keep it at or above the longest "Keep recordings (days)" set
+# on a camera in the portal; Maiki warns at 85% disk and raises a ticket at 95%.
+
+logLevel: info
+
+# ---------------------------------------------------------------- who may do what
+# One user, "maiki", used only by the Maiki server. Everything else is refused.
+authMethod: internal
+authInternalUsers:
+  - user: maiki
+    pass: REPLACE_WITH_RELAY_PASSWORD
+    ips: ["MAIKI_SERVER_ADDRESS/32"]
+    permissions:
+      - action: read
+      - action: playback
+      - action: api
+  # the cameras and TV sources push nothing; the relay pulls them (see paths), so no publish user is needed
+
+# ---------------------------------------------------------------- services
+rtsp: yes
+rtspAddress: :8554          # only for local tools (e.g. VLC on the box); not needed by Maiki
+rtmp: no
+webrtc: no
+srt: no
+
+hls: yes
+hlsAddress: :8888
+hlsVariant: lowLatency
+hlsSegmentCount: 7
+hlsSegmentDuration: 1s
+hlsPartDuration: 200ms
+hlsAllowOrigin: ""          # Maiki fetches server-side; no browser ever comes here
+
+playback: yes
+playbackAddress: :9996
+
+api: yes
+apiAddress: :9997
+
+# ---------------------------------------------------------------- recording (cameras)
+pathDefaults:
+  record: no
+  recordPath: /recordings/%path/%Y-%m-%d_%H-%M-%S-%f
+  recordFormat: fmp4
+  recordPartDuration: 1s
+  recordSegmentDuration: 1h
+  recordDeleteAfter: 720h   # 30 days
+  sourceOnDemand: no
+
+# ---------------------------------------------------------------- one path per camera and per live channel
+# Camera: its RTSP address from the camera's own settings (a viewer account, not admin). Hikvision:
+#   rtsp://viewer:PASSWORD@192.168.1.64:554/Streaming/Channels/101   Dahua: rtsp://…/cam/realmonitor?channel=1&subtype=0
+# Use the camera's sub-stream (102 / subtype=1) when the network is slow.
+paths:
+  cam-gate:
+    source: rtsp://viewer:CAMERA_PASSWORD@192.168.1.64:554/Streaming/Channels/101
+    record: yes
+  cam-lobby:
+    source: rtsp://viewer:CAMERA_PASSWORD@192.168.1.65:554/Streaming/Channels/101
+    record: yes
+
+  # Live TV channel (IPTV): the provider's stream address (HLS, RTSP or SRT). Not recorded.
+  tv/news:
+    source: https://iptv.example.net/news/index.m3u8
+    sourceOnDemand: yes     # only pulled while a TV is watching it

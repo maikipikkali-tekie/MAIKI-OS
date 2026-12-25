@@ -179,6 +179,11 @@ const routes = [
   route("GET", "/v1/tv/state", media.tvState),
   route("GET", "/v1/tv/channels/:id/schedule", media.tvSchedule),
   route("POST", "/v1/tv/plays", media.tvPlays),
+  route("GET", "/v1/tv/channels/:id/live", media.tvLive),
+  route("GET", "/v1/tv/live/:token", media.tvLiveFile),
+  route("GET", "/v1/tv/commands", media.tvCommands),
+  route("GET", "/v1/guest/media/tv", media.guestTv),
+  route("POST", "/v1/guest/media/tv", media.guestTvCommand),
   // Maiki Vision (CCTV)
   route("GET", "/v1/properties/:propertyId/vision", vision.overview),
   route("GET", "/v1/vision/cameras/:id/frame", vision.frame),
@@ -194,6 +199,17 @@ const routes = [
   route("POST", "/v1/vision/cameras/:id/delete", vision.removeCamera),
   route("POST", "/v1/properties/:propertyId/vision/settings", vision.saveSettings),
   route("GET", "/v1/properties/:propertyId/vision/views", vision.views),
+  route("GET", "/v1/vision/cameras/:id/live", vision.live),
+  route("GET", "/v1/vision/stream/:token", vision.stream),
+  route("GET", "/v1/vision/cameras/:id/recordings", vision.recordings),
+  route("GET", "/v1/vision/cameras/:id/playback", vision.playback),
+  route("GET", "/v1/vision/clip/:token", vision.clip),
+  route("GET", "/v1/vision/events/:id/clip", vision.eventClip),
+  route("GET", "/v1/vision/events/:id/clip/frame", vision.eventClipFrame),
+  route("GET", "/v1/properties/:propertyId/vision/relay", vision.relayGet),
+  route("POST", "/v1/properties/:propertyId/vision/relay", vision.relaySave),
+  route("POST", "/v1/properties/:propertyId/vision/relay/test", vision.relayTest),
+  route("POST", "/v1/vision/relay/:propertyId/report", vision.relayReport, { maxBody: 256 * 1024 }),
 
   route("GET", "/v1/properties/:propertyId/residents", require("./routes/residents").list),
   route("POST", "/v1/properties/:propertyId/residents", require("./routes/residents").intake, { maxBody: 512 * 1024 }),
@@ -341,7 +357,8 @@ function serveStatic(req, res, pathname) {
   if (!type) return false;
   res.setHeader("Content-Type", type);
   // Scripts and styles only from this server: nothing injected into a page can phone home or load remote code.
-  res.setHeader("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+  // Video may also come from blob: (live camera video and live TV are fed to the player by the page's own script).
+  res.setHeader("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
   // Built files carry a content hash in their name, so they can be cached for a year; pages are always re-checked.
   res.setHeader("Cache-Control", pathname.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache");
   res.statusCode = 200;
@@ -425,7 +442,7 @@ const server = http.createServer({
     const ip = reqctx.clientIp(req);
     const isLogin = req.method === "POST" && url.pathname.startsWith("/v1/auth/"); // sign-in, MFA and password endpoints share the tight limit
     // Video, upload chunks and camera pictures come in steady streams (seeking, a wall of cameras): their own, larger bucket.
-    const isMedia = /^\/v1\/(media\/file\/|media\/uploads\/[^/]+\/chunk|vision\/cameras\/[^/]+\/frame|vision\/events\/[^/]+\/frame|tv\/)/.test(url.pathname);
+    const isMedia = /^\/v1\/(media\/file\/|media\/uploads\/[^/]+\/chunk|vision\/cameras\/[^/]+\/frame|vision\/events\/[^/]+\/(frame|clip\/frame)|vision\/(stream|clip)\/|tv\/)/.test(url.pathname);
     const bucket = isLogin ? "login" : isMedia ? "media" : "api";
     const limit = isLogin ? Number(process.env.MAIKI_LOGIN_RATE || 20) : isMedia ? Number(process.env.MAIKI_MEDIA_RATE || 6000) : Number(process.env.MAIKI_API_RATE || 600);
     const hit = rl.hit(`${bucket}:${ip}`, limit, 60 * 1000);

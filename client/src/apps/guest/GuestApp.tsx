@@ -1,9 +1,9 @@
 // The guest's page on their own phone. No account: reception gives a code for the stay.
 // Shows only their own room, the facilities meant for guests, and lets them report problems.
 import { useCallback, useState, type FormEvent, type ReactNode } from "react";
-import { AirVent, Bath, BedDouble, CircleCheck, CircleDot, Check, ConciergeBell, Clock, Compass, Copy, DoorOpen, GlassWater, Hourglass, KeyRound, Lightbulb, LifeBuoy, LogOut, MapPin, MessageCircle, MessageCircleQuestion, Send, ShowerHead, Sparkles, Star, Tag, Tv, Wifi, Wrench } from "lucide-react";
+import { AirVent, Bath, BedDouble, Check, ChevronDown, ChevronUp, CircleCheck, CircleDot, Clock, Compass, ConciergeBell, Copy, DoorOpen, GlassWater, Hourglass, KeyRound, LifeBuoy, Lightbulb, LogOut, MapPin, MessageCircle, MessageCircleQuestion, Send, ShowerHead, Sparkles, Star, Tag, Tv, Volume2, VolumeX, Wifi, Wrench } from "lucide-react";
 import { errText, get, getToken, isApiError, post, setToken } from "../../api/client";
-import type { Facility, GuestCategory, GuestRequestKind, GuestRoomDetail, GuestStatus, GuestStay, GuestTicket } from "../../api/types";
+import type { Facility, GuestCategory, GuestRequestKind, GuestRoomDetail, GuestStatus, GuestStay, GuestTicket, GuestTv } from "../../api/types";
 import { useToast } from "../../components/toast";
 import { AsyncButton, Brand, Button, Chip, FactGrid, IconTile, Input, Label, Loading, OpenBadge, SectionTitle, Textarea, hoursText, type TileTone } from "../../components/ui";
 import { ThemeButton } from "../../components/theme";
@@ -153,6 +153,7 @@ function RoomTab({ s, onExpired }: { s: GuestSession; onExpired: () => void }) {
   return (
     <>
       <StayCards onExpired={onExpired} />
+      <TvRemote />
       <Sheet>
         <div className="flex items-center gap-3">
           <IconTile icon={BedDouble} tone="gold" size="md" />
@@ -166,6 +167,44 @@ function RoomTab({ s, onExpired }: { s: GuestSession; onExpired: () => void }) {
         <div className="chips flex flex-wrap gap-1.5">{d.amenities.map((a) => <Chip key={a.code}>{a.label}</Chip>)}</div>
       </Sheet>
     </>
+  );
+}
+
+/** "Your TV": the guest's phone as the remote for the TV in their room (only when the room has one that allows it). */
+function TvRemote() {
+  const toast = useToast();
+  const r = useAsync(() => get<GuestTv>("/v1/guest/media/tv").catch(() => null), []);
+  const [vol, setVol] = useState(60);
+  const [on, setOn] = useState<string | null>(null);
+  if (!r.data || !r.data.screens.length) return null;
+  const tvOn = r.data.screens.some((x) => x.online);
+  const send = async (body: Record<string, unknown>, what?: string) => {
+    try { await post("/v1/guest/media/tv", body); if (what) setOn(what); toast(tvOn ? t("Sent to your TV") : t("Your TV seems to be off. Turn it on, then try again."), !tvOn); }
+    catch (e) { toast(errText(e), true); }
+  };
+  return (
+    <Sheet className="tv-remote space-y-3">
+      <SectionTitle className="flex items-center gap-2"><IconTile icon={Tv} tone="violet" size="sm" />{t("Your TV")}</SectionTitle>
+      <p className="text-sm text-mute">{t("Use your phone as the TV remote.")}</p>
+      <div className="grid grid-cols-3 gap-2">
+        <Button variant="ghost" className="tv-prev py-3" aria-label={t("Previous channel")} onClick={() => send({ kind: "prev" })}><ChevronDown className="size-5" /></Button>
+        <Button variant="ghost" className="tv-mute py-3" aria-label={t("Sound on or off")} onClick={() => send({ kind: "mute" })}><VolumeX className="size-5" /></Button>
+        <Button variant="ghost" className="tv-next py-3" aria-label={t("Next channel")} onClick={() => send({ kind: "next" })}><ChevronUp className="size-5" /></Button>
+      </div>
+      <label className="flex items-center gap-3 text-sm"><Volume2 className="size-4 text-mute" /><span className="sr-only">{t("Volume")}</span>
+        <input type="range" min={0} max={100} step={5} value={vol} className="tv-volume flex-1" aria-label={t("Volume")}
+          onChange={(e) => setVol(Number(e.target.value))} onPointerUp={() => send({ kind: "volume", volume: vol })} onKeyUp={() => send({ kind: "volume", volume: vol })} />
+        <span className="w-8 text-right tabular-nums text-mute">{vol}</span>
+      </label>
+      <div className="text-xs font-semibold uppercase tracking-wide text-mute">{t("Channels")}</div>
+      <div className="grid grid-cols-2 gap-2">
+        {r.data.channels.map((c) => (
+          <Button key={c.id} variant="ghost" data-channel={c.id} aria-pressed={on === c.id} className={cx("tv-channel justify-start py-3 text-left", on === c.id && "ring-1 ring-gold")} onClick={() => send({ kind: "channel", channelId: c.id }, c.id)}>
+            <b className="tabular-nums">{c.number}</b><span className="truncate">{c.name}</span>{c.live && <Chip>{t("Live")}</Chip>}
+          </Button>
+        ))}
+      </div>
+    </Sheet>
   );
 }
 

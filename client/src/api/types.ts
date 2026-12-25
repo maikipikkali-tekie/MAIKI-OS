@@ -437,6 +437,8 @@ export interface GuestRequest {
   roomNumber?: string;
   doneBy?: string | null;
 }
+/** The TVs in the guest's own room that take commands from the guest's phone. */
+export interface GuestTv { screens: { id: string; name: string; online: boolean; nowPlaying: string }[]; channels: { id: string; number: number; name: string; live: boolean }[] }
 export interface GuestStay {
   departureAt:string|null;
   desk:{kind:string;status:string}[];
@@ -609,6 +611,8 @@ export interface TvEntry { start: string; end: string; mediaId: string; title: s
 export interface TvChannel {
   id: string; number: number; name: string; kind: "tv" | "signage"; description: string; ads: boolean; imageSecs: number;
   playlist: { mediaId: string; secs: number | null }[]; playableCount: number; loopMinutes: number; now: TvEntry | null; next: TvEntry | null;
+  /** The stream's name on the site relay: set = a live channel (IPTV). */
+  livePath: string;
 }
 export interface TvScreen {
   id: string; name: string; place: ScreenPlace; roomId: string | null; roomNumber: string | null; channelId: string | null; channelName: string | null;
@@ -617,11 +621,11 @@ export interface TvScreen {
 export interface TvMessage { id: string; kind: "ticker" | "announcement"; text: string; places: ScreenPlace[]; screenIds: string[]; startsAt: string; endsAt: string; createdBy: string | null }
 /** A room that has a TV (from Rooms), with the Maiki TV screens paired in it. */
 export interface RoomTv {
-  roomId: string; number: string; floor: number; device: "online" | "offline";
+  roomId: string; number: string; floor: number; device: "online" | "offline"; guestIn: boolean;
   screens: { id: string; name: string; online: boolean; channelId: string | null; channelName: string | null; nowPlaying: string }[];
 }
 export interface MediaOverview {
-  settings: { folder: string; folderPath: string; adEveryMin: number; adsPerBreak: number; welcomeTitle: string; welcomeText: string; wifiOnTv: boolean; lastScanAt: string | null; lastScanNote: string; maxUploadMb: number };
+  settings: { folder: string; folderPath: string; adEveryMin: number; adsPerBreak: number; welcomeTitle: string; welcomeText: string; wifiOnTv: boolean; greetByName: boolean; lastScanAt: string | null; lastScanNote: string; maxUploadMb: number };
   channels: TvChannel[]; screens: TvScreen[]; screensOnline: number; roomTvs: RoomTv[]; roomTvsTotal: number; roomTvsConnected: number; library: Record<MediaKind, { count: number; needsAttention: number }>;
   messages: TvMessage[]; campaignsRunning: number; adPlaysToday: number; can: { manage: boolean; setup: boolean };
 }
@@ -632,29 +636,41 @@ export interface AdCampaign {
 }
 export interface TvState {
   screen: { id: string; name: string; place: ScreenPlace; roomNumber: string | null }; property: { name: string };
-  welcome: { title: string; text: string; wifi: { name: string; password: string | null } | null } | null;
-  channels: { id: string; number: number; name: string; kind: "tv" | "signage" }[]; channelId: string | null; canSwitch: boolean;
+  welcome: { title: string; text: string; wifi: { name: string; password: string | null } | null; guestName: string | null; checkoutAt: string | null; openNow: string[] } | null;
+  /** Changes with each stay in the room (null when nobody is in): a new value means start fresh. */
+  stay: string | null;
+  channels: { id: string; number: number; name: string; kind: "tv" | "signage"; live: boolean }[]; channelId: string | null; canSwitch: boolean;
   ticker: string[]; announcement: { id: string; text: string; endsAt: string } | null; version: string; serverTime: string;
 }
 export interface TvSchedule { channel: { id: string; number: number; name: string; kind: "tv" | "signage" }; entries: TvEntry[]; media: Record<string, { url: string; mime: string }>; serverTime: string }
 
 // ------------------------------------------------------------------ Maiki Vision (CCTV)
 export type CameraZone = "entrance" | "reception" | "lobby" | "corridor" | "stairs" | "lift" | "parking" | "gate" | "perimeter" | "pool" | "restaurant" | "bar" | "gym" | "kitchen" | "store" | "back_office" | "server_room" | "other";
-export type CameraEventKind = "motion" | "person" | "vehicle" | "after_hours" | "offline" | "online" | "snapshot";
+export type CameraEventKind = "motion" | "person" | "vehicle" | "after_hours" | "offline" | "online" | "snapshot" | "line" | "tamper" | "storage" | "recording_stopped";
 export interface Camera {
   id: string; index: number; name: string; zone: CameraZone; kind: "bullet" | "dome" | "ptz" | "turret" | "fisheye" | "doorbell"; source: "simulated" | "snapshot";
   host: string; auth: "none" | "basic" | "digest"; hasPassword: boolean; make: string; model: string; resolution: string; recording: "continuous" | "motion" | "off";
   retentionDays: number; watchAfterHours: boolean; status: "online" | "offline" | "unknown"; lastFrameAt: string | null; lastError: string; offlineSince: string | null; ticketId: string | null; ticketNumber: string | null; position: number;
+  /** The camera's stream on the site relay ("" = still pictures only). */
+  streamPath: string; live: boolean;
+}
+/** How to watch: HLS video through a signed link, drawn pictures (simulated), or still pictures only. */
+export type LiveInfo = { kind: "hls"; url: string; expiresInSec: number } | { kind: "sim"; fps: number; simulated: true } | { kind: "still"; reason: string };
+export interface Recordings { day: string; from: string; to: string; earliest: string; retentionDays: number; simulated: boolean; recorded: boolean; spans: { start: string; secs: number }[] }
+export type PlaybackInfo = { kind: "mp4"; start: string; secs: number; url: string } | { kind: "sim"; start: string; secs: number; fps: number; simulated: true };
+export type ClipInfo = PlaybackInfo & { at: string; camera: string; detail: string };
+export interface SiteRelay {
+  configured: boolean; simulated: boolean; host: string; status: "online" | "offline" | "unknown"; hasPassword: boolean; lastCheckAt: string | null; lastError: string; diskPct: number | null; reportedAt: string | null;
 }
 export interface VisionOverview {
   cameras: Camera[]; online: number; offline: number; last24h: Record<CameraEventKind, number> | null; needsAttention: number | null;
   settings: { afterFrom: string; afterTo: string; offlineTicketMin: number; keepEventsDays: number }; simulated: boolean; can: { events: boolean; setup: boolean };
 }
 export interface CameraEvent {
-  id: string; cameraId: string; cameraName: string; kind: CameraEventKind; severity: "info" | "warning" | "critical"; at: string; detail: string; hasFrame: boolean;
+  id: string; cameraId: string; cameraName: string; kind: CameraEventKind; severity: "info" | "warning" | "critical"; at: string; detail: string; hasFrame: boolean; hasClip: boolean;
   byUser: string | null; ackAt: string | null; ackBy: string | null; ackByName: string | null; ticketId: string | null; ticketNumber: string | null;
 }
-export interface CameraView { id: string; cameraId: string; camera: string; userId: string; user: string; role: string | null; at: string; ip: string | null }
+export interface CameraView { id: string; cameraId: string; camera: string; userId: string; user: string; role: string | null; at: string; ip: string | null; kind: "live" | "playback" | "clip"; atTime: string | null }
 
 /** Admin › Teams: a support team, its people and who may join it. */
 export interface TeamMember { userId: string; name: string; role: Role | null; isLead: boolean; disabled: boolean }

@@ -389,3 +389,13 @@ The guest page's Reception card (later checkout, room change, expected visitor) 
 The TV player now marks only the element actually on screen with the programme's entry. When a channel showed a picture, the hidden video kept the picture's entry too, which made a browser check fail depending on the time of day.
 
 New suite `server/test/test_hardening2.js`: 42 checks on SQLite (33 on PostgreSQL; the database-file attacks need SQLite). 1642 API checks in 36 suites, 262 browser checks.
+
+## CCTV and TV next parts, built switched off (2026-12-25)
+
+Built now so that turning them on later takes a few steps (see `docs/cctv-tv-enable.md`). The server keeps `MAIKI_MODULES_OFF=media,vision`; on a development machine both run with simulated cameras and channels.
+
+- One on-site relay box per property (MediaMTX, template in `deploy/mediamtx.yml`). Maiki talks to it; browsers only get short-lived signed links, so its address and password never reach a browser. Settings under CCTV > Cameras > Site relay. Migration 049.
+- CCTV: live video, recordings on a day timeline, event clips (10 seconds before to 20 after) that a ticket's technician can play, and health that raises tickets (stream down, recording stopped, relay disk at 95%, tampering). The box reports events signed with its token (`deploy/relay-reporter.js`). Every live view, playback and clip is in the viewing log.
+- TV: a room TV greets the checked-in guest by first name (switch in Media settings), shows check-out and what is open now, and resets on check-out. The guest's phone is the remote (own room only, rate-limited). Live channels play from the relay.
+
+New suites `server/test/test_vision2.js` (93 checks) and `server/test/test_media2.js` (49), with a stand-in relay (`server/test/relay_standin.js`); `test_modules` +2 and 11 new browser checks. 1786 API checks in 38 suites, 273 browser checks.

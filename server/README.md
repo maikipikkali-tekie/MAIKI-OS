@@ -8,9 +8,9 @@ Run commands from the repository root (see the root README). From this folder:
 ```
 npm start          # API on http://localhost:4000 (and the built web apps, if client/dist exists)
 npm run dev        # API in demo mode with sample tickets
-npm test           # 1642 API checks on throwaway databases (SQLite)
+npm test           # 1786 API checks on throwaway databases (SQLite)
 npm run test:pg    # the same checks on a real PostgreSQL server
-npm run test:ui    # 262 browser checks (build the client first; needs Playwright + Chromium)
+npm run test:ui    # 273 browser checks (build the client first; needs Playwright + Chromium)
 npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (build the client first)
 ```
 `MAIKI_DEV_LOGIN=1` lets anyone sign in with just a user ID. Demos and tests only, never on a real server.
@@ -73,6 +73,7 @@ npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (b
 | `MAIKI_CAMERA_ALLOW_LOOPBACK` / `MAIKI_CAMERA_ALLOW_ANY_ADDRESS` | let cameras be on this machine / on any address. Tests and special set-ups only: by default cameras must be on a private network address | off / off |
 | `NODE_ENV` | `production` on a real server: it then refuses to start with demo sign-in on, a missing or short `MAIKI_SESSION_SECRET` / `MAIKI_MASTER_KEY`, SQLite, or `MAIKI_SEED=demo` | |
 | `MAIKI_SEED` | what a new, empty database is filled with: `demo` (Kilimani Residence, its people, rooms, tickets, energy kit, channels, cameras) or `clean` (only the platform admin `u_admin`, the support teams and SLA deadlines) | `clean` in production, else `demo` |
+| `MAIKI_RECORDING_STALE_MIN` | a camera on the site relay set to record all the time with nothing new for this long gets a "not recording" event and a ticket | 10 |
 | `MAIKI_MODULES_OFF` | pause whole modules, e.g. `media,vision` (also `energy`): no permissions, routes (404), pages, demo data or background work; their data stays for when they are switched back on | none |
 | `MAIKI_TRUST_PROXY` | `1` behind a reverse proxy on the private network (Caddy in another container): its `X-Forwarded-For` gives the visitor's address, and the proxy itself is not held to the per-address connection cap. A public address is never trusted | off (this machine only) |
 | `MAIKI_SQLITE_BUSY_MS` | how long SQLite waits for a busy database before giving up | 3000 |
@@ -321,6 +322,21 @@ npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (b
   log** (once per 10 minutes per person and camera) and the audit log. Pictures are served with a sandboxing CSP (`default-src 'none'; sandbox`). Staff see ticket numbers and names, never internal ids.
   Demo cameras' planned outages never raise a ticket, alert or threat. Permissions
   `vision.view` and `vision.events` (manager), `vision.setup` (admins: cameras, settings and the viewing log; adding or changing anything needs a fresh sign-in).
+- **Site relay, live video, recordings, TV next parts** (`lib/relay.js`, migration `049_vision_media_relay`, guide [docs/cctv-tv-enable.md](../docs/cctv-tv-enable.md)):
+  one MediaMTX box per property ([deploy/mediamtx.yml](../deploy/mediamtx.yml)) takes the camera streams and IPTV channels in, records the
+  cameras and serves HLS, playback and status. Only the server talks to it (private address only, resolved once, no redirects, Basic sign-in
+  with the relay password stored sealed). Browsers and TVs get signed links (`/v1/vision/stream/…`, `/v1/vision/clip/…`, `/v1/tv/live/…`;
+  live 30 min and re-checked on every playlist refresh, segments 3 min, recordings 15 min); playlists are rewritten so they only ever name
+  files of that one stream. Routes: `GET /v1/vision/cameras/:id/live|recordings?day=|playback?start=&secs=|frame?at=`,
+  `GET /v1/vision/events/:id/clip` (and `/clip/frame?at=`; also for anyone who may see the event's ticket, e.g. a dispatched technician),
+  `GET|POST /v1/properties/:pid/vision/relay`, `POST …/vision/relay/test`, and the box's signed `POST /v1/vision/relay/:pid/report`
+  (`X-Maiki-Timestamp` + `X-Maiki-Signature` = HMAC-SHA256(password, "ts.body"), 5 minutes, never twice; events deduped by their id;
+  sent by [deploy/relay-reporter.js](../deploy/relay-reporter.js)). Health: stream down = offline; continuous recording stale = event + ticket;
+  disk 85% warning / 95% ticket; tamper = critical + ticket (one open CCTV monitoring ticket per property, later problems added as notes).
+  Viewing log kinds: live, playback (with the moment), clip. TV: room screens get the guest's first name (`greet_by_name`), check-out time
+  and what is open now, reset on a new stay; `GET|POST /v1/guest/media/tv` lets the guest's phone send channel/next/prev/volume/mute to
+  the TVs in their own room only (60 a minute), which wait on `GET /v1/tv/commands?after=&wait=25`; a channel with `livePath` plays the
+  relay stream (`GET /v1/tv/channels/:id/live`), simulated on a development machine with no relay. All of it is off with `MAIKI_MODULES_OFF`.
 
 ## Deploying
 See [`DEPLOY.md`](../DEPLOY.md): one Docker image (`Dockerfile`), Caddy for HTTPS and managed PostgreSQL (`deploy/`).
@@ -342,5 +358,6 @@ The pg driver path (`pg` package, TLS, SCRAM) is the one thing I could not run h
 - The sign-in token is kept in the tab's `sessionStorage` (gone when the tab closes), not in an HttpOnly cookie; the strict content policy is what keeps scripts away from it.
 - Offline mode (technician app, and Start / Done on the Cleaning page) keeps actions and photos on the device (IndexedDB) and sends them when the signal is back. Each carries an `Idempotency-Key`, so an action whose reply was lost is answered, not done twice. If someone else changed the ticket or room meanwhile, the server may refuse it and the app offers Retry or Discard. Only the technician app opens with no signal; the portal's Cleaning page works offline while it stays open. There is no full offline copy of the database. See `docs/phase-15.md`.
 - A property that loses internet cannot reach the central service desk until the link returns (local work continues). Edge-to-cloud sync is not built.
+- CCTV events from the box need something on site to raise them (the cameras' or NVR's alarms, or a detector) posting to the reporter; Maiki does not analyse video itself. Live video and recordings are tested against a stand-in relay, not yet a real MediaMTX box and cameras.
 - Energy readings are simulated; no inverter or meter protocol (Modbus, SunSpec, vendor clouds) is connected yet, and load and room switching changes Maiki's records only, not real relays.
 - Not built: on-call rotations and business-hours deadlines, per-tenant encryption keys, data-retention purge, payment webhook source verification beyond the HMAC already there, listing/inviting users (accounts are seeded).

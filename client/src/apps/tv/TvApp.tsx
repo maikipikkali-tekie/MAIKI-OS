@@ -4,9 +4,14 @@
 //
 // Remote: ▲ ▼ (or Channel +/−, Page Up/Down) change channel, digits jump to a channel, OK turns the sound on, G (or Info)
 // opens the guide, Back / Esc closes it. Lobby and restaurant screens stay on the channel staff chose.
+// A room TV is also run from the guest's phone (the guest page's "Your TV" card): it waits for commands and carries
+// them out. A new stay in the room starts the TV fresh (its own channel, full volume, the welcome with the new name).
+// Live channels (IPTV) play the site relay's stream; on a development machine they are simulated by the channel's
+// own running order, marked LIVE.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { TvEntry, TvSchedule, TvState } from "../../api/types";
 import { progressOf } from "../../components/cinema";
+import { HlsVideo } from "../../components/livevideo";
 
 const KEY = "maiki.tv.key";
 const SOUND = "maiki.tv.sound";
@@ -15,6 +20,8 @@ const pad = (n: number) => String(n).padStart(2, "0");
 const hhmm = (ms: number) => { const d = new Date(ms + 3 * 3600000); return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`; };
 // short clips: "07:31 · 20 s" instead of "07:31 – 07:31"
 const span = (a: number, b: number) => (b - a < 120000 ? `${hhmm(a)} · ${Math.round((b - a) / 1000)} s` : `${hhmm(a)} – ${hhmm(b)}`);
+// "Fri 27 Dec, 10:00" in property time
+const checkout = (iso: string) => `${new Date(Date.parse(iso)).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "Africa/Nairobi" })}, ${hhmm(Date.parse(iso))}`;
 
 class ScreenGone extends Error {}
 async function tv<T>(method: "GET" | "POST", path: string, body?: unknown, key?: string | null): Promise<T> {
@@ -90,6 +97,10 @@ function Player({ screenKey, onUnpaired }: { screenKey: string; onUnpaired: () =
   const playingTitle = useRef("");
   const manual = useRef(false); // the guest picked a channel: keep it until staff push another
   const pushed = useRef<string | null>(null);
+  const stayMark = useRef<string | null | undefined>(undefined); // the stay the TV is set up for (undefined: not loaded yet)
+  const [volume, setVolume] = useState(100);
+  const [remoteNote, setRemoteNote] = useState<{ text: string; until: number } | null>(null);
+  const [live, setLive] = useState<{ channelId: string; kind: "hls" | "sim" | "off"; url?: string } | null>(null);
 
   const t = now + offset;
   const fail = useCallback((e: unknown) => { if (e instanceof ScreenGone) onUnpaired(); }, [onUnpaired]);
@@ -103,6 +114,9 @@ function Player({ screenKey, onUnpaired }: { screenKey: string; onUnpaired: () =
         if (!alive) return;
         setOffset(Date.parse(s.serverTime) - Date.now());
         setState((old) => (old && old.version === s.version ? old : s));
+        // a new guest (or the guest left): back to the TV's own channel and volume, and greet whoever is in now
+        if (stayMark.current !== undefined && s.stay !== stayMark.current) { manual.current = false; pushed.current = s.channelId; setChannelId(s.channelId); setVolume(100); setWelcome(!!s.stay); setBanner(Date.now() + 6000); }
+        stayMark.current = s.stay;
         // staff pushed a channel (or this is the first load): follow it
         if (s.channelId !== pushed.current) { pushed.current = s.channelId; manual.current = false; setChannelId(s.channelId); setBanner(Date.now() + 6000); }
         else setChannelId((cur) => (cur && s.channels.some((c) => c.id === cur) ? cur : s.channelId));
@@ -129,7 +143,7 @@ function Player({ screenKey, onUnpaired }: { screenKey: string; onUnpaired: () =
 
   // clock
   useEffect(() => { const id = window.setInterval(() => setNow(Date.now()), 500); return () => clearInterval(id); }, []);
-  useEffect(() => { const id = window.setTimeout(() => setWelcome(false), 12_000); return () => clearTimeout(id); }, []);
+  useEffect(() => { if (!welcome) return; const id = window.setTimeout(() => setWelcome(false), 12_000); return () => clearTimeout(id); }, [welcome]);
 
   const entries = sched && sched.channel.id === channelId ? sched.entries : [];
   const idx = entries.findIndex((e) => Date.parse(e.start) <= t && Date.parse(e.end) > t);
@@ -157,6 +171,7 @@ function Player({ screenKey, onUnpaired }: { screenKey: string; onUnpaired: () =
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [curKey]);
   useEffect(() => { if (video.current) video.current.muted = !sound; }, [sound]);
+  useEffect(() => { for (const v of document.querySelectorAll<HTMLVideoElement>(".tv-root video")) v.volume = volume / 100; }, [volume, curKey, live]);
 
   // advert plays, sent in batches
   useEffect(() => {
@@ -176,6 +191,48 @@ function Player({ screenKey, onUnpaired }: { screenKey: string; onUnpaired: () =
     const i = Math.max(0, channels.findIndex((c) => c.id === channelId));
     tune(channels[(i + d + channels.length) % channels.length].id);
   }, [state, channels, channelId, tune]);
+  // the guest's phone: wait for commands (long poll); the first ask only learns where the queue is
+  const remote = useRef({ step, tune, channels, canSwitch: !!state?.canSwitch });
+  remote.current = { step, tune, channels, canSwitch: !!state?.canSwitch };
+  const isRoom = state?.screen.place === "room";
+  useEffect(() => {
+    if (!isRoom) return;
+    let alive = true, seq: number | null = null, timer = 0;
+    const note = (text: string) => setRemoteNote({ text, until: Date.now() + 3500 });
+    const run = (c: { kind: string; channelId?: string; volume?: number }) => {
+      const r = remote.current;
+      if (c.kind === "channel" && c.channelId && r.canSwitch) { const ch = r.channels.find((x) => x.id === c.channelId); if (ch) { r.tune(ch.id); note(`Channel ${ch.number} · from your phone`); } }
+      else if (c.kind === "next") { r.step(1); note("Next channel · from your phone"); }
+      else if (c.kind === "prev") { r.step(-1); note("Previous channel · from your phone"); }
+      else if (c.kind === "volume" && typeof c.volume === "number") { setVolume(c.volume); setSound(c.volume > 0); note(`Volume ${c.volume}`); }
+      else if (c.kind === "mute") { setSound((x) => { note(x ? "Sound off" : "Sound on"); return !x; }); }
+    };
+    const poll = async () => {
+      if (!alive) return;
+      try {
+        const r = await tv<{ seq: number; commands: { seq: number; kind: string; channelId?: string; volume?: number }[] }>("GET", seq == null ? "/v1/tv/commands" : `/v1/tv/commands?after=${seq}&wait=25`, undefined, screenKey);
+        if (!alive) return;
+        if (seq != null) for (const c of r.commands) run(c);
+        seq = r.seq;
+        timer = window.setTimeout(poll, 50);
+      } catch (e) { fail(e); timer = window.setTimeout(poll, 10_000); }
+    };
+    poll();
+    return () => { alive = false; clearTimeout(timer); };
+  }, [isRoom, screenKey, fail]);
+
+  // a live channel: ask how to play it whenever it is tuned
+  const tunedLive = !!channels.find((c) => c.id === channelId)?.live;
+  useEffect(() => {
+    if (!channelId || !tunedLive) { setLive(null); return; }
+    let alive = true;
+    tv<{ kind: "hls" | "sim"; url?: string }>("GET", `/v1/tv/channels/${channelId}/live`, undefined, screenKey)
+      .then((r) => { if (alive) setLive({ channelId, kind: r.kind, url: r.url }); })
+      .catch((e) => { fail(e); if (alive) setLive({ channelId, kind: "off" }); });
+    return () => { alive = false; };
+  }, [channelId, tunedLive, screenKey, fail]);
+  const liveNow = live && live.channelId === channelId ? live : null;
+
   useEffect(() => {
     if (!digits) return;
     const id = window.setTimeout(() => { const c = channels.find((x) => x.number === Number(digits)); if (c && state?.canSwitch) tune(c.id); setDigits(""); }, 1300);
@@ -208,12 +265,21 @@ function Player({ screenKey, onUnpaired }: { screenKey: string; onUnpaired: () =
   const progress = cur ? progressOf(cur, t) : 0;
   const ann = state?.announcement && Date.parse(state.announcement.endsAt) > t ? state.announcement : null;
 
+  const streaming = liveNow?.kind === "hls" && !!liveNow.url;
   return (
-    <div className={`tv-root ${idle ? "tv-idle" : ""}`} data-screen={state?.screen.id || ""} data-channel={channelId || ""} onClick={() => { setSound(true); setWelcome(false); }}>
-      <video ref={video} className={`tv-video ${cur && !cur.image && !failed ? "" : "hidden"}`} playsInline autoPlay muted
+    <div className={`tv-root ${idle ? "tv-idle" : ""}`} data-screen={state?.screen.id || ""} data-channel={channelId || ""} data-live={liveNow ? liveNow.kind : ""} onClick={() => { setSound(true); setWelcome(false); }}>
+      <video ref={video} className={`tv-video ${cur && !cur.image && !failed && !streaming && liveNow?.kind !== "off" ? "" : "hidden"}`} playsInline autoPlay muted
         onError={() => setFailed(cur ? cur.title : "")} onEnded={() => setNow(Date.now())} data-entry={cur && !cur.image ? cur.mediaId : ""} />
-      {cur?.image && media && <img className="tv-picture" src={media.url} alt={cur.title} data-entry={cur.mediaId} />}
-      {(!cur || failed) && (
+      {streaming && <HlsVideo url={liveNow!.url!} muted={!sound} className="tv-video" label={`${ch ? ch.name : "Live channel"}, live`} onFail={() => setLive({ channelId: liveNow!.channelId, kind: "off" })} />}
+      {cur?.image && media && !streaming && <img className="tv-picture" src={media.url} alt={cur.title} data-entry={cur.mediaId} />}
+      {liveNow?.kind === "off" && (
+        <div className="tv-card">
+          <div className="text-[1.6vw] tracking-[0.3em] text-white/50">{ch ? `CHANNEL ${ch.number} · LIVE` : "LIVE"}</div>
+          <div className="mt-4 text-[3.4vw] font-semibold text-white">{ch ? ch.name : "Live channel"}</div>
+          <div className="mt-2 text-[1.5vw] text-white/60">This live channel is not available right now.</div>
+        </div>
+      )}
+      {!streaming && liveNow?.kind !== "off" && (!cur || failed) && (
         <div className="tv-card">
           <div className="text-[1.6vw] tracking-[0.3em] text-white/50">{ch ? `CHANNEL ${ch.number}` : "MAIKI TV"}</div>
           <div className="mt-4 text-[3.4vw] font-semibold text-white">{failed ? failed : ch ? ch.name : state?.property.name || "Maiki TV"}</div>
@@ -225,11 +291,12 @@ function Player({ screenKey, onUnpaired }: { screenKey: string; onUnpaired: () =
       {/* top: channel and clock */}
       <div className="tv-top">
         <div className={`tv-chip transition-opacity ${showBanner || guide ? "opacity-100" : "opacity-0"}`}>{ch ? <><b>{ch.number}</b> {ch.name}</> : null}{digits && <b className="ml-3">{digits}_</b>}</div>
-        <div className="tv-clock">{cur?.kind === "ad" && <span className="tv-ad">Advert</span>}{hhmm(t)}</div>
+        <div className="tv-clock">{liveNow && liveNow.kind !== "off" && <span className="tv-live" data-sim={liveNow.kind === "sim" ? "1" : ""}>Live{liveNow.kind === "sim" ? " · simulated" : ""}</span>}{cur?.kind === "ad" && !streaming && <span className="tv-ad">Advert</span>}{hhmm(t)}</div>
       </div>
+      {remoteNote && now < remoteNote.until && <div className="tv-remote-note" role="status">{remoteNote.text}</div>}
 
       {/* bottom: what is on, then the ticker */}
-      {cur && cur.kind !== "ad" && (
+      {cur && cur.kind !== "ad" && !streaming && (
         <div className={`tv-banner transition-opacity ${showBanner ? "opacity-100" : "opacity-0"}`}>
           <div className="text-[1.1vw] uppercase tracking-widest text-white/60">Now · {span(Date.parse(cur.start), Date.parse(cur.end))}</div>
           <div className="text-[2.4vw] font-semibold">{cur.title}</div>
@@ -264,9 +331,10 @@ function Player({ screenKey, onUnpaired }: { screenKey: string; onUnpaired: () =
       {welcome && state?.welcome && !ann && (
         <div className="tv-welcome" onClick={(e) => { e.stopPropagation(); setWelcome(false); }}>
           <div className="text-[1.4vw] tracking-[0.3em] text-white/60">{state.property.name.toUpperCase()}</div>
-          <div className="mt-4 text-[5vw] font-semibold">{state.welcome.title}</div>
-          {state.screen.roomNumber && <div className="mt-1 text-[2vw] text-white/80">Room {state.screen.roomNumber}</div>}
+          <div className="mt-4 text-[5vw] font-semibold" data-guest={state.welcome.guestName || ""}>{state.welcome.guestName ? `${state.welcome.title.replace(/[!.]+$/, "")}, ${state.welcome.guestName}!` : state.welcome.title}</div>
+          {state.screen.roomNumber && <div className="mt-1 text-[2vw] text-white/80">Room {state.screen.roomNumber}{state.welcome.checkoutAt ? ` · check-out ${checkout(state.welcome.checkoutAt)}` : ""}</div>}
           {state.welcome.text && <p className="mx-auto mt-4 max-w-[60vw] text-[1.6vw] text-white/80">{state.welcome.text}</p>}
+          {state.welcome.openNow.length > 0 && <div className="tv-open-now mt-4 text-[1.3vw] text-white/70">Open now: {state.welcome.openNow.join(" · ")}</div>}
           {state.welcome.wifi && (
             <div className="tv-wifi mt-6 inline-block text-left text-[1.5vw]">
               <div className="text-white/60">Wi-Fi</div>

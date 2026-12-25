@@ -1,6 +1,6 @@
 // Shared building blocks for all three apps. Everything a person typed is rendered as React text
 // (never as HTML), so hostile text in a ticket can never run.
-import { useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes, type HTMLAttributes } from "react";
+import { useState, type ButtonHTMLAttributes, type PointerEvent as ReactPointerEvent, type ComponentType, type SVGProps, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes, type HTMLAttributes } from "react";
 import {
   AlarmClockOff, Archive, ArrowRight, ArrowUpRight, Camera, CheckCheck, ChevronDown, Flag, LoaderCircle, Lock, MessageSquare, Plus, RefreshCw, RotateCcw, Timer, TriangleAlert, Truck, Undo2, UserCheck,
 } from "lucide-react";
@@ -33,14 +33,39 @@ const SIZE: Record<Size, string> = {
 };
 export const buttonClass = (variant: Variant = "primary", size: Size = "md", extra?: string) =>
   cx(
-    "inline-flex cursor-pointer items-center justify-center font-semibold no-underline transition duration-150",
+    "btn inline-flex cursor-pointer items-center justify-center font-semibold no-underline transition duration-150",
     "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-aqua disabled:cursor-default disabled:opacity-50 disabled:active:translate-y-0",
     VARIANT[variant], SIZE[size], extra,
   );
 
 interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> { variant?: Variant; size?: Size }
-export function Button({ variant, size, className, type = "button", ...rest }: ButtonProps) {
-  return <button type={type} className={buttonClass(variant, size, className)} {...rest} />;
+export function Button({ variant, size, className, type = "button", onPointerDown, ...rest }: ButtonProps) {
+  return <button type={type} className={buttonClass(variant, size, className)} onPointerDown={(e) => { ripple(e); onPointerDown?.(e); }} {...rest} />;
+}
+
+/** Starts the tap ripple where the finger touched. It only shows inside `.fx` (the technician and guest apps). */
+export function ripple(e: ReactPointerEvent<HTMLElement>) {
+  const el = e.currentTarget;
+  if (!el.closest(".fx")) return;
+  const r = el.getBoundingClientRect();
+  el.style.setProperty("--rx", `${e.clientX - r.left}px`);
+  el.style.setProperty("--ry", `${e.clientY - r.top}px`);
+  el.style.setProperty("--rd", `${Math.max(r.width, r.height) * 2.4}px`);
+  el.classList.remove("rippling");
+  void el.offsetWidth; // restart the animation on a second tap
+  el.classList.add("rippling");
+}
+
+// ------------------------------------------------------------ icon tiles
+export type TileTone = "aqua" | "gold" | "green" | "amber" | "red" | "violet" | "teal" | "mute" | "current";
+type IconComponent = ComponentType<SVGProps<SVGSVGElement> & { className?: string }>;
+/** An icon in a rounded glass tile with a soft glow in its colour. Decorative: the label next to it carries the meaning. */
+export function IconTile({ icon: Icon, tone = "aqua", size = "md", pulse, className, children }: { icon?: IconComponent; tone?: TileTone; size?: "sm" | "md" | "lg" | "xl"; pulse?: boolean; className?: string; children?: ReactNode }) {
+  return (
+    <span aria-hidden className={cx("icon-tile", "tile-" + size, "tone-" + tone, pulse && "pulse", className)}>
+      {Icon ? <Icon /> : children}
+    </span>
+  );
 }
 
 /** A button that runs an async action and stays disabled until it finishes. */
@@ -62,7 +87,7 @@ export function AsyncButton({ onClick, children, ...rest }: Omit<ButtonProps, "o
 }
 
 export function LinkButton({ href, variant, size, className, children }: { href: string; variant?: Variant; size?: Size; className?: string; children: ReactNode }) {
-  return <a href={href} className={buttonClass(variant, size, className)}>{children}</a>;
+  return <a href={href} className={buttonClass(variant, size, className)} onPointerDown={ripple}>{children}</a>;
 }
 
 // ------------------------------------------------------------ surfaces and text

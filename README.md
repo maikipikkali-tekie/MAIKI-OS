@@ -29,7 +29,7 @@ them and the API from one port, under a strict content-security policy.
 | `npm run loadtest -w server -- --base <url>` | the pilot's peak against a running server: 300 live connections, 40 requests a second, with seven PASS/FAIL targets (see `docs/phase-15.md`) |
 | `node server/scripts/nova-sim.js` | a stand-in TBB NOVA feed with 20 faults, for rehearsing Energy before the real feed (see `docs/commissioning.md`) |
 | `npm run test:pg` | the same on PostgreSQL (see `server/README.md`) |
-| `npm run browsers` then `npm run test:ui` | install Chromium once, then 244 browser checks against the built apps |
+| `npm run browsers` then `npm run test:ui` | install Chromium once, then 259 browser checks against the built apps |
 | `npm run test:e2e` | 70 checks over 7 end-to-end journeys, several people each in their own browser (guest report to rating, checkout with a balance, strict turnover, property isolation, permissions, authenticator, recovery and emailed codes, password guessing) |
 | `npm run deps:latest` | bump every dependency to its newest release and reinstall |
 

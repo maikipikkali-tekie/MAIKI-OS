@@ -338,3 +338,32 @@ Migration 047 adds the request id, adapter, amount and last check to each attemp
 ## Site acceptance
 
 Check meter mapping and timestamps against actual TBB NOVA and gateway readings. Rehearse stale readings, a network interruption and manual key control. Reconcile a provider-authorized payment and reversal against a statement in a controlled pilot. Fixture tests do not commission hardware or enable live mobile collection.
+
+## After Phase 15: the technician's account page, and glowing icon tiles
+
+**My account in Maiki Jobs.** Technicians open it from the round initials button at the top right
+(`#/account`). Everything on it works in English and Kiswahili.
+
+| Section | What it does |
+|---|---|
+| Profile | Name, role and where they work ("Maiki staff · sent to properties as needed" when no property), phone and alert method |
+| Today | Open, urgent (P1/P2) and overdue jobs, from the same saved list as the job screen |
+| Account safety | A "N of 4 protections on" meter: authenticator, email for a lost phone, alerts on this phone, own password. Each row says why it matters and offers the next step |
+| Password and sign-out | Change password, sign out of this phone, sign out of every device |
+| Text and WhatsApp alerts | Phone number and channel |
+| This phone and no signal | Whether work is kept on the phone, what is waiting to send, the connection, and "Send now" |
+| Language and look | English or Kiswahili, light or dark, reduce motion |
+| Help | Lost phone, no signal, wrong job or property |
+
+With no signal the page still opens from what the phone saved, and anything that needs the server is
+greyed out with a note. The "confirm it's you" dialog is now mounted in the technician app too, so
+setting the sign-in email works there. The account pieces are shared with the portal's My account page
+(`client/src/components/account.tsx`), so both behave the same.
+
+**Icon tiles and living buttons.** The technician app and the guest page put their icons in rounded
+glass tiles with a soft glow in the icon's colour (`IconTile` in `client/src/components/ui.tsx`).
+Buttons there get a shine on hover, a ripple from where the finger touched, and a slightly deeper
+press. The effects only apply inside `.fx` (the technician and guest apps); the portal keeps its calmer
+look. Reduced motion (the device setting or the app's switch) stops all of it.
+
+`npm run test:ui` covers both: 15 new browser checks, 259 in all.

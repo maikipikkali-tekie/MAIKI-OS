@@ -1,11 +1,11 @@
 // The guest's page on their own phone. No account: reception gives a code for the stay.
 // Shows only their own room, the facilities meant for guests, and lets them report problems.
 import { useCallback, useState, type FormEvent, type ReactNode } from "react";
-import { AirVent, Bath, BedDouble, Check, Clock, Copy, DoorOpen, GlassWater, KeyRound, Lightbulb, LifeBuoy, LogOut, MapPin, MessageCircle, Send, ShowerHead, Sparkles, Star, Tag, Tv, Wifi, Wrench } from "lucide-react";
+import { AirVent, Bath, BedDouble, CircleCheck, CircleDot, Check, ConciergeBell, Clock, Compass, Copy, DoorOpen, GlassWater, Hourglass, KeyRound, Lightbulb, LifeBuoy, LogOut, MapPin, MessageCircle, MessageCircleQuestion, Send, ShowerHead, Sparkles, Star, Tag, Tv, Wifi, Wrench } from "lucide-react";
 import { errText, get, getToken, isApiError, post, setToken } from "../../api/client";
 import type { Facility, GuestCategory, GuestRequestKind, GuestRoomDetail, GuestStatus, GuestStay, GuestTicket } from "../../api/types";
 import { useToast } from "../../components/toast";
-import { AsyncButton, Brand, Button, Chip, FactGrid, Input, Label, Loading, OpenBadge, SectionTitle, Textarea, hoursText } from "../../components/ui";
+import { AsyncButton, Brand, Button, Chip, FactGrid, IconTile, Input, Label, Loading, OpenBadge, SectionTitle, Textarea, hoursText, type TileTone } from "../../components/ui";
 import { ThemeButton } from "../../components/theme";
 import { useAsync, useKeepAlive, useSignedOut } from "../../hooks";
 import { ago, cx } from "../../lib/format";
@@ -22,25 +22,26 @@ interface GuestSession { pid: string; room: string }
 type Tab = "room" | "info" | "help";
 
 // Tap what's wrong: each tile files the right kind of ticket with a ready-made title (typing is optional).
-interface Problem { key: string; cat: GuestCategory; label: string; title: string; Icon: typeof Wifi }
+interface Problem { key: string; cat: GuestCategory; label: string; title: string; Icon: typeof Wifi; tone: TileTone }
 const PROBLEMS: Problem[] = [
-  { key: "wifi", cat: "network", label: "Wi-Fi / internet", title: "Wi-Fi not working", Icon: Wifi },
-  { key: "tv", cat: "tv_media", label: "TV", title: "TV not working", Icon: Tv },
-  { key: "ac", cat: "other", label: "Air conditioning", title: "Air conditioning not working", Icon: AirVent },
-  { key: "water", cat: "other", label: "Water / shower", title: "Problem with the water or shower", Icon: ShowerHead },
-  { key: "power", cat: "power", label: "Lights / power", title: "Lights or power not working", Icon: Lightbulb },
-  { key: "door", cat: "access", label: "Door / lock", title: "Problem with the door or lock", Icon: KeyRound },
-  { key: "other", cat: "other", label: "Something else", title: "", Icon: Wrench },
+  { key: "wifi", cat: "network", label: "Wi-Fi / internet", title: "Wi-Fi not working", Icon: Wifi, tone: "aqua" },
+  { key: "tv", cat: "tv_media", label: "TV", title: "TV not working", Icon: Tv, tone: "violet" },
+  { key: "ac", cat: "other", label: "Air conditioning", title: "Air conditioning not working", Icon: AirVent, tone: "teal" },
+  { key: "water", cat: "other", label: "Water / shower", title: "Problem with the water or shower", Icon: ShowerHead, tone: "aqua" },
+  { key: "power", cat: "power", label: "Lights / power", title: "Lights or power not working", Icon: Lightbulb, tone: "gold" },
+  { key: "door", cat: "access", label: "Door / lock", title: "Problem with the door or lock", Icon: KeyRound, tone: "amber" },
+  { key: "other", cat: "other", label: "Something else", title: "", Icon: Wrench, tone: "mute" },
 ];
 const REQUEST_ICONS: Record<GuestRequestKind, typeof Wifi> = { towels: Bath, cleaning: Sparkles, toiletries: ShowerHead, water: GlassWater };
-const GSTATUS: Record<GuestStatus, [string, string]> = {
-  received: ["We got your message", "text-teal"],
-  in_progress: ["We're on it", "text-teal"],
-  needs_reply: ["We need a reply from you", "text-amber"],
-  resolved: ["Fixed. Please confirm", "text-green"],
-  closed: ["Closed", "text-mute"],
-  cancelled: ["Cancelled", "text-mute"],
+const GSTATUS: Record<GuestStatus, [string, string, typeof Wifi, TileTone]> = {
+  received: ["We got your message", "text-teal", CircleDot, "teal"],
+  in_progress: ["We're on it", "text-teal", Wrench, "aqua"],
+  needs_reply: ["We need a reply from you", "text-amber", MessageCircleQuestion, "amber"],
+  resolved: ["Fixed. Please confirm", "text-green", CircleCheck, "green"],
+  closed: ["Closed", "text-mute", Check, "mute"],
+  cancelled: ["Cancelled", "text-mute", Hourglass, "mute"],
 };
+const TAB_ICON = { room: BedDouble, info: Compass, help: LifeBuoy } as const;
 
 export function GuestApp() {
   const [session, setSession] = useState<GuestSession | null>(() => (getToken() ? loadJson<GuestSession | null>(KEY, null) : null));
@@ -51,16 +52,16 @@ export function GuestApp() {
   useSignedOut(end);
   useKeepAlive(!!session);
 
-  if (!session) return <><Underwater bubbles={10} /><div className="fixed top-3 right-3 z-40 flex items-center gap-1"><LangButton account={false} /><ThemeButton /></div><Entry onOpen={(s) => { saveJson(KEY, s); setSession(s); }} /></>;
+  if (!session) return <div className="fx"><Underwater bubbles={10} /><div className="fixed top-3 right-3 z-40 flex items-center gap-1"><LangButton account={false} /><ThemeButton /></div><Entry onOpen={(s) => { saveJson(KEY, s); setSession(s); }} /></div>;
 
   return (
-    <>
+    <div className="fx">
     <Underwater bubbles={10} />
     <div className="relative z-10 min-h-screen pt-10">
       <SurfaceWaves height={40} />
       <header className="glass-strong sticky top-10 z-20 flex items-center justify-between gap-3 border-b px-4 py-3">
-        <b className="text-[17px]">{t("Your stay")}</b>
-        <span className="inline-flex items-center gap-1.5 text-[13px] text-mute"><ClockLine seconds={false} className="mr-1.5 text-fg/80" /><DoorOpen className="size-4" />{t("Room {n}", { n: session.room })}<LangButton account={false} className="ml-1" /><ThemeButton className="ml-1.5 size-8" /></span>
+        <b className="text-[17px] whitespace-nowrap">{t("Your stay")}</b>
+        <span className="inline-flex items-center gap-1.5 text-[13px] whitespace-nowrap text-mute"><ClockLine seconds={false} className="mr-1.5 hidden text-fg/80 min-[430px]:inline" /><IconTile icon={DoorOpen} tone="gold" size="sm" />{t("Room {n}", { n: session.room })}<LangButton account={false} className="ml-1" /><ThemeButton className="ml-1.5 size-8" /></span>
       </header>
       <div key={lang} className="wrap mx-auto max-w-[520px] px-4 pt-3 pb-24">
         <div className="tabs my-2 grid grid-cols-3 gap-1 rounded-full border border-edge/10 bg-abyss/40 p-1">
@@ -68,9 +69,9 @@ export function GuestApp() {
             <button
               key={k}
               onClick={() => setTab(k)}
-              className={cx("cursor-pointer rounded-full px-2 py-2.5 text-[13px] leading-tight transition", tab === k ? "on bg-gold font-semibold text-ink" : "text-fg")}
+              className={cx("inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-full px-2 py-2 text-[13px] leading-tight transition", tab === k ? "on bg-gold font-semibold text-ink" : "text-fg")}
             >
-              {label}
+              <IconTile icon={TAB_ICON[k]} tone={tab === k ? "current" : "aqua"} size="sm" className="hidden min-[440px]:inline-grid" />{label}
             </button>
           ))}
         </div>
@@ -84,7 +85,7 @@ export function GuestApp() {
         </p>
       </div>
     </div>
-    </>
+    </div>
   );
 }
 
@@ -113,7 +114,7 @@ function Entry({ onOpen }: { onOpen: (s: GuestSession) => void }) {
     <div className="wrap rise relative z-10 mx-auto max-w-[440px] px-4 pt-36 pb-10">
       <SurfaceWaves height={96} />
       <form onSubmit={submit} className="sheet glass-strong rounded-3xl border p-7 shadow-[0_30px_80px_-30px_rgb(0_0_0/0.8)]">
-        <Brand label={t("Welcome")} className="text-lg" />
+        <div className="flex items-center justify-between gap-3"><Brand label={t("Welcome")} className="text-lg" /><IconTile icon={KeyRound} tone="gold" size="lg" pulse /></div>
         <p className="mt-2 text-sm text-mute">{t("Enter your room number and the code reception gave you.")}</p>
         <Label htmlFor="g-room">{t("Room number")}</Label>
         <Input id="g-room" inputMode="numeric" placeholder={t("e.g. 204")} required autoComplete="off" value={room} onChange={(e) => setRoom(e.target.value)} />
@@ -151,7 +152,7 @@ function RoomTab({ s, onExpired }: { s: GuestSession; onExpired: () => void }) {
       <StayCards onExpired={onExpired} />
       <Sheet>
         <div className="flex items-center gap-3">
-          <span className="grid size-10 place-items-center rounded-xl bg-gold/15 text-gold"><BedDouble className="size-5" /></span>
+          <IconTile icon={BedDouble} tone="gold" size="md" />
           <div className="big text-lg font-bold">{d.type.name}</div>
         </div>
         <p className="mt-2 mb-3 text-sm text-mute">{d.type.description}</p>
@@ -186,7 +187,7 @@ function StayCards({ onExpired }: { onExpired: () => void }) {
   return (
     <>
       <Sheet className="space-y-3">
-        <SectionTitle>{t("Reception")}</SectionTitle>
+        <SectionTitle className="flex items-center gap-2"><IconTile icon={ConciergeBell} tone="gold" size="sm" />{t("Reception")}</SectionTitle>
         {r.data.departureAt && <p>Scheduled checkout · {new Date(r.data.departureAt).toLocaleString("en-KE",{timeZone:"Africa/Nairobi"})} EAT</p>}
         <select aria-label="Reception request" className="w-full rounded-xl bg-panel p-3" value={kind} onChange={e=>{choose(e.target.value);edit("");}}>
           <option value="extension">Request later checkout</option>
@@ -196,17 +197,19 @@ function StayCards({ onExpired }: { onExpired: () => void }) {
         <input aria-label="Request details" className="w-full rounded-xl bg-panel p-3" maxLength={120} value={detail} onChange={e=>edit(e.target.value)}
           placeholder={kind==="visitor"?"Visitor name and expected time":kind==="extension"?"Requested date and time":"Room preference"}/>
         <p className="text-sm text-mute">Reception must confirm changes and verify visitors in person. Leave out ID numbers and payment details.</p>
+        <div className="flex flex-wrap items-center gap-3">
         <AsyncButton disabled={detail.trim().length<2 || r.data.desk.some(d=>d.kind===kind&&["pending","inside"].includes(d.status))} onClick={async()=>{
           try{await post("/v1/guest/desk",{kind,detail});edit("");r.reload();toast("Sent to reception");}
           catch(e){toast(errText(e),true);}
-        }}>Send to reception</AsyncButton>
+        }}><Send className="size-4" />Send to reception</AsyncButton>
+        <button className="cursor-pointer text-sm text-mute underline" onClick={r.reload}>Refresh requests</button>
+        </div>
         {r.data.desk.map((d,i)=><p key={i} className="capitalize">{d.kind} · {d.status}</p>)}
-        <button className="text-sm underline" onClick={r.reload}>Refresh requests</button>
       </Sheet>
       {wifi && (
         <Sheet className="wifi-card">
           <div className="flex items-center gap-3">
-            <span className="grid size-10 place-items-center rounded-xl bg-teal/15 text-teal"><Wifi className="size-5" /></span>
+            <IconTile icon={Wifi} tone="aqua" size="md" />
             <div className="min-w-0">
               <div className="text-xs text-mute">{t("Wi-Fi network")}</div>
               <div className="wifi-name truncate text-lg font-bold">{wifi.name}</div>
@@ -221,14 +224,14 @@ function StayCards({ onExpired }: { onExpired: () => void }) {
         </Sheet>
       )}
       <Sheet className="ask-housekeeping">
-        <SectionTitle className="flex items-center gap-1.5"><Sparkles className="size-3.5" />{t("Ask housekeeping")}</SectionTitle>
+        <SectionTitle className="flex items-center gap-2"><IconTile icon={Sparkles} tone="violet" size="sm" />{t("Ask housekeeping")}</SectionTitle>
         <div className="grid grid-cols-2 gap-2">
           {requestKinds.map(({ kind, label }) => {
             const Icon = REQUEST_ICONS[kind];
             const waiting = open.has(kind);
             return (
               <AsyncButton key={kind} variant="ghost" disabled={waiting} data-kind={kind} className="guest-request justify-start py-3 text-left" onClick={() => ask(kind, label)}>
-                <Icon className="size-4 shrink-0" />{waiting ? t("{what}: on its way", { what: t(label) }) : t(label)}
+                <IconTile icon={Icon} tone={waiting ? "green" : "violet"} size="sm" pulse={waiting} />{waiting ? t("{what}: on its way", { what: t(label) }) : t(label)}
               </AsyncButton>
             );
           })}
@@ -256,7 +259,7 @@ function AroundTab({ s, onExpired }: { s: GuestSession; onExpired: () => void })
       {r.data.facilities.map((f) => (
         <Sheet key={f.id}>
           <div className="flex items-start justify-between gap-2">
-            <b>{f.name}</b>
+            <b className="flex items-center gap-2.5"><IconTile icon={MapPin} tone={f.openNow ? "green" : "mute"} size="sm" />{f.name}</b>
             <OpenBadge open={f.openNow} />
           </div>
           <div className="mt-1 flex items-center gap-1.5 text-[13px] text-mute"><MapPin className="size-3.5" />{f.location}</div>
@@ -297,7 +300,7 @@ function HelpTab({ onExpired }: { onExpired: () => void }) {
     <>
       <p className="mt-3 text-sm text-mute">{t("Something not working? Tell us and we'll sort it. For an emergency, call reception.")}</p>
       <Sheet>
-        <SectionTitle className="flex items-center gap-1.5"><LifeBuoy className="size-3.5" />{t("Report a problem")}</SectionTitle>
+        <SectionTitle className="flex items-center gap-2"><IconTile icon={LifeBuoy} tone="red" size="sm" />{t("Report a problem")}</SectionTitle>
         <div className="am grid grid-cols-2 gap-2">
           {PROBLEMS.map((p) => (
             <button
@@ -307,11 +310,11 @@ function HelpTab({ onExpired }: { onExpired: () => void }) {
               onClick={() => setPick(p)}
               aria-pressed={pick?.key === p.key}
               className={cx(
-                "flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-3.5 text-left text-sm font-semibold transition",
+                "flex cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-3 text-left text-sm font-semibold transition",
                 pick?.key === p.key ? "border-gold bg-gold/10 text-gold" : "border-edge/10 text-fg hover:bg-edge/[0.06]",
               )}
             >
-              <p.Icon className="size-4 shrink-0" />{t(p.label)}
+              <IconTile icon={p.Icon} tone={pick?.key === p.key ? "gold" : p.tone} size="md" />{t(p.label)}
             </button>
           ))}
         </div>
@@ -335,7 +338,7 @@ function HelpTab({ onExpired }: { onExpired: () => void }) {
 function GuestTicketCard({ t: tk, onChanged }: { t: GuestTicket; onChanged: () => void }) {
   const toast = useToast();
   const [reply, setReply] = useState("");
-  const [label, tone] = GSTATUS[tk.status];
+  const [label, tone, StatusIcon, tile] = GSTATUS[tk.status];
   const attempt = (fn: () => Promise<unknown>, ok?: string) => async () => {
     try { await fn(); if (ok) toast(ok); onChanged(); } catch (x) { toast(errText(x), true); }
   };
@@ -345,7 +348,7 @@ function GuestTicketCard({ t: tk, onChanged }: { t: GuestTicket; onChanged: () =
         <b>{tk.title}</b>
         <span className="font-mono text-xs text-mute">{tk.number}</span>
       </div>
-      <div className={cx("my-1 text-sm font-medium", tone)}>{t(label)}</div>
+      <div className={cx("guest-status my-1.5 flex items-center gap-2 text-sm font-medium", tone)}><IconTile icon={StatusIcon} tone={tile} size="sm" pulse={tk.status === "needs_reply"} />{t(label)}</div>
       <ul className="tl m-0 list-none p-0">
         {tk.timeline.map((e, i) => (
           <li key={i} className={cx("relative ml-1.5 border-l-2 border-edge/10 py-2 pl-5", e.by !== "support" && "sys")}>

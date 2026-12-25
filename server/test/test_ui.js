@@ -300,6 +300,38 @@ const untilQueued = async (page, owner, n, ms = 15000) => { const t0 = Date.now(
   await tp.waitForSelector(".push-card .push-alerts");
   T("the technician app offers phone alerts", ["off", "unsupported", "blocked"].includes(await tp.locator(".push-card .push-alerts").getAttribute("data-push")));
 
+  // ---------- the technician's account page, and the glowing icon tiles
+  const techMe = (await api("GET", "/v1/me", null, techTok)).j;
+  T("the job list shows icon tiles", (await tp.locator(".fx .push-card .icon-tile").count()) === 1);
+  await tp.click(".account-link"); await tp.waitForSelector(".account-page .acct-name");
+  T("the technician app uses living buttons", (await tp.locator(".fx .account-page .btn").count()) >= 3 && (await tp.locator(".fx .acct-password .icon-tile").count()) === 1);
+  T("the initials button opens My account with the name and role", (await tp.evaluate(() => location.hash)) === "#/account" && (await tp.locator(".acct-name").innerText()) === techMe.name && (await tp.locator(".acct-role").innerText()) === "Technician");
+  T("the account button shows letters only", /^\p{L}{1,2}$/u.test((await tp.locator(".account-link").innerText()).trim()), await tp.locator(".account-link").innerText());
+  await tp.waitForFunction(() => document.querySelector(".acct-stat[data-stat=open] b")?.textContent !== "–");
+  const mine = (await api("GET", "/v1/support/queue?mine=1", null, techTok)).j.tickets;
+  T("Today counts the technician's open jobs", Number(await tp.locator(".acct-stat[data-stat=open] b").innerText()) === mine.length && Number(await tp.locator(".acct-stat[data-stat=urgent] b").innerText()) === mine.filter((x) => x.priority === "P1" || x.priority === "P2").length, `${mine.length}`);
+  T("the safety checklist matches the account", (await tp.locator(".safety-row[data-check=mfa]").getAttribute("data-on")) === (techMe.mfaEnrolled ? "1" : "0") && (await tp.locator(".safety-row[data-check=email]").getAttribute("data-on")) === "0" && (await tp.locator(".safety-row[data-check=password]").getAttribute("data-on")) === "1");
+  const onCount = await tp.locator(".safety-row[data-on='1']").count();
+  T("the safety meter shows how many protections are on", Number(await tp.locator(".safety-meter").getAttribute("aria-valuenow")) === onCount && (await tp.locator(".acct-safety").innerText()).includes(`${onCount} of 4 protections on`));
+  T("without email set up the page says so", (await tp.locator(".acct-safety .email-off").count()) === 1 && (await tp.locator("#s-email").count()) === 0);
+  T("phone alerts show their state on the account page", ["off", "unsupported", "blocked"].includes(await tp.locator(".safety-row[data-check=push] .push-alerts").getAttribute("data-push")));
+  T("every account section has its icon tile", (await tp.locator(".acct-section > h2 > .icon-tile").count()) === 7);
+  await tp.click(".lang-choice [data-lang=sw]"); await tp.waitForSelector("text=Usalama wa akaunti");
+  await tp.waitForTimeout(300);
+  T("the language changed on the account page is saved on the account", (await api("GET", "/v1/me", null, techTok)).j.lang === "sw" && (await tp.evaluate(() => location.hash)) === "#/account");
+  await tp.click(".lang-choice [data-lang=en]"); await tp.waitForSelector("text=Account safety");
+  await tp.waitForTimeout(300);
+  await tp.click(".acct-password"); await tp.waitForSelector("h2:has-text('Change password')");
+  await tp.click("button:has-text('Cancel')"); await tp.waitForSelector(".account-page .acct-name");
+  T("Change password opens the password screen and Cancel returns to My account", (await tp.evaluate(() => location.hash)) === "#/account" && (await api("GET", "/v1/me", null, techTok)).j.lang === "en");
+  await tctx.setOffline(true);
+  await tp.reload(); await tp.waitForSelector(".account-page .acct-offline", { timeout: 15000 });
+  T("with no signal My account still opens from what the phone saved, with changes greyed out", (await tp.locator(".acct-name").innerText()) === techMe.name && (await tp.locator(".acct-alerts fieldset[disabled]").count()) === 1 && (await tp.locator(".acct-signin fieldset[disabled]").count()) === 1);
+  await tctx.setOffline(false);
+  await tp.goto(BASE + "/tech#/"); await tp.waitForSelector(".push-card");
+  T("the guest page uses icon tiles and living buttons", (await g.locator(".fx .icon-tile").count()) >= 3 && (await g.locator(".fx .btn").count()) >= 1);
+  T("the portal keeps its calmer buttons (no tile effects)", (await fd.locator(".fx").count()) === 0);
+
   // ---------- network page (front desk: view only)
   await fd.click(".nav a:has-text('Network')"); await fd.waitForSelector(".link-card");
   T("the Network page shows each internet link with its chart", (await fd.locator(".link-card").count()) === 3 && (await fd.locator(".link-card svg[role=img]").count()) === 3);

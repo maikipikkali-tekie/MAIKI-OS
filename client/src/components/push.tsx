@@ -8,10 +8,11 @@ import { disablePush, enablePush, pushState, type PushState } from "../lib/push"
 import { useToast } from "./toast";
 import { AsyncButton } from "./ui";
 
-export function PushButton({ className, compact = false }: { className?: string; compact?: boolean }) {
+export function PushButton({ className, compact = false, onState }: { className?: string; compact?: boolean; onState?: (s: PushState) => void }) {
   const toast = useToast();
-  const [state, setState] = useState<PushState | null>(null);
-  useEffect(() => { let live = true; pushState().then((s) => live && setState(s)).catch(() => live && setState("unsupported")); return () => { live = false; }; }, []);
+  const [state, setRaw] = useState<PushState | null>(null);
+  const setState = (s: PushState) => { setRaw(s); onState?.(s); };
+  useEffect(() => { let live = true; pushState().then((s) => live && setState(s)).catch(() => live && setState("unsupported")); return () => { live = false; }; }, []); // eslint-disable-line react-hooks/exhaustive-deps
   if (state === null) return null;
 
   const note =

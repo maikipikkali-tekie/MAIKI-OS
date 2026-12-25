@@ -174,7 +174,7 @@ function accessFor(auth, ticket, memberships) {
   }
   // A guest sees (and may reply to, confirm or re-open) only tickets raised from their own room.
   if (auth.role === "guest") {
-    const mine = auth.scope && auth.scope.roomId && ticket.guest_ref === `guest:${auth.scope.roomId}`;
+    const mine = auth.scope && auth.scope.roomId && ticket.guest_ref === `guest:${auth.scope.stayId}`;
     return { view: !!mine, internal: false, work: false, lead: false, confirm: !!mine };
   }
   const m = memberships.find((x) => x.team_id === ticket.team_id);
@@ -254,7 +254,7 @@ async function createTicket({ propertyId, roomNumber, facilityId, category, titl
   return created;
 }
 
-async function listTickets({ propertyId, teamIds, ids, assigneeId, status, priority, roomId, facilityId, openOnly, limit = 50 }) {
+async function listTickets({ propertyId, guestRef, teamIds, ids, assigneeId, status, priority, roomId, facilityId, openOnly, limit = 50 }) {
   const where = [], params = [];
   if (ids) {
     if (!ids.length) return [];
@@ -266,6 +266,7 @@ async function listTickets({ propertyId, teamIds, ids, assigneeId, status, prior
     where.push(`team_id IN (${teamIds.map(() => "?").join(",")})`); params.push(...teamIds);
   }
   if (assigneeId) { where.push("assignee_id = ?"); params.push(assigneeId); }
+  if (guestRef) { where.push("guest_ref = ?"); params.push(guestRef); }
   if (roomId) { where.push("room_id = ?"); params.push(roomId); }
   if (facilityId) { where.push("facility_id = ?"); params.push(facilityId); }
   if (status) { where.push("status = ?"); params.push(status); }
@@ -499,8 +500,22 @@ async function raiseMonitoringTicket({ propertyId, category, title, description,
   return { ticket: await createTicket({ propertyId, category, title, description, priority, channel: "monitoring", requesterId: null }), created: true };
 }
 
-async function stats({ teamIds, propertyId }) {
-  const rows = await listTickets({ teamIds, propertyId, openOnly: true, limit: 100 });
+async function openRows({teamIds,propertyId,dispatched=[]}){
+  const args=[...OPEN];
+  const inList=(key,ids)=>{args.push(...ids);return key+" IN ("+ids.map(()=>"?").join(",")+")";};
+  let where="status IN ("+OPEN.map(()=>"?").join(",")+")";
+  if(propertyId){where+=" AND property_id=?";args.push(propertyId);}
+  if(teamIds){
+    const clauses=[];
+    if(teamIds.length)clauses.push(inList("team_id",teamIds));
+    if(dispatched.length)clauses.push(inList("id",dispatched));
+    if(!clauses.length)return [];
+    where+=" AND ("+clauses.join(" OR ")+")";
+  }
+  return db.all("SELECT id,number,title,room_id,requester_id,team_id,tier,property_id,priority,status,created_at,first_response_at,paused_at,response_due,resolve_due FROM tickets WHERE "+where,args);
+}
+async function stats(options){return countOpen(await openRows(options));}
+function countOpen(rows){
   const by = { P1: 0, P2: 0, P3: 0, P4: 0 }; let breached = 0, atRisk = 0, unassigned = 0;
   for (const r of rows) { by[r.priority]++; const s = slaState(r); if (s === "breached") breached++; if (s === "at_risk") atRisk++; if (r.status === "new") unassigned++; }
   return { open: rows.length, unassigned, breached, atRisk, byPriority: by };
@@ -582,6 +597,6 @@ module.exports = {
   dispatch, recall, endDispatch, progress,
   PRIORITIES, CATEGORIES, CHANNELS, STATUSES, RESOLUTION_CODES, TRANSITIONS, OPEN, AUTO_CLOSE_HOURS,
   seedSupportIfEmpty, membershipsOf, listTeams, getTeam, accessFor, whyNotMember, membersOfTeam, setMember, removeMember, pruneMemberships,
-  createTicket, getTicket, getTicketByNumber, listTickets, timeline, shape, sortByUrgency, slaState,
+  createTicket, getTicket, getTicketByNumber, listTickets, timeline, shape, sortByUrgency, slaState,openRows,countOpen,
   addComment, addPhoto, getAttachment, assign, changeStatus, escalate, changePriority, reopen, slaSweep, stats, raiseMonitoringTicket,
 };

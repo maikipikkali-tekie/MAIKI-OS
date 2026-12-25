@@ -59,6 +59,12 @@ let srv;
   srv = spawn("node", ["--no-warnings", "server.js"], { env: ENV, cwd: ROOT, stdio: process.env.SHOW ? "inherit" : "ignore" });
   process.on("exit", () => { try { srv.kill("SIGKILL"); } catch {} });
   await TD.waitReady(PORT);
+  // This suite runs with 2-second request timeouts. A database still warming up (PostgreSQL under a busy machine) can
+  // take longer for the first sign-ins, and the server then cuts them off. Wait until a sign-in answers before testing.
+  for (let i = 0, t0 = Date.now(); Date.now() - t0 < 60000; i++) {
+    const ok = await call("POST", "/v1/auth/login", { userId: "u_manager" }).then((r) => r.s === 200, () => false);
+    if (ok) break; await sleep(500);
+  }
   const tok = async (u) => (await call("POST", "/v1/auth/login", { userId: u })).j.token;
   const sup = await tok("u_admin"), mgr = await tok("u_manager"), front = await tok("u_frontdesk"), hk = await tok("u_housekeeping"), joel = await tok("u_technician");
 

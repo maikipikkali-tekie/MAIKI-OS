@@ -32,6 +32,9 @@ services:
     profiles: ["local-db"]
     image: postgres:16-alpine
     restart: always
+    # Query visibility: pg_stat_statements totals the time spent per query; queries over half a second go to the log.
+    command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements", "-c", "pg_stat_statements.track=top",
+              "-c", "log_min_duration_statement=500", "-c", "max_connections=100"]
     environment:
       POSTGRES_DB: maiki
       POSTGRES_USER: maiki_owner

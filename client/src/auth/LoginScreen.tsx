@@ -1,10 +1,11 @@
 // Staff sign-in, shared by the portal and the technician app:
-// password -> (authenticator code | authenticator setup -> recovery codes) -> signed in.
+// password -> (authenticator code, or for a lost phone a recovery code or an emailed code | authenticator setup ->
+// recovery codes) -> signed in.
 // Forgotten password: authenticator code + a recovery code -> new password -> sign in as usual.
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { ArrowLeft, KeyRound, LifeBuoy, ShieldCheck, Smartphone } from "lucide-react";
+import { ArrowLeft, KeyRound, LifeBuoy, Mail, ShieldCheck, Smartphone } from "lucide-react";
 import { errText, get, isApiError, post, setToken } from "../api/client";
-import type { MfaConfirmResult, MfaEnrollment, SignInResult } from "../api/types";
+import type { EmailCodeSent, MfaConfirmResult, MfaEnrollment, SignInResult } from "../api/types";
 import { useToast } from "../components/toast";
 import { AsyncButton, Brand, Button, Input, KeyBox, Label, RecoveryCodes } from "../components/ui";
 import { NewPasswordFields, pairProblem, PasswordInput } from "../components/password";
@@ -15,7 +16,7 @@ import { ThemeButton } from "../components/theme";
 type Step =
   | { k: "password"; notice?: string; uid?: string }
   | { k: "forgot"; uid: string }
-  | { k: "code"; challenge: string }
+  | { k: "code"; challenge: string; emailCode?: boolean }
   | { k: "enrol"; setupToken: string; en: MfaEnrollment }
   | { k: "recovery"; result: MfaConfirmResult };
 
@@ -72,7 +73,7 @@ export function LoginScreen({ onSignedIn }: { onSignedIn: (r: SignInResult) => v
             onError={setMsg}
             onResult={async (r) => {
               if (r.token) return done(r);
-              if (r.mfaRequired && r.challenge) return go({ k: "code", challenge: r.challenge });
+              if (r.mfaRequired && r.challenge) return go({ k: "code", challenge: r.challenge, emailCode: r.emailCode });
               if (r.mfaSetupRequired && r.setupToken) {
                 try {
                   const en = await post<MfaEnrollment>("/v1/auth/mfa/enroll", { setupToken: r.setupToken });
@@ -84,10 +85,16 @@ export function LoginScreen({ onSignedIn }: { onSignedIn: (r: SignInResult) => v
         )}
         {step.k === "code" && (
           <CodeStep
+            onEmail={step.emailCode ? async () => {
+              setMsg("");
+              try { return await post<EmailCodeSent>("/v1/auth/mfa/email", { challenge: step.challenge }); }
+              catch (x) { stepFailed(x, errText(x)); return null; }
+            } : undefined}
             onSubmit={async (code) => {
               try {
                 const r = await post<SignInResult>("/v1/auth/mfa/verify", { challenge: step.challenge, code });
                 if (r.recoveryCodesLeft !== undefined) toast(`Recovery code used. ${r.recoveryCodesLeft} left.`);
+                if (/^\d{8}$/.test(code)) toast("Signed in with an emailed code. Ask your admin to reset your authenticator, then set it up on your new phone.");
                 done(r);
               } catch (x) { stepFailed(x, "That code didn't work. Each code works once, so wait for the next one and try again."); }
             }}
@@ -194,17 +201,32 @@ function PasswordStep({ uid0, notice, onForgot, onResult, onError }: {
   );
 }
 
-function CodeStep({ onSubmit }: { onSubmit: (code: string) => Promise<void> }) {
+function CodeStep({ onSubmit, onEmail }: { onSubmit: (code: string) => Promise<void>; onEmail?: () => Promise<EmailCodeSent | null> }) {
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
+  const [sent, setSent] = useState<EmailCodeSent | null>(null);
   return (
-    <form onSubmit={async (e) => { e.preventDefault(); setBusy(true); try { await onSubmit(code.trim()); } finally { setBusy(false); } }}>
-      <div className="mb-3 grid size-10 place-items-center rounded-full bg-teal/15 text-teal"><Smartphone className="size-5" /></div>
-      <h2 className="text-lg font-semibold">Enter your authenticator code</h2>
-      <p className="mt-1 text-sm text-mute">Open your authenticator app and type the 6-digit code for Maiki OS. Lost your phone? Use one of your recovery codes.</p>
+    <form onSubmit={async (e) => { e.preventDefault(); setBusy(true); try { await onSubmit(code.replace(/\s/g, "")); } finally { setBusy(false); } }}>
+      <div className="mb-3 grid size-10 place-items-center rounded-full bg-teal/15 text-teal">{sent ? <Mail className="size-5" /> : <Smartphone className="size-5" />}</div>
+      {sent ? (
+        <>
+          <h2 className="text-lg font-semibold">Enter the code we emailed</h2>
+          <p className="email-sent mt-1 text-sm text-mute" role="status">We sent an 8-digit code to {sent.to}. It works once, for {Math.round(sent.expiresInSec / 60)} minutes. Not there? Check your spam folder.</p>
+        </>
+      ) : (
+        <>
+          <h2 className="text-lg font-semibold">Enter your authenticator code</h2>
+          <p className="mt-1 text-sm text-mute">Open your authenticator app and type the 6-digit code for Maiki OS. Lost your phone? Use one of your recovery codes{onEmail ? ", or get a code by email" : ""}.</p>
+        </>
+      )}
       <Label htmlFor="code">Code</Label>
       <Input id="code" name="code" autoComplete="one-time-code" inputMode="text" required autoFocus value={code} onChange={(e) => setCode(e.target.value)} className="font-mono tracking-widest" />
       <Button type="submit" className="mt-5 w-full" disabled={busy}>Sign in</Button>
+      {onEmail && (
+        <AsyncButton type="button" variant="ghost" size="sm" className="email-code mt-3 w-full" onClick={async () => { const r = await onEmail(); if (r) { setSent(r); setCode(""); } }}>
+          {sent ? "Send another code" : "Lost your phone? Email me a code"}
+        </AsyncButton>
+      )}
     </form>
   );
 }

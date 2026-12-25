@@ -52,8 +52,8 @@ function verifyToken(token) {
 
 // Guest self-service tokens are scoped to exactly one room + stay, never a
 // general account, per the Payments service spec.
-function issueGuestToken({ propertyId, roomId, invoiceId }) {
-  return issueToken({ sub: `guest_${roomId}`, role: "guest", propertyId, scope: { roomId, invoiceId }, expiresInSec: 1800 });
+function issueGuestToken({ propertyId, roomId, invoiceId, stayId }) {
+  return issueToken({ sub: `guest_${roomId}`, role: "guest", propertyId, scope: { roomId, invoiceId, stayId }, expiresInSec: 1800 });
 }
 
 // Legacy ID-only sign-in. Only available when MAIKI_DEV_LOGIN=1 (tests / local demos). Never in production.

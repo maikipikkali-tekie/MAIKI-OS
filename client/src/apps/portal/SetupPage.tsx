@@ -175,6 +175,7 @@ function AddRoomForm({ data, pid, typeId, onSaved, onCancel }: { data: SetupOver
   const [number, setNumber] = useState("");
   const [type, setType] = useState(typeId || data.roomTypes[0]?.id || "");
   const [floor, setFloor] = useState("");
+  const [bedCount, setBedCount] = useState(1);
   const [devices, setDevices] = useState<string[]>(DEVICES.map((d) => d[0]));
   const [err, setErr] = useState("");
   const n = number.trim().toUpperCase();
@@ -193,7 +194,7 @@ function AddRoomForm({ data, pid, typeId, onSaved, onCancel }: { data: SetupOver
     if (taken) { setErr(`Room ${n} already exists.`); return; }
     if (floorValue === null || Number.isNaN(floorValue)) { setErr("Which floor is it on?"); return; }
     try {
-      await post(`/v1/properties/${pid}/rooms`, { number: n, roomTypeId: type, floor: floorValue, devices });
+      await post(`/v1/properties/${pid}/rooms`, { number: n, roomTypeId: type, floor: floorValue, devices, bedCount });
       toast(`Room ${n} added. It is empty and ready to book.`);
       onSaved();
     } catch (e) { setErr(errText(e)); }
@@ -208,7 +209,7 @@ function AddRoomForm({ data, pid, typeId, onSaved, onCancel }: { data: SetupOver
         </div>
         <div>
           <Label htmlFor="nr-type">Room type</Label>
-          <Select id="nr-type" value={type} onChange={(e) => setType(e.target.value)}>
+          <Select id="nr-type" value={type} onChange={(e) => { setType(e.target.value); setBedCount(1); }}>
             {data.roomTypes.map((x) => <option key={x.id} value={x.id}>{x.name} · {kes(x.nightlyRateKes)}</option>)}
           </Select>
         </div>
@@ -217,6 +218,13 @@ function AddRoomForm({ data, pid, typeId, onSaved, onCancel }: { data: SetupOver
           <Input id="nr-floor" inputMode="numeric" placeholder={guess !== null ? `${guess === 0 ? "Ground (0)" : guess} from the number` : "e.g. 5"} value={floor} onChange={(e) => setFloor(e.target.value.replace(/[^\d-]/g, "").slice(0, 4))} />
         </div>
       </div>
+      <label className="my-3 block text-sm">Allocation
+        <select className="ml-3 rounded-lg border border-edge/20 bg-panel p-2" value={bedCount} onChange={e=>setBedCount(Number(e.target.value))}>
+          <option value="1">Whole room</option>
+          {Array.from({length:Math.max(0,(t?.maxGuests || 1)-1)},(_,i)=><option key={i} value={i+2}>{i+2} separate beds</option>)}
+        </select>
+      </label>
+      {bedCount>1 && <p className="mb-3 text-sm text-mute">Creates {n}A through {n}{String.fromCharCode(64+bedCount)}. Use a room type priced per bed. Shared devices are registered on bed A. Each bed has separate bookings, guest access and cleaning.</p>}
       <Label>Devices installed (they appear in device health)</Label>
       <div className="flex flex-wrap gap-3 text-sm">
         {DEVICES.map(([k, l]) => (

@@ -184,15 +184,31 @@ async function createRoom(req, res, params, body) {
   if (floor === null) throw new HttpError(400, "invalid_request", "give the floor for this room number");
   const devices = body.devices === undefined ? Object.keys(DEVICE_LABEL) : body.devices;
   if (!Array.isArray(devices) || devices.some((d) => !DEVICE_LABEL[d])) throw new HttpError(400, "invalid_request", "devices: tv, wifi_ap, smart_lock");
-  const roomId = `room_${params.propertyId}_${number}`;
-  if (await repo.getRoom(roomId)) throw new HttpError(409, "number_taken", `room ${number} already exists`);
-  await db.run("INSERT INTO rooms (id, property_id, number, floor, status, room_type_id) VALUES (?, ?, ?, ?, 'vacant', ?)", [roomId, params.propertyId, number, floor, type.id]);
-  await copyAmenitiesToRoom(roomId, await typeAmenities(type.id));
-  const t0 = new Date().toISOString();
-  for (const d of [...new Set(devices)])
-    await db.run("INSERT INTO room_devices (id, room_id, kind, label, status, detail, updated_at) VALUES (?, ?, ?, ?, 'online', 'Added in setup', ?)", [`dev_${number}_${d === "wifi_ap" ? "ap" : d === "smart_lock" ? "lock" : "tv"}_${crypto.randomBytes(2).toString("hex")}`, roomId, d, DEVICE_LABEL[d], t0]);
-  await repo.audit(auth.sub, "room.created", { room: number, floor, roomTypeId: type.id, roomType: type.name });
-  json(res, 201, { room: { number, floor, roomTypeId: type.id, roomType: type.name, state: "vacant" } });
+  const beds = body.bedCount ?? 1;
+  if (!Number.isInteger(beds) || beds < 1 || beds > Number(type.max_guests) || (beds > 1 && number.length > 5))
+    throw new HttpError(400,"invalid_request","Choose a bed count within the room capacity and a room number of up to five characters for shared rooms");
+  const units = Array.from({length:beds}, (_,i) => beds === 1 ? number : number + String.fromCharCode(65+i));
+  await db.atomic(async () => {
+    if (db.driver === "postgres") await db.get("SELECT id FROM properties WHERE id=? FOR UPDATE",[params.propertyId]);
+    const existing = await db.all("SELECT number,shared_room FROM rooms WHERE property_id=?",[params.propertyId]);
+    const taken = new Set(existing.flatMap(r=>[r.number,r.shared_room]));
+    if ([number,...units].some(n=>taken.has(n))) throw new HttpError(409,"number_taken","Room or bed number already exists");
+    const amenities = await typeAmenities(type.id);
+    for (const unit of units) {
+      const roomId = "room_" + params.propertyId + "_" + unit;
+      await db.run("INSERT INTO rooms (id,property_id,number,floor,status,room_type_id,shared_room,bed_label) VALUES (?,?,?,?,'vacant',?,?,?)",
+        [roomId,params.propertyId,unit,floor,type.id,beds>1 ? number : null,beds>1 ? unit.slice(-1) : null]);
+      await copyAmenitiesToRoom(roomId,amenities);
+      await require("../db/accommodation").record(roomId,"created",auth.sub);
+      // Shared hardware is registered once, on the first bed.
+      if (unit === units[0]) for (const d of new Set(devices))
+        await db.run("INSERT INTO room_devices (id,room_id,kind,label,status,detail,updated_at) VALUES (?,?,?,?,'online','Added in setup',?)",
+          ["dev_"+crypto.randomBytes(8).toString("hex"),roomId,d,DEVICE_LABEL[d],new Date().toISOString()]);
+    }
+  });
+  await repo.audit(auth.sub, "room.created", {room:number,floor,roomTypeId:type.id,roomType:type.name,units});
+  require("../lib/events").publish({type:"room",propertyId:params.propertyId,change:"created"});
+  json(res,201,{room:{number,floor,roomTypeId:type.id,roomType:type.name,state:"vacant"},units});
 }
 
 // Reads and checks facility fields. `base` is the current row when editing (missing fields keep their value).

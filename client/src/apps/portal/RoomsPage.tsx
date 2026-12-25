@@ -8,7 +8,10 @@ import { useAsync, usePersisted } from "../../hooks";
 import { arrivalShort, arrivalText, cx, isTodayInNairobi } from "../../lib/format";
 import { usePortal } from "./context";
 import { ROOM_STATE, ROOM_STATE_ORDER } from "./roomStates";
+import { DeskRequests } from "./DeskRequests";
+import { StayDesk } from "./StayDesk";
 import { RoomPanel } from "./RoomPanel";
+import { HardwarePanel,useHardware } from "./RoomHardware";
 
 interface Filters { state: RoomState | null; floor: number | null; query: string; attention: boolean }
 const NO_FILTERS: Filters = { state: null, floor: null, query: "", attention: false };
@@ -19,10 +22,16 @@ const matches = (r: RoomListItem, f: Filters) =>
   (!f.state || r.state === f.state) &&
   (f.floor === null || r.floor === f.floor) &&
   (!f.query || r.number.startsWith(f.query.trim())) &&
-  (!f.attention || r.openTickets > 0 || r.deviceIssues > 0);
+  (!f.attention || r.openTickets > 0 || r.openRepairs > 0 || r.deviceIssues > 0);
 
 export function RoomsPage({ selected }: { selected?: string }) {
+  const { pid } = usePortal();
+  return <PropertyRooms key={pid} selected={selected}/>;
+}
+
+function PropertyRooms({ selected }: { selected?: string }) {
   const { pid, can, me } = usePortal();
+  const hardware=useHardware(pid);
   const board = useAsync(() => get<RoomBoard>(`/v1/properties/${pid}/rooms`), [pid], { refreshOnFocus: true, live: (e) => (e.type === "room" || e.type === "ticket") && e.propertyId === pid });
   // State, floor and "needs attention" are remembered per person and property; the typed room number is not.
   const [saved, setSaved] = usePersisted<Saved>(`rooms.filters.${pid}`, NO_SAVED, me.id);
@@ -36,28 +45,46 @@ export function RoomsPage({ selected }: { selected?: string }) {
   const setF = (v: Filters) => { setQuery(v.query); setSaved({ state: v.state, floor: v.floor, attention: v.attention }); };
 
   const rooms = board.data?.rooms ?? [];
+  const beds = rooms.filter(r=>r.shared_room);
+  const whole = rooms.length - beds.length;
+  const physical = whole + new Set(beds.map(r=>r.shared_room)).size;
   const floors = useMemo(() => [...new Set(rooms.map((r) => r.floor))].sort((a, b) => a - b), [rooms]);
   const active = f.state || f.floor !== null || f.query || f.attention;
   const matchCount = rooms.filter((r) => matches(r, f)).length;
 
   return (
     <>
-      <PageHeader eyebrow="Operations" title="Rooms" sub={board.data ? `${rooms.length} rooms · pick one to see it and act on it` : "Loading rooms…"} actions={<Freshness at={board.updatedAt} loading={board.loading} onRefresh={board.reload} />} />
+      <PageHeader eyebrow="Operations" title="Rooms" sub={!board.data ? "Loading rooms…" : beds.length
+        ? `${physical} physical rooms · ${whole} whole-room units + ${beds.length} individual beds · ${rooms.length} bookable units`
+        : `${rooms.length} rooms · pick one to see it and act on it`} actions={<Freshness at={board.updatedAt} loading={board.loading} onRefresh={board.reload} />} />
       {board.data && rooms.length === 0 && (
         <Empty icon={<BedDouble className="size-6 text-aqua" />} action={can("property.setup") ? { href: "#/setup", label: "Add rooms in Prices & setup" } : undefined}>
           This property has no rooms yet.{!can("property.setup") && " Ask an admin to add them."}
         </Empty>
       )}
+      {rooms.some(r=>r.shared_room) && <Card className="mb-4 p-4">
+        <h2 className="mb-2 font-semibold">Shared rooms</h2>
+        <div className="flex flex-wrap gap-4">{[...new Set(rooms.map(r=>r.shared_room).filter(Boolean))].map(n=>{
+          const beds=rooms.filter(r=>r.shared_room===n);
+          return <div key={n}><b>Room {n}</b><p className="text-xs text-mute">{beds.filter(r=>r.state==="occupied").length}/{beds.length} occupied · {beds.filter(r=>r.state==="vacant").length} ready</p>
+            <div className="mt-1 flex gap-2">{beds.map(r=><a className="text-sm underline" href={"#/rooms/"+r.number} key={r.id}>{r.bed_label} · {ROOM_STATE[r.state].short}</a>)}</div>
+          </div>;
+        })}</div>
+        <p className="mt-2 text-xs text-mute">Board totals count each private room and each separately bookable bed once.</p>
+      </Card>}
       {board.error != null && !board.data && <LoadError error={board.error} />}
 
       {board.data ? (
         <Overview board={board.data} filter={f.state} onFilter={(s) => set({ state: f.state === s ? null : s })} />
       ) : !board.error && <OverviewSkeleton />}
 
+      <HardwarePanel source={hardware}/>
+      {can("rooms.front_office") && <DeskRequests key={"desk-"+pid} pid={pid}/>}
+      {can("rooms.front_office") && board.data?.stays && <StayDesk key={pid} board={board.data} refresh={board.reload} />}
       <Toolbar
         f={f}
         floors={floors}
-        attentionCount={rooms.filter((r) => r.openTickets || r.deviceIssues).length}
+        attentionCount={rooms.filter((r) => r.openTickets || r.openRepairs || r.deviceIssues).length}
         set={set}
         onJump={(n) => { if (rooms.some((r) => r.number === n)) location.hash = "#/rooms/" + n; }}
       />
@@ -72,7 +99,7 @@ export function RoomsPage({ selected }: { selected?: string }) {
           )}
           {board.data ? <FloorGrid rooms={rooms} floors={floors} f={f} selected={selected} /> : <GridSkeleton />}
         </Card>
-        <RoomPanel number={selected} onChanged={board.reload} />
+        <RoomPanel key={pid} number={selected} onChanged={board.reload} hardware={hardware.rows.find(r=>selected&&r.units.includes(selected))}/>
       </div>
     </>
   );
@@ -82,7 +109,7 @@ export function RoomsPage({ selected }: { selected?: string }) {
 function Overview({ board, filter, onFilter }: { board: RoomBoard; filter: RoomState | null; onFilter: (s: RoomState) => void }) {
   const total = board.rooms.length || 1;
   const count = (s: RoomState) => board.summary.find((x) => x.status === s)?.count ?? 0;
-  const arrivalsToday = board.rooms.filter((r) => r.arrivalAt && isTodayInNairobi(r.arrivalAt)).length;
+  const arrivalsToday = board.stays?.filter(s => s.status!=="in_house" && s.arrival_at && isTodayInNairobi(s.arrival_at)).length ?? board.rooms.filter((r) => r.arrivalAt && isTodayInNairobi(r.arrivalAt)).length;
   const sellable = count("vacant");
   return (
     <Card className="mb-4 p-4 sm:p-5">
@@ -248,6 +275,7 @@ function RoomTile({ r, idx, dim, selected }: { r: RoomListItem; idx: number; dim
   const detail = r.arrivalAt && (r.state === "booked" || r.state === "cleaning") ? arrivalShort(r.arrivalAt) : st.short;
   const problems = [
     r.openTickets ? `${r.openTickets} open ticket${r.openTickets > 1 ? "s" : ""}` : "",
+    r.openRepairs ? r.openRepairs + " open repairs" : "",
     r.deviceIssues ? `${r.deviceIssues} device problem${r.deviceIssues > 1 ? "s" : ""}` : "",
   ].filter(Boolean);
   const tip = [`Room ${r.number}`, st.label, r.arrivalAt ? `guest arriving ${arrivalText(r.arrivalAt)}` : "", ...problems].filter(Boolean).join(" · ");
@@ -272,9 +300,10 @@ function RoomTile({ r, idx, dim, selected }: { r: RoomListItem; idx: number; dim
         <Icon className={cx("mt-0.5 size-4 shrink-0", st.text)} aria-hidden />
       </span>
       <small className={cx("block truncate text-[10.5px] leading-tight font-medium", r.state === "occupied" ? "text-fg/80" : st.text)}>{detail}</small>
-      {(r.openTickets > 0 || r.deviceIssues > 0) && (
+      {(r.openTickets > 0 || r.openRepairs > 0 || r.deviceIssues > 0) && (
         <span className="absolute -top-1.5 -right-1.5 flex gap-0.5" aria-hidden>
           {r.openTickets > 0 && <span className="grid size-4.5 place-items-center rounded-full bg-red text-[10px] font-bold text-white ring-2 ring-panel">{r.openTickets}</span>}
+          {r.openRepairs > 0 && <span className="rounded bg-amber px-1 text-xs text-ink">Repair</span>}
           {r.deviceIssues > 0 && <span className="grid size-4.5 place-items-center rounded-full bg-amber text-[10px] font-bold text-ink ring-2 ring-panel">!</span>}
         </span>
       )}

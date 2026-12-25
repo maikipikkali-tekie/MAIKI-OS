@@ -49,9 +49,10 @@ async function run() {
       // Postgres: a multi-statement simple query runs as ONE implicit
       // transaction, so the schema change and the history row commit
       // together. (Separate BEGIN/COMMIT calls through a pool could land
-      // on different connections and silently not be atomic.)
+      // on different connections and silently not be atomic.) SET LOCAL lifts the
+      // query time limit (PG_STATEMENT_TIMEOUT_MS) for this migration only.
       try {
-        await db.exec(`${sql}\nINSERT INTO schema_migrations (version) VALUES ('${version}');`);
+        await db.exec(`SET LOCAL statement_timeout = 0;\n${sql}\nINSERT INTO schema_migrations (version) VALUES ('${version}');`);
         applied.push(version);
       } catch (err) {
         throw new Error(`migration ${version} failed and was rolled back: ${err.message}`);

@@ -147,6 +147,7 @@ async function create(req, res, params, body) {
         const number = String(f * 100 + n);
         const roomId = `room_${id}_${number}`;
         await db.run("INSERT INTO rooms (id, property_id, number, floor, status, room_type_id) VALUES (?, ?, ?, ?, 'vacant', ?)", [roomId, id, number, f, typeId]);
+        await require("../db/accommodation").record(roomId,"created",auth.sub);
         for (const c of STARTER_AMENITIES) await db.run("INSERT INTO room_amenities (room_id, code) VALUES (?, ?)", [roomId, c]);
         for (const [kind, label, short] of DEVICES)
           await db.run("INSERT INTO room_devices (id, room_id, kind, label, status, detail, updated_at) VALUES (?, ?, ?, ?, 'online', 'Added with the property', ?)", [`dev_${slug.slice(0, 20)}_${number}_${short}_${crypto.randomBytes(3).toString("hex")}`, roomId, kind, label, t0]);

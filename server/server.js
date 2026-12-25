@@ -38,6 +38,8 @@ const reports = require("./routes/reports");
 const propnames = require("./lib/propnames");
 const threats = require("./lib/threats");
 const photos = require("./lib/photos");
+// The routes the technician outbox sends offline actions to: a repeat with the same Idempotency-Key is answered, not run again.
+const { idempotent } = require("./lib/idempotency");
 
 const modules = require("./lib/modules");
 
@@ -61,6 +63,7 @@ const routes = [
   route("GET", "/v1/auth/dev-users", auth.devUsers),
   route("POST", "/v1/auth/refresh", auth.refresh),
   route("POST", "/v1/auth/mfa/verify", auth.mfaVerify),
+  route("POST", "/v1/auth/mfa/email", auth.mfaEmail),
   route("POST", "/v1/auth/mfa/enroll", auth.mfaEnroll),
   route("POST", "/v1/auth/mfa/confirm", auth.mfaConfirm),
   route("POST", "/v1/auth/password", auth.changePassword),
@@ -69,6 +72,9 @@ const routes = [
   route("POST", "/v1/auth/signout-all", auth.signoutAll),
   route("GET", "/v1/me", me.me),
   route("POST", "/v1/me/lang", me.setMyLang),
+  route("POST", "/v1/me/email", me.setMyEmail),
+  route("POST", "/v1/me/email/confirm", me.confirmMyEmail),
+  route("POST", "/v1/me/email/remove", me.removeMyEmail),
   route("GET", "/v1/me/push", me.myPush),
   route("POST", "/v1/me/push", me.addPush),
   route("POST", "/v1/me/push/delete", me.removePush),
@@ -78,6 +84,7 @@ const routes = [
   route("GET", "/v1/events", live.stream),
   route("POST", "/v1/me/inbox/read", me.readInbox),
   route("GET", "/v1/admin/notifications", me.listNotifications),
+  route("GET", "/v1/admin/backups", me.backups),
   route("POST", "/v1/admin/notifications/run", me.runNotifications),
   route("POST", "/v1/admin/users/:userId/reset-mfa", auth.adminResetMfa),
   route("POST", "/v1/admin/users/:userId/reset-password", auth.adminResetPassword),
@@ -95,10 +102,19 @@ const routes = [
   route("POST", "/v1/admin/access/reset", access.reset),
 
   route("POST", "/v1/properties/:propertyId/invoices", payments.createInvoice),
+  route("GET", "/v1/properties/:propertyId/finance", require("./routes/finance").read),
+  route("POST", "/v1/properties/:propertyId/finance/repair", require("./routes/finance").repairCost),
+  route("POST", "/v1/properties/:propertyId/finance", require("./routes/finance").write),
+  route("GET", "/v1/properties/:propertyId/finance/day", require("./routes/finance").report),
+  route("POST", "/v1/properties/:propertyId/finance/day", require("./routes/finance").close),
   route("GET", "/v1/invoices/:invoiceId", payments.getInvoice),
   route("POST", "/v1/invoices/:invoiceId/pay", payments.payInvoice),
   route("POST", "/v1/webhooks/mpesa/callback", payments.webhookHandler("mpesa")),
   route("POST", "/v1/webhooks/airtel/callback", payments.webhookHandler("airtel")),
+  route("POST", "/v1/webhooks/mpesa/:propertyId/:token", payments.sandboxCallback("mpesa")),
+  route("POST", "/v1/webhooks/airtel/:propertyId/:token", payments.sandboxCallback("airtel")),
+  route("GET", "/v1/properties/:propertyId/payments/reconciliation", payments.reconciliation),
+  route("POST", "/v1/properties/:propertyId/payments/reconciliation", payments.reconciliation),
   route("GET", "/v1/properties/:propertyId/transactions", payments.listTransactions),
 
   route("GET", "/v1/properties/:propertyId/network/links", network.listLinks),
@@ -178,10 +194,23 @@ const routes = [
   route("POST", "/v1/properties/:propertyId/vision/settings", vision.saveSettings),
   route("GET", "/v1/properties/:propertyId/vision/views", vision.views),
 
+  route("GET", "/v1/properties/:propertyId/residents", require("./routes/residents").list),
+  route("POST", "/v1/properties/:propertyId/residents", require("./routes/residents").intake, { maxBody: 512 * 1024 }),
+  route("GET", "/v1/properties/:propertyId/residents/waitlist", require("./routes/residents").queue),
+  route("GET", "/v1/properties/:propertyId/residents/:residentId", require("./routes/residents").detail),
+  route("POST", "/v1/properties/:propertyId/residents/waitlist", require("./routes/residents").queue),
+  route("POST", "/v1/properties/:propertyId/residents/allocate", require("./routes/residents").allocate),
+  route("POST", "/v1/properties/:propertyId/residents/:residentId", require("./routes/residents").update),
+  route("POST", "/v1/properties/:propertyId/terms", require("./routes/residents").term),
   route("GET", "/v1/properties/:propertyId/rooms", hospitality.listRooms),
+  route("GET", "/v1/properties/:propertyId/overview", require("./routes/overview").overview),
+  route("GET", "/v1/properties/:propertyId/room-hardware", require("./routes/roomHardware").list),
+  route("POST", "/v1/properties/:propertyId/room-hardware/:taskId/complete", require("./routes/roomHardware").complete),
   route("GET", "/v1/properties/:propertyId/rooms/:number", property.roomDetail),
-  route("POST", "/v1/properties/:propertyId/rooms/:number/action", property.roomAction),
+  route("POST", "/v1/properties/:propertyId/rooms/:number/action", idempotent(property.roomAction)),
   route("POST", "/v1/undo", property.undoChange),
+  route("POST", "/v1/properties/:propertyId/cleaning-availability", property.availability),
+  route("POST", "/v1/properties/:propertyId/cleaning-policy", property.cleaningPolicy),
   route("POST", "/v1/properties/:propertyId/rooms/bulk", bulk.rooms),
   route("POST", "/v1/tickets/bulk", bulk.tickets),
   route("GET", "/v1/properties/:propertyId/facilities", property.listFacilities),
@@ -191,7 +220,7 @@ const routes = [
   route("GET", "/v1/technicians", dispatch.pool),
   route("POST", "/v1/tickets/:ticketId/dispatch", dispatch.send),
   route("POST", "/v1/tickets/:ticketId/recall", dispatch.recall),
-  route("POST", "/v1/tickets/:ticketId/progress", dispatch.progress),
+  route("POST", "/v1/tickets/:ticketId/progress", idempotent(dispatch.progress)),
   route("GET", "/v1/admin/tickets", support.adminList),
   route("GET", "/v1/properties", properties.list),
   route("POST", "/v1/properties", properties.create),
@@ -223,11 +252,11 @@ const routes = [
   route("GET", "/v1/support/teams", support.teams),
   route("POST", "/v1/admin/support/sla-sweep", support.sweep),
   route("GET", "/v1/tickets/:ticketId", support.detail),
-  route("POST", "/v1/tickets/:ticketId/comments", support.comment),
-  route("POST", "/v1/tickets/:ticketId/photos", support.photo, { maxBody: photos.MAX_BODY }),
+  route("POST", "/v1/tickets/:ticketId/comments", idempotent(support.comment)),
+  route("POST", "/v1/tickets/:ticketId/photos", idempotent(support.photo), { maxBody: photos.MAX_BODY }),
   route("GET", "/v1/attachments/:attachmentId", support.attachment),
-  route("POST", "/v1/tickets/:ticketId/assign", support.assign),
-  route("POST", "/v1/tickets/:ticketId/status", support.status),
+  route("POST", "/v1/tickets/:ticketId/assign", idempotent(support.assign)),
+  route("POST", "/v1/tickets/:ticketId/status", idempotent(support.status)),
   route("POST", "/v1/tickets/:ticketId/escalate", support.escalate),
   route("POST", "/v1/tickets/:ticketId/priority", support.priority),
   route("POST", "/v1/tickets/:ticketId/reopen", support.reopen),
@@ -243,6 +272,9 @@ const routes = [
   route("POST", "/v1/guest/tickets/:ticketId/confirm", guest.confirm),
   route("POST", "/v1/guest/tickets/:ticketId/not-fixed", guest.notFixed),
   route("POST", "/v1/guest/tickets/:ticketId/rate", guest.rate),
+  route("POST", "/v1/guest/desk", require("./routes/desk").submit),
+  route("GET", "/v1/properties/:propertyId/desk", require("./routes/desk").desk),
+  route("POST", "/v1/properties/:propertyId/desk", require("./routes/desk").desk),
   route("GET", "/v1/guest/stay", guest.stay),
   route("POST", "/v1/guest/requests", guest.request),
   route("GET", "/v1/properties/:propertyId/guest-requests", requests.list),
@@ -411,7 +443,10 @@ const server = http.createServer({
     }
     // Everything the handler audits is stamped with this caller's address and device.
     // Row-level security: no property data until requireAuth() sets this request's scope (lib/tenant.js).
-    await reqctx.run(reqctx.fromRequest(req), () => tenant.run(() => match.handler(req, res, params, body, rawBody)));
+    await reqctx.run(reqctx.fromRequest(req), () => tenant.run(async () => {
+      await guest.validateSession(req, url.pathname);
+      return match.handler(req, res, params, body, rawBody);
+    }));
   } catch (err) {
     if (res.headersSent) return;
     if (err instanceof HttpError) {
@@ -461,24 +496,9 @@ server.on("clientError", (err, socket) => {
 
 /**
  * A real server (NODE_ENV=production) refuses to start with demo settings, so a missed setting cannot ship:
- * demo sign-in, made-up session or encryption keys, or the single-file database.
+ * demo sign-in, made-up session or encryption keys, or the single-file database (lib/production.js).
  */
-/** What a new, empty database is filled with: "demo" (Kilimani Residence and its people) or "clean" (only the
- *  platform admin). MAIKI_SEED chooses; the default is clean on a real server and demo everywhere else. */
-function seedMode(env = process.env) {
-  return env.MAIKI_SEED === "demo" || env.MAIKI_SEED === "clean" ? env.MAIKI_SEED : env.NODE_ENV === "production" ? "clean" : "demo";
-}
-
-function productionProblems(env = process.env) {
-  if (env.NODE_ENV !== "production") return [];
-  const out = [];
-  if (env.MAIKI_DEV_LOGIN === "1") out.push("MAIKI_DEV_LOGIN=1 lets anyone sign in with just a user ID: set MAIKI_DEV_LOGIN=0");
-  if (String(env.MAIKI_SESSION_SECRET || "").length < 32) out.push("MAIKI_SESSION_SECRET must be set to 32+ random characters (sessions are signed with it)");
-  if (String(env.MAIKI_MASTER_KEY || "").length < 32) out.push("MAIKI_MASTER_KEY must be set to 32+ random characters (sign-in secrets are encrypted with it)");
-  if ((env.DB_DRIVER || "sqlite") !== "postgres" || !env.DATABASE_URL) out.push("use PostgreSQL: DB_DRIVER=postgres and DATABASE_URL=postgresql://…");
-  if (seedMode(env) === "demo") out.push("MAIKI_SEED=demo would fill a new database with the demo property, its people and its known payment secrets: remove it");
-  return out;
-}
+const { seedMode, problems: productionProblems } = require("./lib/production");
 
 async function start() {
   const problems = productionProblems();
@@ -487,10 +507,11 @@ async function start() {
     for (const p of problems) console.error("  - " + p);
     process.exit(1);
   }
-  if (process.env.NODE_ENV === "production" && process.env.MAIKI_PAYMENT_SIMULATOR !== "0") console.warn("[startup] MAIKI_PAYMENT_SIMULATOR is on: payments are confirmed by the built-in simulator. Set it to 0 once M-Pesa / Airtel are connected.");
+  if (process.env.NODE_ENV === "production") console.warn("[startup] Live mobile collection unavailable. Simulator disabled in production.");
   await migrate.run();
   await perms.load(); // role permissions, including any changes an admin made
   if (seedMode() === "demo") {
+    await require("./db/connection").atomic(async () => {
     // the demo property Kilimani Residence with its people, rooms, links, tickets, energy kit, TV channels and cameras
     await repo.seedIfEmpty();
     await repo.seedRoomsIfEmpty("prop_kilimani");
@@ -499,22 +520,30 @@ async function start() {
     if (modules.on("energy")) await energy.seedEnergyIfEmpty("prop_kilimani"); // Maiki Energy demo: solar, battery, inverters, generator, mains
     if (modules.on("media") && process.env.MAIKI_MEDIA_DEMO !== "0") await require("./lib/media").seedIfEmpty("prop_kilimani"); // Maiki Media demo channels (+ the media folder)
     if (modules.on("vision") && process.env.MAIKI_VISION_DEMO !== "0") await require("./lib/vision").seedIfEmpty("prop_kilimani"); // Maiki Vision demo cameras (simulated)
+    });
   } else {
     // a real deployment: nothing made up (no demo property, people or payment secrets), only the platform admin
     await repo.seedAdminIfEmpty();
     await supportDb.seedSupportIfEmpty({ demo: false });
   }
   await auth.ensureCredentials();
+  await require("./db/accommodation").baseline();
   await require("./lib/filestore").moveFromDatabase(require("./db/connection")); // photos saved in the database before files
   await threats.loadBlocks(); // addresses still under a block
   await userstate.load(); // live role / property / switched-off state for every account
   await propnames.load(); // property names for ticket cards
   if (process.env.MAIKI_DEV_LOGIN === "1") console.warn("[auth] WARNING: MAIKI_DEV_LOGIN=1 lets anyone sign in with just a user ID. For local demos and tests ONLY.");
 
+  require("./db/backup").schedule();
+  require("./lib/payments").schedule();            // asks the sandbox providers about payments still waiting
+  require("./lib/payments/reconcile").schedule();  // nightly mobile-money reconciliation
+  require("./lib/autoCheckout").start(envMs("MAIKI_CHECKOUT_INTERVAL_MS", 60000));
   // SLA engine: warn, breach, escalate, auto-close. Every minute.
   setInterval(() => supportDb.slaSweep().catch((e) => console.error("[sla-sweep]", e)), 60000);
   // Routine maintenance: raise tickets for jobs that have come round.
   setInterval(() => schedules.sweep().catch((e) => console.error("[schedules]", e)), envMs("MAIKI_SCHEDULE_INTERVAL_MS", 60000));
+  if (modules.on("energy")) require("./lib/energyMonitor").start();
+  require("./lib/roomGateway").start();
   // Maiki Energy: bring every property's readings up to now (simulated until the inverters are connected).
   if (modules.on("energy")) setInterval(() => require("./lib/energy").tickAll().catch((e) => console.error("[energy]", e)), envMs("MAIKI_ENERGY_INTERVAL_MS", 60000));
   // Maiki Vision: camera health, events (simulated cameras), offline tickets. Maiki Media: room TVs that went quiet.
@@ -524,6 +553,9 @@ async function start() {
     setInterval(visionTick, envMs("MAIKI_VISION_INTERVAL_MS", 60000));
   }
   if (modules.on("media")) setInterval(() => require("./lib/media").tick().catch((e) => console.error("[media]", e)), envMs("MAIKI_MEDIA_INTERVAL_MS", 60000));
+  // Backups failing, stale or missing: tell the super admins (production only, once a day per problem).
+  setInterval(() => require("./lib/backupStatus").sweep().catch((e) => console.error("[backups]", e)), envMs("MAIKI_BACKUP_SWEEP_MS", 30 * 60000));
+  setInterval(() => require("./lib/idempotency").prune().catch((e) => console.error("[idempotency-prune]", e)), 3600000);
   setInterval(() => require("./lib/inbox").prune().catch((e) => console.error("[inbox-prune]", e)), 6 * 3600000);
 
   // Alert delivery: SMS / WhatsApp outbox, with retries.

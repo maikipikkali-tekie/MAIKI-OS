@@ -1,6 +1,7 @@
 // Guest self-service. A guest never has an account: reception issues a short-lived CODE for the
 // stay, the guest swaps it for a session limited to ONE room, and can then report problems,
 // follow them, reply, and confirm. Guests see a friendly view: no staff names, no internal notes.
+const stays = require("../db/stays");
 const crypto = require("crypto");
 const scope = require("../lib/scope");
 const tenant = require("../lib/tenant");
@@ -29,12 +30,18 @@ async function issueCode(req, res, params, body) {
   const auth = requireAuth(req, res); if (!auth) return;
   if (!perms.requirePerm(auth, res, "guests.codes")) return;
   if (!scope.canReach(auth, params.propertyId)) throw new HttpError(403, "forbidden", "different property");
-  const room = await repo.getRoom(roomIdOf(params.propertyId, params.number));
-  if (!room) throw new HttpError(404, "not_found");
-  const hours = Math.min(Math.max(Number(body.hours) || 72, 1), 336);
-  const code = makeCode(); const exp = new Date(Date.now() + hours * 3600000).toISOString();
-  await db.run("UPDATE room_access_codes SET revoked_at = ? WHERE room_id = ? AND revoked_at IS NULL", [new Date().toISOString(), room.id]); // one live code per room
-  await db.run("INSERT INTO room_access_codes (id, room_id, code_hash, expires_at, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)", [id("rac"), room.id, hashCode(code), exp, auth.sub, new Date().toISOString()]);
+  const { room, hours, code, exp } = await db.atomic(async () => {
+    const room = await stays.lock(roomIdOf(params.propertyId, params.number));
+    if (!room) throw new HttpError(404, "not_found");
+    if (room.status !== "occupied") throw new HttpError(409, "no_stay", "Check in before issuing a guest code");
+    const stay = await stays.active(room.id);
+    if (!stay) throw new HttpError(409, "no_stay", "No active stay");
+    const hours = Math.min(Math.max(Number(body.hours) || 72, 1), 336);
+    const code = makeCode(); const exp = new Date(Date.now() + hours * 3600000).toISOString();
+    await db.run("UPDATE room_access_codes SET revoked_at = ? WHERE room_id = ? AND revoked_at IS NULL", [new Date().toISOString(), room.id]); // one live code per room
+    await db.run("INSERT INTO room_access_codes (id, room_id, code_hash, expires_at, created_by, created_at, stay_id) VALUES (?, ?, ?, ?, ?, ?, ?)", [id("rac"), room.id, hashCode(code), exp, auth.sub, new Date().toISOString(), stay.id]);
+    return { room, hours, code, exp };
+  });
   await repo.audit(auth.sub, "guest.code_issued", { roomId: room.id, hours });
   send(res, 201, { roomNumber: params.number, code, expiresAt: exp, note: "Shown once. Give it to the guest; issuing a new code cancels this one." });
 }
@@ -65,13 +72,13 @@ async function checkCode(req, res, pid, body) {
   const good = codes.find((c) => new Date(c.expires_at) > new Date() && crypto.timingSafeEqual(Buffer.from(c.code_hash), Buffer.from(want)));
   if (!good) { await repo.audit(`guest_${rid}`, "guest.session_failed", {}); throw new HttpError(401, "invalid_code", "that code is not valid; ask reception"); }
   await repo.audit(`guest_${rid}`, "guest.session", {});
-  send(res, 200, { token: issueToken({ sub: `guest_${rid}`, role: "guest", propertyId: pid, scope: { roomId: rid }, expiresInSec: 4 * 3600 }), roomNumber: num, expiresInMinutes: 240 });
+  send(res, 200, { token: issueToken({ sub: `guest_${rid}`, role: "guest", propertyId: pid, scope: { roomId: rid, codeId: good.id, stayId: good.stay_id }, expiresInSec: 4 * 3600 }), roomNumber: num, expiresInMinutes: 240 });
 }
 
 // ---- guest: tickets
 function guestAuth(req, res) {
   const a = requireAuth(req, res); if (!a) return null;
-  if (a.role !== "guest" || !a.scope || !a.scope.roomId) throw new HttpError(403, "forbidden", "guest session required");
+  if (a.role !== "guest" || !a.scope || !a.scope.roomId || !a.scope.stayId) throw new HttpError(403, "forbidden", "guest session required");
   return a;
 }
 const actorOf = (a) => ({ sub: a.sub, role: "guest" });
@@ -93,7 +100,7 @@ async function shapeForGuest(t) {
 }
 async function ownTicket(a, ticketId) {
   const t = await sup.getTicket(ticketId);
-  if (!t || t.guest_ref !== `guest:${a.scope.roomId}`) throw new HttpError(404, "not_found");
+  if (!t || t.guest_ref !== `guest:${a.scope.stayId}`) throw new HttpError(404, "not_found");
   return t;
 }
 
@@ -104,18 +111,18 @@ async function create(req, res, params, body) {
   const category = V.oneOf(body.category, GUEST_CATEGORIES, { field: "category" });
   const h = rl.hit(`gticket:${a.scope.roomId}`, Number(process.env.MAIKI_GUEST_TICKET_RATE || 3), 30 * 60 * 1000);
   if (!h.allowed) throw new HttpError(429, "rate_limited", "you have reported a few problems already; please ask reception");
-  const open = await sup.listTickets({ propertyId: a.propertyId, openOnly: true, limit: 100 });
-  const mine = open.filter((t) => t.guest_ref === `guest:${a.scope.roomId}`);
+  const open = await sup.listTickets({ propertyId: a.propertyId, guestRef: "guest:" + a.scope.stayId, openOnly: true, limit: 100 });
+  const mine = open.filter((t) => t.guest_ref === `guest:${a.scope.stayId}`);
   const dup = mine.find((t) => t.category === category && (category !== "other" || t.title.toLowerCase() === title.toLowerCase()));
   if (dup) throw new HttpError(409, "already_reported", `you already reported this (${dup.number}); you can add a message to it`);
   if (mine.length >= 5) throw new HttpError(429, "rate_limited", "too many open problems; please ask reception");
   const roomNumber = a.scope.roomId.split("_").pop();
-  const t = await sup.createTicket({ propertyId: a.propertyId, roomNumber, category, title, description, priority: "P3", channel: "app", requesterId: null, guestRef: `guest:${a.scope.roomId}` });
+  const t = await sup.createTicket({ propertyId: a.propertyId, roomNumber, category, title, description, priority: "P3", channel: "app", requesterId: null, guestRef: `guest:${a.scope.stayId}` });
   send(res, 201, { ticket: await shapeForGuest(t) });
 }
 async function list(req, res) {
   const a = guestAuth(req, res); if (!a) return;
-  const rows = (await sup.listTickets({ propertyId: a.propertyId, roomId: a.scope.roomId, limit: 100 })).filter((t) => t.guest_ref === `guest:${a.scope.roomId}`);
+  const rows = (await sup.listTickets({ propertyId: a.propertyId, guestRef: "guest:" + a.scope.stayId, limit: 100 })).filter((t) => t.guest_ref === `guest:${a.scope.stayId}`);
   send(res, 200, { tickets: await Promise.all(rows.map(shapeForGuest)) });
 }
 async function detail(req, res, params) {
@@ -187,8 +194,10 @@ const shapeRequest = (r) => ({ id: r.id, kind: r.kind, label: REQUEST_KINDS[r.ki
 async function stay(req, res) {
   const a = guestAuth(req, res); if (!a) return;
   const p = await db.get("SELECT name, wifi_name, wifi_password FROM properties WHERE id = ?", [a.propertyId]);
-  const reqs = await db.all("SELECT * FROM guest_requests WHERE room_id = ? AND created_at > ? ORDER BY created_at DESC LIMIT 10", [a.scope.roomId, new Date(Date.now() - 24 * 3600000).toISOString()]);
+  const reqs = await db.all("SELECT * FROM guest_requests WHERE stay_id = ? AND created_at > ? ORDER BY created_at DESC LIMIT 10", [a.scope.stayId, new Date(Date.now() - 24 * 3600000).toISOString()]);
   send(res, 200, {
+    departureAt:(await stays.active(a.scope.roomId))?.departure_at ?? null,
+    desk:await db.all("SELECT kind,status FROM desk_requests WHERE property_id=? AND stay_id=? ORDER BY CASE WHEN status IN ('pending','inside') THEN 0 ELSE 1 END,created_at DESC LIMIT 10",[a.propertyId,a.scope.stayId]),
     propertyName: p ? p.name : null, roomNumber: a.scope.roomId.split("_").pop(),
     wifi: p && p.wifi_name ? { name: p.wifi_name, password: p.wifi_password || null } : null,
     requests: reqs.map(shapeRequest), requestKinds: Object.entries(REQUEST_KINDS).map(([kind, label]) => ({ kind, label })),
@@ -203,10 +212,10 @@ async function request(req, res, params, body) {
   const note = V.text(body.note, { field: "note", max: 200 }) || "";
   const h = rl.hit(`greq:${a.scope.roomId}`, Number(process.env.MAIKI_GUEST_REQUEST_RATE || 6), 30 * 60 * 1000);
   if (!h.allowed) throw new HttpError(429, "rate_limited", "you have sent a few requests already; please call reception");
-  if (await db.get("SELECT 1 AS x FROM guest_requests WHERE room_id = ? AND kind = ? AND done_at IS NULL", [a.scope.roomId, kind]))
+  if (await db.get("SELECT 1 AS x FROM guest_requests WHERE stay_id = ? AND kind = ? AND done_at IS NULL", [a.scope.stayId, kind]))
     throw new HttpError(409, "already_requested", "we already have that request; it is on its way");
   const row = { id: id("greq"), property_id: a.propertyId, room_id: a.scope.roomId, kind, note, created_at: new Date().toISOString() };
-  await db.run("INSERT INTO guest_requests (id, property_id, room_id, kind, note, created_at) VALUES (?, ?, ?, ?, ?, ?)", [row.id, row.property_id, row.room_id, kind, note, row.created_at]);
+  await db.run("INSERT INTO guest_requests (id, property_id, room_id, kind, note, created_at, stay_id) VALUES (?, ?, ?, ?, ?, ?, ?)", [row.id, row.property_id, row.room_id, kind, note, row.created_at, a.scope.stayId]);
   const number = a.scope.roomId.split("_").pop();
   await repo.audit(a.sub, "guest.request", { requestId: row.id, kind });
   const staff = (await db.all("SELECT id FROM users WHERE property_id = ? AND role = 'housekeeping' AND disabled_at IS NULL", [a.propertyId])).map((u) => u.id);
@@ -215,4 +224,21 @@ async function request(req, res, params, body) {
   send(res, 201, { request: shapeRequest(row) });
 }
 
-module.exports = { issueCode, revokeCode, startSession, create, list, detail, comment, photo, confirm, notFixed, rate, stay, request, REQUEST_KINDS, shapeRequest };
+async function validateSession(req, path) {
+  const header = req.headers.authorization || "";
+  if (!header.startsWith("Bearer ") || path === "/v1/guest/session") return;
+  const a = require("../lib/auth").verifyToken(header.slice(7));
+  if (a?.role !== "guest") return;
+  if (a.scope?.invoiceId) {
+    if (path.startsWith("/v1/invoices/")) return;
+    const current = await tenant.narrow(a.propertyId, () => stays.active(a.scope.roomId));
+    if (!current || current.id !== a.scope.stayId || path.startsWith("/v1/guest/")) throw new HttpError(403, "forbidden");
+    return;
+  }
+  const valid = a.scope?.stayId && await tenant.narrow(a.propertyId, () => db.get(
+    "SELECT c.id FROM room_access_codes c JOIN room_stays s ON s.id=c.stay_id AND s.room_id=c.room_id WHERE c.id=? AND c.room_id=? AND c.stay_id=? AND c.revoked_at IS NULL AND c.expires_at > ? AND s.status='in_house' AND s.property_id=?",
+    [a.scope.codeId,a.scope.roomId,a.scope.stayId,new Date().toISOString(),a.propertyId]));
+  if (!valid) throw new HttpError(401, "session_revoked", "Please request a current room code from reception");
+}
+
+module.exports = { validateSession, issueCode, revokeCode, startSession, create, list, detail, comment, photo, confirm, notFixed, rate, stay, request, REQUEST_KINDS, shapeRequest };

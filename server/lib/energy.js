@@ -272,6 +272,7 @@ async function context(pid) {
 const running = new Map();
 /** Bring a property's readings up to now. Safe to call often and from many places: one run per property at a time. */
 function catchUp(pid, now = Date.now()) {
+  if (!require("./nova").simulated(pid)) return Promise.resolve();
   if (running.has(pid)) return running.get(pid);
   const p = Promise.resolve(tenant.narrow(pid, () => run(pid, now))).finally(() => running.delete(pid));
   running.set(pid, p);

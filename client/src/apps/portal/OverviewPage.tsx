@@ -7,7 +7,7 @@ import type { Camera, EnergyOverview, Facility, IspLink, MediaOverview, Queue, R
 import { progressOf, tint, useFrame } from "../../components/cinema";
 import { Card, Freshness, LinkButton, OpenBadge, SectionTitle, StatusPill } from "../../components/ui";
 import { useAsync } from "../../hooks";
-import { arrivalText, cx, greeting, isTodayInNairobi } from "../../lib/format";
+import { arrivalText, cx, greeting } from "../../lib/format";
 import { dateText, timeText, useNow } from "../../components/clock";
 import { usePortal } from "./context";
 import { SetupChecklist } from "./SetupChecklist";
@@ -17,12 +17,13 @@ const quiet = <T,>(p: Promise<T>) => p.catch(() => null); // a panel this role c
 
 export function OverviewPage() {
   const { me, pid, isSupport, can, propertyName } = usePortal();
-  const rooms = useAsync(() => (can("rooms.view") ? quiet(get<RoomBoard>(`/v1/properties/${pid}/rooms`)) : Promise.resolve(null)), [pid], { refreshOnFocus: true, live: (e) => e.type === "room" && e.propertyId === pid });
-  const tickets = useAsync(async (): Promise<{ list: Ticket[]; stats: Queue["stats"] | null } | null> => {
-    if (isSupport) { const q = await quiet(get<Queue>("/v1/support/queue")); return q && { list: q.tickets, stats: q.stats }; }
-    const r = await quiet(get<{ tickets: Ticket[] }>(`/v1/properties/${pid}/tickets?limit=100`));
-    return r && { list: r.tickets.filter((t) => ["new", "assigned", "in_progress", "pending_customer"].includes(t.status)), stats: null };
-  }, [pid, isSupport], { refreshOnFocus: true, live: (e) => e.type === "ticket" && (isSupport || e.propertyId === pid) });
+  type Summary = {
+    board: { readiness:{urgent:number;unassigned:number}; total:number; summary:RoomBoard["summary"]; arrivals:Pick<RoomBoard["rooms"][number],"id"|"number"|"typeName"|"state"|"arrivalAt">[]; arrivalCount:number; deviceRooms:Pick<RoomBoard["rooms"][number],"id"|"number"|"state"|"deviceIssues">[] } | null;
+    tickets: {list: Pick<Ticket,"id"|"title"|"sla"|"number"|"roomNumber">[]; stats:Queue["stats"]} | null;
+  };
+  const rooms = useAsync(() => pid && (!isSupport || can("rooms.view")) ? get<Summary>("/v1/properties/"+pid+"/overview"+(isSupport?"?skipTickets":"")) : Promise.resolve(null), [pid,isSupport], {refreshOnFocus:true,live:e=>e.propertyId===pid && (e.type==="room" || (!isSupport && e.type==="ticket"))});
+  const tickets = useAsync(() => isSupport ? get<Queue>("/v1/support/queue") : Promise.resolve(null), [isSupport], {refreshOnFocus:true, live:e=>isSupport && e.type==="ticket"});
+  const stats = isSupport ? tickets.data?.stats : rooms.data?.tickets?.stats;
   const net = useAsync(() => (can("network.view") ? quiet(get<{ links: IspLink[] }>(`/v1/properties/${pid}/network/links`)) : Promise.resolve(null)), [pid], { refreshOnFocus: true });
   const fac = useAsync(() => (can("facilities.view") ? quiet(get<{ facilities: Facility[] }>(`/v1/properties/${pid}/facilities`)) : Promise.resolve(null)), [pid], { live: (e) => e.type === "facility" && e.propertyId === pid });
 
@@ -30,15 +31,22 @@ export function OverviewPage() {
   const vision = useAsync(() => (can("vision.view") ? quiet(get<VisionOverview>(`/v1/properties/${pid}/vision`)) : Promise.resolve(null)), [pid], { live: (e) => e.type === "vision" && e.propertyId === pid });
   const energy = useAsync(() => (can("energy.view") ? quiet(get<EnergyOverview>(`/v1/properties/${pid}/energy`)) : Promise.resolve(null)), [pid], { live: (e) => e.type === "energy" && e.propertyId === pid });
 
-  const board = rooms.data;
-  const total = board?.rooms.length || 0;
+  const board = rooms.data?.board;
+  const urgent=board?.readiness.urgent??0;
+  const unassigned=board?.readiness.unassigned??0;
+  useEffect(()=>{
+    if(!board)return;
+    const timer=window.setInterval(()=>{if(!document.hidden)rooms.reload();},60000);
+    return ()=>window.clearInterval(timer);
+  },[!!board,rooms.reload]);
+  const total = board?.total || 0;
   const count = (s: (typeof ROOM_STATE_ORDER)[number]) => board?.summary.find((x) => x.status === s)?.count ?? 0;
-  const arrivals = (board?.rooms ?? []).filter((r) => r.arrivalAt && isTodayInNairobi(r.arrivalAt)).sort((a, b) => a.arrivalAt!.localeCompare(b.arrivalAt!));
-  const open = tickets.data?.list ?? [];
+  const arrivals = board?.arrivals ?? [];
+  const open = (isSupport ? tickets.data?.tickets : rooms.data?.tickets?.list) ?? [];
   const risky = open.filter((t) => t.sla === "breached" || t.sla === "at_risk");
   const primary = net.data?.links.find((l) => l.is_primary);
   const badLinks = (net.data?.links ?? []).filter((l) => l.latestReading.status !== "healthy");
-  const deviceRooms = (board?.rooms ?? []).filter((r) => r.deviceIssues > 0);
+  const deviceRooms = board?.deviceRooms ?? [];
   const firstName = me.name.split(/[ (]/)[0];
   const nowMs = useNow(); // the server's clock, ticking: the header always shows the real time
 
@@ -56,7 +64,7 @@ export function OverviewPage() {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Freshness at={rooms.updatedAt ?? tickets.updatedAt} loading={rooms.loading || tickets.loading || net.loading || fac.loading}
-            onRefresh={() => { rooms.reload(); tickets.reload(); net.reload(); fac.reload(); }} />
+            onRefresh={() => { rooms.reload(); tickets.reload(); net.reload(); fac.reload(); energy.reload(); media.reload(); vision.reload(); }} />
           {can("tickets.raise") && <LinkButton href="#/raise" variant="gold"><Plus className="size-4" />Raise a ticket</LinkButton>}
         </div>
       </div>
@@ -74,9 +82,9 @@ export function OverviewPage() {
             }
           />
         )}
-        {tickets.data && (
-          <Metric href="#/support" icon={<LifeBuoy />} label="Open tickets" value={String(tickets.data.stats?.open ?? open.length)} tone="text-fg"
-            foot={<span className="text-[13px]"><b className={risky.length ? "text-amber" : "text-mute"}>{risky.filter((t) => t.sla === "at_risk").length}</b> <span className="text-mute">at risk ·</span> <b className={risky.some((t) => t.sla === "breached") ? "text-red" : "text-mute"}>{risky.filter((t) => t.sla === "breached").length}</b> <span className="text-mute">late</span></span>}
+        {stats && (
+          <Metric href="#/support" icon={<LifeBuoy />} label="Open tickets" value={String(stats.open)} tone="text-fg"
+            foot={<span className="text-[13px]"><b className={stats.atRisk ? "text-amber" : "text-mute"}>{stats.atRisk}</b> <span className="text-mute">at risk ·</span> <b className={stats.breached ? "text-red" : "text-mute"}>{stats.breached}</b> <span className="text-mute">late</span></span>}
           />
         )}
         {net.data && (
@@ -85,7 +93,7 @@ export function OverviewPage() {
           />
         )}
         {board && (
-          <Metric href="#/rooms" icon={<CalendarClock />} label="Arriving today" value={String(arrivals.length)} tone="text-violet"
+          <Metric href="#/rooms" icon={<CalendarClock />} label="Arriving today" value={String(board.arrivalCount)} tone="text-violet"
             foot={<span className="text-[13px] text-mute"><b className="text-green">{count("vacant")}</b> ready · <b className="text-gold">{count("cleaning")}</b> to clean</span>}
           />
         )}
@@ -95,10 +103,12 @@ export function OverviewPage() {
         {/* ---------- needs attention */}
         <Card className="p-6">
           <PanelHead title="Needs attention" icon={<TriangleAlert className="size-4 text-amber" />} />
-          {risky.length + badLinks.length + deviceRooms.length === 0 ? (
-            <p className="py-6 text-center text-mute">Calm waters. Nothing needs you right now.</p>
+          {urgent + unassigned + risky.length + badLinks.length + deviceRooms.length === 0 ? (
+            <p className="py-6 text-center text-mute">{rooms.loading || tickets.loading || net.loading ? "Checking status…" : rooms.error || tickets.error || (can("network.view") && !net.data) ? "Some checks are unavailable. Refresh to retry." : stats && (stats.atRisk || stats.breached) ? <a href="#/support">Review urgent tickets</a> : "No current alerts."}</p>
           ) : (
             <ul className="divide-y divide-edge/[0.06]">
+              {urgent>0 && <Row href="#/rooms" icon={<AlarmClock className="size-4 text-red"/>} title={urgent+" units still unavailable for arrivals"} sub="Overdue or due within two hours. Check departures and cleaning before check-in." right={<ArrowRight className="size-4"/>}/>}
+              {unassigned>0 && <Row href={can("maintenance.assign")?"#/cleaning":"#/rooms"} icon={<BedDouble className="size-4 text-amber"/>} title={unassigned+" cleaning jobs without an assignee"} sub="Review the housekeeping roster." right={<ArrowRight className="size-4"/>}/>}
               {risky.slice(0, 5).map((t) => (
                 <Row key={t.id} href={"#/ticket/" + t.id} icon={<AlarmClock className={cx("size-4", t.sla === "breached" ? "text-red" : "text-amber")} />}
                   title={t.title} sub={`${t.number} · ${t.roomNumber ? "Room " + t.roomNumber : "Property"}`}

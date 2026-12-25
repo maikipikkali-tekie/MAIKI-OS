@@ -18,6 +18,24 @@ const T = (n, c, x = "") => { c ? pass++ : fail++; console.log(`${c ? "PASS" : "
 const BASE = "http://localhost:4800";
 const api = (method, p, body, token) => new Promise((resolve, reject) => { const d = body ? JSON.stringify(body) : null; const r = http.request({ host: "localhost", port: 4800, path: p, method, headers: { "content-type": "application/json", ...(token ? { authorization: "Bearer " + token } : {}) } }, (res) => { let b = ""; res.on("data", (c) => (b += c)); res.on("end", () => { let j = {}; try { j = JSON.parse(b || "{}"); } catch {} resolve({ s: res.statusCode, j }); }); }); r.on("error", reject); if (d) r.write(d); r.end(); });
 const dev = async (u) => (await api("POST", "/v1/auth/login", { userId: u })).j.token;
+// What waits in a person's outbox on the device (IndexedDB "maiki-offline", lib/offlineStore.ts). Never creates the
+// database: the app must be the one to open it, with its tables.
+const queued = (page, owner) => page.evaluate(async (o) => {
+  if (indexedDB.databases && !(await indexedDB.databases()).some((d) => d.name === "maiki-offline")) return [];
+  return new Promise((resolve, reject) => {
+    const r = indexedDB.open("maiki-offline");
+    r.onerror = () => reject(r.error);
+    r.onsuccess = () => {
+      const d = r.result;
+      if (!d.objectStoreNames.contains("outbox")) { d.close(); return resolve([]); }
+      const q = d.transaction("outbox").objectStore("outbox").index("owner").getAll(o);
+      // in the order the phone sends them (lib/offlineStore.ts): oldest first; the index alone orders by the random id
+      q.onsuccess = () => { d.close(); resolve(q.result.sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1)).map((a) => ({ id: a.id, path: a.path, label: a.label, photo: a.photo ? a.photo.size : 0, problem: a.problem || "" }))); };
+      q.onerror = () => { d.close(); reject(q.error); };
+    };
+  });
+}, owner);
+const untilQueued = async (page, owner, n, ms = 15000) => { const t0 = Date.now(); for (;;) { const q = await queued(page, owner); if (q.length === n) return q; if (Date.now() - t0 > ms) return q; await page.waitForTimeout(200); } };
 
 (async () => {
   const srv = spawn("node", ["--no-warnings", "server.js"], { env: ENV, cwd: ROOT, stdio: "ignore" });
@@ -91,12 +109,15 @@ const dev = async (u) => (await api("POST", "/v1/auth/login", { userId: u })).j.
   // room states: book an empty room, check the guest in, check them out; the tile changes each time
   await fd.click(".nav a:has-text('Rooms')"); await fd.waitForSelector("a.room.vacant:has-text('109')");
   T("the rooms board shows all five states in its legend", (await fd.locator(".legend button").count()) === 5);
-  await fd.click("a.room:has-text('109')"); await fd.click("button:text-is('Book…')"); await fd.waitForSelector("#arrival");
+  await fd.click("a.room:has-text('109')"); await fd.click("button:text-is('Book')"); await fd.waitForSelector("#arrival");
+  await fd.getByLabel("Resident or reference").fill("Demo guest");
+  await fd.getByLabel("Departure (Nairobi time)").fill(new Date(Date.now()+3*86400000).toISOString().slice(0,16));
   await fd.click("button:has-text('Confirm booking')"); await fd.waitForSelector("a.room.booked:has-text('109')");
   T("booking makes the tile 'booked' and shows the arrival", /Tmrw/.test(await fd.locator("a.room:has-text('109')").innerText()) && /arriving Tomorrow/.test(await fd.locator("a.room:has-text('109')").getAttribute("title")));
-  await fd.click("button:has-text('Check in')"); await fd.waitForSelector("a.room.occupied:has-text('109')");
-  await fd.click("button:has-text('Check out')"); await fd.waitForSelector("a.room.cleaning:has-text('109')");
-  T("check-in then check-out turns the tile occupied, then being cleaned", (await fd.locator("text=Being cleaned").count()) > 0);
+  await fd.click("button:has-text('Check in')"); await fd.click("button:has-text('Confirm check-in')"); await fd.waitForSelector("a.room.occupied:has-text('109')");
+  await fd.click("button:has-text('Check out')"); await fd.click("button:has-text('Confirm checkout')"); await fd.waitForSelector("a.room.cleaning:has-text('109')");
+  await fd.getByText("This room needs cleaning or inspection before check-in.", { exact:true }).waitFor();
+  T("checkout awaits housekeeping and disables new guest codes", (await fd.getByRole("button", {name:"New guest code"}).count()) === 0);
 
   // ---------- guest on a phone
   await api("POST", "/v1/properties/prop_kilimani/guest-info", { wifiName: "Kilimani-Guest", wifiPassword: "karibu2026" }, await dev("u_admin"));
@@ -196,11 +217,12 @@ const dev = async (u) => (await api("POST", "/v1/auth/login", { userId: u })).j.
   T("the job sheet lists property, room, incident, priority and who sent him", /Kilimani Residence/.test(sheetText) && sheetText.includes(wifi.roomNumber) && /Network \/ Wi-Fi/.test(sheetText) && /Otieno/.test(sheetText));
   T("the technician sees the room's device health and can start", (await tp.locator("text=Wi-Fi access point").count()) > 0 && (await tp.locator("button:has-text('Start work')").count()) === 1);
   await tctx.setOffline(true);
-  await tp.click("button:has-text('Start work')"); await tp.waitForSelector("text=saved on this phone");
-  T("with no signal the action is saved on the phone, not lost", (await tp.evaluate(() => JSON.parse(sessionStorage.getItem("maiki.outbox") || "[]").length)) === 1);
+  await tp.click("button:has-text('Start work')"); await tp.waitForSelector("text=Saved on this device");
+  const saved = await queued(tp, "u_technician");
+  T("with no signal the action is saved on the phone, not lost", saved.length === 1 && /^[A-Za-z0-9_-]{16,100}$/.test(saved[0].id) && saved[0].path === `/v1/tickets/${wifi.id}/status`, JSON.stringify(saved));
   await tp.waitForSelector("#offbar:not(.hide)");
   await tctx.setOffline(false); await tp.evaluate(() => window.dispatchEvent(new Event("online")));
-  await tp.waitForFunction(() => JSON.parse(sessionStorage.getItem("maiki.outbox") || "[]").length === 0, null, { timeout: 15000 });
+  await untilQueued(tp, "u_technician", 0);
   const after = (await api("GET", `/v1/tickets/${wifi.id}`, null, leadTok)).j.ticket;
   T("when the signal returns the saved action is sent automatically", after.status === "in_progress");
 
@@ -221,6 +243,40 @@ const dev = async (u) => (await api("POST", "/v1/auth/login", { userId: u })).j.
   await tp.click(".tl .tl-photo"); await tp.waitForSelector(".lightbox img");
   T("tapping the photo opens it full screen", (await tp.locator(".lightbox").count()) === 1);
   await tp.click(".lightbox"); await tp.waitForSelector(".lightbox", { state: "detached" });
+  // ---------- offline replay: each action arrives exactly once
+  const tlOf = async () => (await api("GET", `/v1/tickets/${wifi.id}`, null, leadTok)).j.timeline;
+  const replayed = [];
+  tp.on("response", (r) => { if (r.request().method() === "POST" && r.headers()["idempotent-replayed"] === "true") replayed.push(new URL(r.url()).pathname); });
+  // 1) the server takes the update but the reply never reaches the phone (signal lost on the way back)
+  const commentsUrl = `**/v1/tickets/${wifi.id}/comments`;
+  let firstKey = "";
+  await tp.route(commentsUrl, async (route) => { firstKey = route.request().headers()["idempotency-key"] || ""; await route.fetch(); await route.abort("connectionreset"); }, { times: 1 });
+  await tp.click(".quick-reply:has-text('Need access to the room')"); await tp.waitForSelector("text=Saved on this device");
+  const lost = await queued(tp, "u_technician");
+  T("a reply lost after the server took the update: the phone keeps it, with the key it was first sent with", lost.length === 1 && firstKey.length >= 16 && lost[0].id === firstKey, `${firstKey} ${JSON.stringify(lost)}`);
+  await tp.unroute(commentsUrl);
+  await tp.evaluate(() => window.dispatchEvent(new Event("online")));
+  await untilQueued(tp, "u_technician", 0);
+  const access = (await tlOf()).filter((e) => e.body === "Need access to the room. Please let me in.");
+  T("sending it again gets the first answer back: the update is on the job once, not twice", access.length === 1 && replayed.includes(`/v1/tickets/${wifi.id}/comments`), `${access.length} ${JSON.stringify(replayed)}`);
+  // 2) no signal: a photo and an update are kept on the phone, through a reload, and sent once when it is back
+  await tctx.setOffline(true);
+  await tp.setInputFiles(".quick .photo-input", { name: "panel.png", mimeType: "image/png", buffer: png });
+  await tp.waitForSelector(".photo-preview");
+  await tp.fill("#photo-caption", "Patch panel, labelled"); await tp.click(".photo-send");
+  await untilQueued(tp, "u_technician", 1); // the photo is shrunk first, then kept
+  await tp.click(".quick-reply:has-text('Waiting for parts')");
+  const offQ = await untilQueued(tp, "u_technician", 2);
+  T("offline, the photo and the update wait on the phone, the photo as a picture file (not text)", offQ.length === 2 && offQ[0].path.endsWith("/photos") && offQ[0].photo > 1000 && offQ[1].path.endsWith("/comments"), JSON.stringify(offQ));
+  await tp.reload(); await tp.waitForSelector(".job-sheet", { timeout: 15000 });
+  T("the app opens with no signal, the job sheet is there and the two actions still wait", (await queued(tp, "u_technician")).length === 2 && /2/.test(await tp.locator("#offbar").innerText()), await tp.locator("#offbar").innerText());
+  await tctx.setOffline(false); await tp.evaluate(() => window.dispatchEvent(new Event("online")));
+  const drained = await untilQueued(tp, "u_technician", 0);
+  const tl2 = await tlOf();
+  const photos = tl2.filter((e) => e.meta && e.meta.photo && e.body === "Patch panel, labelled"), parts = tl2.filter((e) => e.body === "Waiting for parts. Will be back to finish.");
+  T("when the signal is back both arrive exactly once, photo first", drained.length === 0 && photos.length === 1 && parts.length === 1 && tl2.indexOf(photos[0]) < tl2.indexOf(parts[0]), `${drained.length} ${photos.length} ${parts.length}`);
+  await tp.waitForSelector("#offbar.hide", { state: "attached", timeout: 10000 }).catch(() => {});
+  T("and the waiting bar goes away", (await tp.locator("#offbar.hide").count()) === 1);
   // room status from the job
   const adminTok = await dev("u_admin"), roomNum = wifi.roomNumber, roomState = async () => (await api("GET", `/v1/properties/prop_kilimani/rooms/${roomNum}`, null, adminTok)).j.room.state;
   if (["vacant", "booked", "cleaning"].includes(await roomState())) {
@@ -302,6 +358,8 @@ const dev = async (u) => (await api("POST", "/v1/auth/login", { userId: u })).j.
 
   // ---------- people: an admin adds a housekeeper from the Admin page
   await ad.goto(BASE + "/#/admin"); await ad.waitForSelector(".people");
+  await ad.waitForSelector("[data-testid=backups-card]");
+  T("the super admin's Admin page shows the backup state (not set up in development) and the recovery targets", (await ad.locator("[data-testid=backups-card]:has-text('Not set up')").count()) === 1 && (await ad.locator("[data-testid=backups-card]:has-text('back within 2 h')").count()) === 1);
   await ad.click("button:has-text('Add person')");
   await ad.fill("#np-name", "Neema Achieng"); await ad.selectOption("#np-role", "housekeeping");
   await ad.click("button:has-text('Create account')"); await ad.waitForSelector(".secret-box");
@@ -377,6 +435,27 @@ const dev = async (u) => (await api("POST", "/v1/auth/login", { userId: u })).j.
   await hk.click(".bulk-bar .bulk-clean"); await hk.waitForSelector("text=2 rooms clean and ready");
   T("both rooms are cleaned in one go and the bar goes away", (await hk.locator(".bulk-bar").count()) === 0 && (await hk.locator(pickRooms.map((n) => `.clean-room[data-room='${n}']`).join(", ")).count()) === 0);
 
+  // ---------- cleaning with no signal: Start then Done on one room, sent once each when it is back
+  const offRoom = (await api("GET", "/v1/properties/prop_kilimani/rooms", null, liveMgr)).j.rooms.find((x) => x.status === "vacant" && !x.arrivalAt && x.number !== liveRoom).number;
+  await api("POST", `/v1/properties/prop_kilimani/rooms/${offRoom}/action`, { action: "needs_cleaning" }, liveMgr);
+  const roomNow = async () => (await api("GET", `/v1/properties/prop_kilimani/rooms/${offRoom}`, null, liveMgr)).j.room;
+  const rev0 = (await roomNow()).revision;
+  await hk.goto(BASE + "/#/cleaning"); await hk.waitForSelector(`.clean-room[data-room='${offRoom}']`);
+  await hctx.setOffline(true);
+  await hk.locator(`.clean-room[data-room='${offRoom}'] button:has-text('Start')`).click();
+  await hk.waitForSelector(".cleaning-offline");
+  await hk.waitForSelector(`.clean-room[data-room='${offRoom}']:has-text('started')`);
+  T("offline, Start is kept on the device and the room shows it at once", (await queued(hk, "u_housekeeping")).length === 1 && /1 waiting/.test(await hk.locator(".cleaning-offline").innerText()));
+  await hk.locator(`.clean-room[data-room='${offRoom}'] button:has-text('Done')`).click();
+  await hk.waitForSelector(`.clean-room[data-room='${offRoom}']`, { state: "detached" });
+  T("then Done: the room leaves the list and both wait to be sent", (await queued(hk, "u_housekeeping")).length === 2 && (await roomNow()).state === "cleaning");
+  await hctx.setOffline(false); await hk.evaluate(() => window.dispatchEvent(new Event("online")));
+  const hkLeft = await untilQueued(hk, "u_housekeeping", 0);
+  const rDone = await roomNow();
+  T("when the signal is back the room is clean, each step done once, nothing refused", hkLeft.length === 0 && rDone.state !== "cleaning" && rDone.revision === rev0 + 2 && (await hk.locator("[role=alert]:has-text('Discard action')").count()) === 0, `${JSON.stringify(hkLeft)} ${rDone.state} ${rev0}->${rDone.revision}`);
+  await hk.waitForSelector(".cleaning-offline", { state: "detached", timeout: 10000 }).catch(() => {});
+  T("and the waiting bar goes away", (await hk.locator(".cleaning-offline").count()) === 0);
+
   // ---------- priorities in plain words
   await fd.goto(BASE + "/#/raise"); await fd.waitForSelector(".priority-picker");
   T("raising a ticket explains each priority with examples and deadlines", (await fd.locator(".priority-picker [role=radio]").count()) === 4 && /Critical/.test(await fd.locator("[data-priority=P1]").innerText()) && /reply 15 min/.test(await fd.locator("[data-priority=P1]").innerText()));
@@ -441,8 +520,8 @@ const dev = async (u) => (await api("POST", "/v1/auth/login", { userId: u })).j.
   T("Reports shows six headline figures", (await ad.locator(".kpis .stat").count()) === 6);
   await ad.waitForSelector(".chart-daily svg polyline");
   T("tickets per day is a two-line chart with a legend", (await ad.locator(".chart-daily svg[role=img] polyline").count()) === 2 && (await ad.locator(".chart-daily >> text=Raised").count()) >= 1);
-  const box = await ad.locator(".chart-daily svg[role=img]").boundingBox();
-  await ad.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.5); await ad.waitForSelector(".chart-daily .viz-tip");
+  await ad.locator(".chart-daily svg[role=img] rect[fill=transparent]").hover();
+  await ad.waitForSelector(".chart-daily .viz-tip");
   T("hovering the chart shows that day's figures", /Raised\s*\d+[\s\S]*Fixed\s*\d+/.test(await ad.locator(".chart-daily .viz-tip").innerText()));
   await ad.click(".chart-daily .as-table"); await ad.waitForSelector(".chart-daily table");
   T("every chart can be read as a table", (await ad.locator(".chart-daily tbody tr").count()) === 30);
@@ -669,6 +748,7 @@ const dev = async (u) => (await api("POST", "/v1/auth/login", { userId: u })).j.
   await pa.goto(BASE + "/"); await pa.evaluate((t) => sessionStorage.setItem("maiki.token", t), await dev(kAdmin.id));
   await pa.goto(BASE + "/#/admin"); await pa.reload(); await pa.waitForSelector(".people .person-row");
   T("a property admin's Admin page shows only their property and its people", (await pa.locator(".prop-card").count()) === 1 && (await pa.locator(".prop-card[data-prop=prop_karen_gardens]").count()) === 1 && (await pa.locator(".person-row[data-user=u_manager]").count()) === 0 && (await pa.locator(".system-totals").count()) === 0);
+  T("a property admin sees no backups card", (await pa.locator("[data-testid=backups-card]").count()) === 0);
   T("a property admin has no switcher and no system-wide pages", (await pa.locator("#prop-switch").count()) === 0 && (await pa.locator(".nav a:has-text('Audit')").count()) === 0 && (await pa.locator(".nav a:has-text('Roles & access')").count()) === 0 && (await pa.locator(".who:has-text('Property admin')").count()) === 1);
   await pa.click("button:has-text('Add person')");
   T("a property admin cannot make admins", (await pa.locator("#np-role option[value=admin]").count()) === 0 && (await pa.locator("#np-prop option").count()) === 1);

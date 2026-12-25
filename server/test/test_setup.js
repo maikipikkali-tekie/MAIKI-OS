@@ -64,6 +64,12 @@ const jpeg = () => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x1
     && (await call("POST", `${P}/room-types`, { name: "Odd", beds: "1 bed", maxGuests: 2, sizeSqm: 20, nightlyRateKes: 1, amenities: ["jacuzzi"] }, admin)).s === 400);
   r = await call("POST", `${P}/rooms`, { number: "501", roomTypeId: fam.id }, admin);
   T("an admin adds a room: empty, floor read from the number", r.s === 201 && r.j.room.floor === 5 && r.j.room.state === "vacant");
+  const beds = await call("POST", P+"/rooms", { number:"599", roomTypeId:fam.id,bedCount:3 },admin);
+  T("three bookable beds, no parent inventory", beds.j.units?.join() === "599A,599B,599C" && (await call("POST", P+"/rooms",{number:"599",roomTypeId:fam.id},admin)).s===409);
+  const bedAction = (bed,action,extra={})=>call("POST",P+"/rooms/599"+bed+"/action",{action,...extra},front);
+  T("one occupant per bed",(await bedAction("A","check_in",{guests:2})).s===400);
+  await bedAction("A","check_in"); await bedAction("B","check_in"); await bedAction("A","check_out");
+  T("one bed leaves the other occupied", (await call("GET",P+"/rooms/599B",null,front)).j.room?.state==="occupied");
   const d501 = (await call("GET", `${P}/rooms/501`, null, front)).j;
   T("the new room has its type, amenities and devices", d501.type.name === "Family Suite" && d501.amenities.length === 4 && d501.devices.length === 3 && d501.room.state === "vacant");
   T("it is on the rooms board", (await call("GET", `${P}/rooms`, null, front)).j.rooms.some((x) => x.number === "501"));

@@ -3,18 +3,18 @@
 // Managers switch smart loads and room energy savers; admins set up equipment, loads and prices. Live: the page
 // refreshes when new readings arrive. Charts follow the data-viz rules (components/charts.tsx); each entity keeps one
 // colour everywhere (index.css: --e-solar, --e-batt, --e-gen, --e-mains, --e-use).
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   AlertTriangle, BatteryCharging, BatteryFull, Building2, CarFront, Cpu, Droplets, Factory, Gauge, Info, Leaf, Plug, PlugZap, Plus, Power, Printer, Sun, ThermometerSun, Trash2, TreePine, UtilityPole, Wrench, Zap,
 } from "lucide-react";
 import { errText, get, post } from "../../api/client";
 import type {
-  EnergyAsset, EnergyAssetKind, EnergyEvent, EnergyInsight, EnergyLoad, EnergyMode, EnergyOverview, EnergyPortfolioRow, EnergyReading, EnergySettings, EnergyTotals, LoadKind, RoomEnergy,
+  EnergyTelemetry, EnergyAsset, EnergyAssetKind, EnergyEvent, EnergyInsight, EnergyLoad, EnergyMode, EnergyOverview, EnergyPortfolioRow, EnergyReading, EnergySettings, EnergyTotals, LoadKind, RoomEnergy,
 } from "../../api/types";
 import { ChartCard, LineChart, Nothing, SimpleTable, Stat, StackedBars, download } from "../../components/charts";
 import { useToast } from "../../components/toast";
 import { AsyncButton, Button, Card, Chip, Empty, Freshness, Input, Label, LoadError, Loading, PageHeader, Select, StatusPill } from "../../components/ui";
-import { useAsync } from "../../hooks";
+import { useAsync, useNow } from "../../hooks";
 import { cx } from "../../lib/format";
 import { usePortal } from "./context";
 
@@ -61,19 +61,33 @@ type Row = Record<string, unknown>;
 const asRows = <T,>(x: T[]) => x as unknown as Row[];
 
 // ------------------------------------------------------------------ page
+import { RoomMeters } from "./RoomHardware";
 export function EnergyPage() {
+  const { pid } = usePortal();
+  return <PropertyEnergy key={pid} />;
+}
+
+function PropertyEnergy() {
   const { pid, me, can, propertyName } = usePortal();
   const isSuper = !!me.superAdmin;
   const [view, setView] = useState<"this" | "all">("this");
   const o = useAsync(() => get<EnergyOverview>(`/v1/properties/${pid}/energy`), [pid], { refreshOnFocus: true, live: (e) => e.type === "energy" && e.propertyId === pid });
   const d = o.data;
+  const { reload } = o;
+  const poll = view === "this" && (!d || (d.telemetry && d.telemetry.status !== "unconfigured"));
+  useEffect(() => {
+    if (!poll) return;
+    const timer = window.setInterval(reload, 15000);
+    return () => window.clearInterval(timer);
+  }, [poll, reload]);
   const mode = d?.now?.mode ? MODE[d.now.mode] : null;
   return (
     <div className="energy">
-      <PageHeader eyebrow="Maiki Energy" title="Energy" sub={`${view === "all" ? "All properties" : propertyName || "This property"}${d?.system?.solarKwp ? ` · ${nf(d.system.solarKwp)} kWp solar · ${nf(d.system.batteryKwh)} kWh battery` : ""}`}
+      <PageHeader eyebrow="Maiki Energy" title="Energy" sub={`${view === "all" ? "All properties" : propertyName || "This property"}${!d?.telemetry && d?.system?.solarKwp ? ` · ${nf(d.system.solarKwp)} kWp solar · ${nf(d.system.batteryKwh)} kWh battery` : ""}`}
         actions={<span className="flex flex-wrap items-center gap-2">
           {mode && view === "this" && <StatusPill tone={mode[1]} pulse={mode[1] !== "green"} className="energy-mode">{mode[0]}</StatusPill>}
-          <Freshness at={o.updatedAt} onRefresh={o.reload} loading={o.loading} />
+          {d?.telemetry ? <Button size="sm" onClick={reload} disabled={o.loading}>Refresh</Button>
+            : <Freshness at={o.updatedAt} onRefresh={reload} loading={o.loading} />}
           {d?.configured && view === "this" && <Button size="sm" variant="ghost" className="no-print energy-print" onClick={() => window.print()}><Printer className="size-4" />Save as PDF</Button>}
           {isSuper && (
             <Select aria-label="Which property" className="w-52" value={view} onChange={(e) => setView(e.target.value as "this" | "all")}>
@@ -82,11 +96,133 @@ export function EnergyPage() {
             </Select>
           )}
         </span>} />
+      {view==="this" && can("rooms.view") && <RoomMeters pid={pid}/>}
       {view === "all" ? <Portfolio /> : !d ? (o.error != null ? <LoadError error={o.error} /> : <Loading label="Reading the inverters…" />)
+        : d.telemetry ? <MeterReadings data={d.telemetry} failed={o.error != null} />
         : !d.configured ? <NotSetUp canSetup={can("energy.setup")} reload={o.reload} />
-          : <Configured d={d} reload={o.reload} />}
+          : <><p className="mb-4 text-sm font-semibold">Demo - Simulated energy readings</p><Configured d={d} reload={o.reload} /></>}
     </div>
   );
+}
+
+function MeterTrend({ data, now }: { data: EnergyTelemetry; now: number }) {
+  const metrics = { loadKw: "Property load", solarKw: "Solar", gridKw: "Grid", batteryKw: "Battery", socPct: "Battery charge", inverterKw: "Inverter", generatorKw: "Generator", heatPumpKw: "Heat pumps" };
+  type Metric = keyof typeof metrics;
+  const [chosen, choose] = useState<Metric>("loadKw");
+  const history = data.history || [];
+  const available = (Object.keys(metrics) as Metric[]).filter(k => history.some(s => s.values[k] != null));
+  const key = available.includes(chosen) ? chosen : available[0];
+  const start = now - 3600000;
+  const points = history.flatMap(s => {
+    const value = s.values[key];
+    const t = Date.parse(s.at);
+    return value == null || t < start ? [] : [{ t, value }];
+  });
+  const min = Math.min(0, ...points.map(p => p.value));
+  const max = Math.max(0, ...points.map(p => p.value));
+  const unit = key === "socPct" ? "%" : " kW";
+  const y = (v: number) => 134 - 124 * (v - min) / (max - min || 1);
+  return <Card className="min-w-0 p-5">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h3 className="font-semibold">Last hour</h3>
+      {available.length > 0 && <Select aria-label="Measured channel" value={key} onChange={e => choose(e.target.value as Metric)}>
+        {available.map(k => <option key={k} value={k}>{metrics[k]}</option>)}
+      </Select>}
+    </div>
+    {points.length === 0 ? <p className="my-5 text-sm text-mute">No measurements in the last hour.</p> : <>
+      <p className="mt-3 text-sm text-mute">{points.length} readings / {unit.trim()} / EAT</p>
+      <svg viewBox="0 0 600 164" className="w-full" role="img" aria-label={metrics[key] + " readings over the last hour"}>
+        {[...new Set([min, 0, max])].map(v => <g key={v}>
+          <text x="56" y={y(v)+4} textAnchor="end" fill="currentColor" fontSize="12">{nf(v, 2)}</text>
+          <line x1="64" x2="578" y1={y(v)} y2={y(v)} stroke="currentColor" opacity=".18" />
+        </g>)}
+        {points.map(p => <circle key={p.t} cx={64 + 514 * (p.t - start) / 3600000} cy={y(p.value)} r="2.5" fill="var(--e-solar)">
+          <title>{clock(new Date(p.t).toISOString()) + " / " + p.value + unit}</title>
+        </circle>)}
+        {[0, 1, 2, 3, 4].map(i => <text key={i} x={64 + i * 128.5} y="158" textAnchor="middle" fontSize="12" fill="currentColor">{clock(new Date(start + i * 900000).toISOString()).slice(0, 5)}</text>)}
+      </svg>
+      <p className="text-xs text-mute">Each dot is a measurement. Gaps indicate missing readings.
+        {key === "gridKw" && " Negative values show export."}
+        {key === "batteryKw" && " Negative values show charging."}
+        {key === "inverterKw" && " Negative values show AC input."}</p>
+    </>}
+  </Card>;
+}
+
+function AlarmPanel({ data }: { data: EnergyTelemetry }) {
+  return <Card className="p-5">
+    <h3 className="font-semibold">Alarm history</h3>
+    <div className="mt-3 max-h-64 overflow-auto text-sm">
+      {!data.events?.length && <p className="text-mute">No alarm changes recorded.</p>}
+      {data.events?.map(event => <div key={event.at} className="border-b border-current/10 py-2">
+        <div className="text-xs text-mute">{when(event.at)} EAT</div>
+        {event.alarms.join(" / ") || "No active alarms reported"}
+      </div>)}
+    </div>
+  </Card>;
+}
+
+function MonitoredSites({ sites }: { sites: { id: string; name: string; telemetry: EnergyTelemetry }[] }) {
+  const now = useNow();
+  return <Card className="mb-5 p-5">
+    <h3 className="mb-3 font-semibold">Connected properties</h3>
+    <SimpleTable head={["Property", "Status", "Solar", "Load", "Battery", "Alarms", "Measured (EAT)"]} rows={sites.map(({ name, telemetry: d }) => {
+      const expired = d.at && now - Date.parse(d.at) >= (d.maxAgeMs ?? 0);
+      const status = d.status === "current" && expired ? "stale" : d.status;
+      const v = status === "current" ? d.values : undefined;
+      return [name, status, v?.solarKw == null ? "-" : kw(v.solarKw), v?.loadKw == null ? "-" : kw(v.loadKw),
+        v?.socPct == null ? "-" : nf(v.socPct, 1) + "%", status === "current" ? d.alarms?.join(", ") || "-" : "Unknown", d.at ? when(d.at) : "-"];
+    })} />
+  </Card>;
+}
+
+function MeterReadings({ data, failed }: { data: EnergyTelemetry; failed: boolean }) {
+  const now = useNow();
+  const expired = data.at && now - Date.parse(data.at) >= (data.maxAgeMs ?? 0);
+  const status = failed ? "offline" : data.status === "current" && expired ? "stale" : data.status;
+  const v = status === "current" ? data.values : undefined;
+  const message = {
+    current: "Measured power",
+    offline: "Connection lost. Retrying automatically.",
+    stale: "Reading expired. Waiting for a new measurement.",
+    unconfigured: "No meter connected. Configure this property in MAIKI_NOVA_SITES on the server.",
+  };
+  const direction = (n: number | undefined, positive: string, negative: string) =>
+    n == null || n === 0 ? "" : n > 0 ? positive : negative;
+  const rows: [string, number | undefined, string, ReactNode][] = [
+    ["Solar", v?.solarKw, "", <Sun />],
+    ["Property load", v?.loadKw, "", <Building2 />],
+    ["Grid", v?.gridKw, direction(v?.gridKw, "Importing", "Exporting"), <UtilityPole />],
+    ["Generator", v?.generatorKw, "", <Factory />],
+    ["Battery", v?.batteryKw, direction(v?.batteryKw, "Discharging", "Charging"), <BatteryCharging />],
+    ["Battery charge", v?.socPct, "", <BatteryFull />],
+    ["Inverter", v?.inverterKw, direction(v?.inverterKw, "AC output", "AC input"), <Cpu />],
+    ["Heat pumps", v?.heatPumpKw, "", <ThermometerSun />],
+  ];
+  return <div className="space-y-4">
+    <Card className="p-5">
+      <div className="text-sm text-mute">TBB NOVA - Read only</div>
+      <h2 className="text-lg font-semibold">{message[status]}</h2>
+      {status === "current" && <div className="my-2 flex flex-wrap gap-3 text-sm">
+        <StatusPill tone="green" pulse>Monitoring</StatusPill>
+        {v?.gridUp != null && <span>Grid {v.gridUp ? "available" : "unavailable"}</span>}
+        {v?.inverterFault != null && <span>{v.inverterFault ? "Inverter fault" : "No inverter fault reported"}</span>}
+      </div>}
+      {status === "current" && data.alarms?.map(a => <div key={a} role="alert" className="my-2 flex items-center gap-2 font-semibold text-amber-600"><AlertTriangle className="size-4" />{a}</div>)}
+      {data.checkedAt && <p className="text-sm text-mute">Server last checked {Math.max(0, Math.floor((now - Date.parse(data.checkedAt)) / 1000))} seconds ago</p>}
+      {data.at && <p className="text-sm">Last measurement {new Date(data.at).toLocaleString("en-GB", { timeZone: "Africa/Nairobi" })} EAT</p>}
+    </Card>
+    {v && <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      {rows.map(([label, value, detail, icon]) => <Card key={label} className="p-5">
+        <div className="flex items-center gap-2 text-mute">{icon}{label}</div>
+        <div className="mt-3 text-2xl font-semibold tabular-nums">{value == null ? "Unavailable" :
+          Math.abs(value).toLocaleString("en-GB", { maximumFractionDigits: 3 }) + (label === "Battery charge" ? "%" : " kW")}</div>
+        <div className="text-sm">{detail}</div>
+      </Card>)}
+    </div>}
+    {data.history && <div className="grid gap-4 lg:grid-cols-[2fr_1fr]"><MeterTrend data={data} now={now} /><AlarmPanel data={data} /></div>}
+    <p className="text-sm text-mute">Only metered channels are shown as readings. Heat pumps require a separate measurement. Historical totals and equipment controls are unavailable in this view.</p>
+  </div>;
 }
 
 function NotSetUp({ canSetup, reload }: { canSetup: boolean; reload: () => void }) {
@@ -729,10 +865,17 @@ function Settings({ s, canEdit, onSaved }: { s: EnergySettings; canEdit: boolean
 
 // ------------------------------------------------------------------ all properties
 function Portfolio() {
-  const r = useAsync(() => get<{ properties: EnergyPortfolioRow[] }>("/v1/energy/portfolio"), []);
+  const r = useAsync(() => get<{ properties: EnergyPortfolioRow[]; monitored: { id: string; name: string; telemetry: EnergyTelemetry }[] }>("/v1/energy/portfolio"), []);
+  const { reload } = r;
+  useEffect(() => {
+    const timer = window.setInterval(reload, 15000);
+    return () => window.clearInterval(timer);
+  }, [reload]);
   const rows = r.data?.properties || [];
   if (!r.data) return r.error != null ? <LoadError error={r.error} /> : <Loading />;
-  if (!rows.length) return <Empty icon={<Sun className="size-8 opacity-60" />}>No property has energy equipment set up yet.</Empty>;
+  const sites = r.data.monitored || [];
+  if (sites.length) return r.error != null ? <LoadError error={r.error} /> : <MonitoredSites sites={sites} />;
+  if (!rows.length) return <Empty icon={<Sun className="size-8 opacity-60" />}>No simulated history available. Open a property for its meter readings.</Empty>;
   const all = rows.reduce((a, x) => ({ solar: a.solar + x.month.solarKwh, co2: a.co2 + x.month.co2KgAvoided, saved: a.saved + x.month.savingsKes, load: a.load + x.month.loadKwh }), { solar: 0, co2: 0, saved: 0, load: 0 });
   return (
     <div className="space-y-5">
@@ -742,7 +885,7 @@ function Portfolio() {
         <Stat label="Saved, 30 days" value={kes(all.saved)} />
         <Stat label="CO₂ avoided, 30 days" value={co2(all.co2)} note={`≈ ${nf(all.co2 / 22)} trees for a year`} />
       </div>
-      <ChartCard title="Properties side by side, last 30 days" className="table-energy-compare"
+      <ChartCard title="Demo properties only - Simulated last 30 days" className="table-energy-compare"
         csv={() => download("maiki-energy-properties.csv", [["Property", "Solar kWp", "Battery kWh", "Solar kWh", "Used kWh", "Green %", "Own solar %", "Saved KES", "CO2 avoided kg", "Diesel L", "Mains off min", "Battery now %"],
           ...rows.map((x) => [x.name, x.system.solarKwp, x.system.batteryKwh, x.month.solarKwh, x.month.loadKwh, x.month.renewablePct, x.month.selfSufficiencyPct, x.month.savingsKes, x.month.co2KgAvoided, x.month.genLitres, x.month.outageMinutes, x.now ? x.now.socPct : null])])}>
         <SimpleTable head={["Property", "Solar", "Battery", "Made", "Green", "Own solar", "Saved", "CO₂ avoided", "Mains off", "Now"]}

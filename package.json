@@ -19,6 +19,7 @@
     "test": "npm test -w server",
     "test:pg": "npm run test:pg -w server",
     "test:ui": "npm run build && npm run test:ui -w server",
+    "test:e2e": "npm run build && npm run test:e2e -w server",
     "browsers": "npx playwright install chromium",
     "deps:latest": "npx npm-check-updates@latest -u --workspaces --root && npm install"
   }

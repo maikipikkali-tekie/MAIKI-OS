@@ -13,8 +13,16 @@ const tenant = require("../lib/tenant");
 // (Child tables such as room_devices or ticket_events have no property column; they are protected on
 // write by triggers / policies that look up the parent, and on read by the parent check in each route.)
 const PROPERTY_TABLES = new Set(["properties", "property_secrets", "invoices", "isp_links", "failover_events", "rooms",
+  "residents", "academic_terms",
+  "stay_entries", "finance_closes",
+  "desk_requests",
+  "cleaning_breaks",
+  "allocation_queue",
+  "payment_reconciliations",
+  "room_key_tasks",
+  "room_activity",
   "maintenance_requests", "tickets", "room_types", "facilities", "support_teams", "dispatches", "inbox", "guest_requests", "maintenance_schedules",
-  "energy_settings", "energy_assets", "energy_loads", "room_energy", "energy_readings", "energy_days", "energy_events",
+  "room_stays", "energy_settings", "energy_assets", "energy_loads", "room_energy", "energy_samples", "energy_alarms", "energy_readings", "energy_days", "energy_events",
   "media_settings", "media_items", "tv_channels", "tv_channel_items", "tv_slots", "ad_campaigns", "tv_screens", "tv_messages", "ad_plays", "vision_settings", "cameras", "camera_events", "camera_views"]);
 // SQLite has no row-level security, so reads get the next best thing: a security view per query. In a scoped
 // request every property table (and every child table, through its parent) is replaced by a filtered
@@ -22,12 +30,20 @@ const PROPERTY_TABLES = new Set(["properties", "property_secrets", "invoices", "
 // rows of other properties never leave the database, whatever columns the query selects. Writes are guarded
 // by the triggers of migration 017. Requests with scope "*" (super admin, service desk, system) are untouched.
 const READ_FILTER = {
+  room_activity: "maiki_can(property_id)",
+  desk_requests: "maiki_can(property_id)",
+  cleaning_breaks: "maiki_can(property_id)",
+  allocation_queue: "maiki_can(property_id)",
+  payment_reconciliations: "maiki_can(property_id)",
+  room_key_tasks: "maiki_can(property_id)",
+  stay_entries: "maiki_can(property_id)", finance_closes: "maiki_can(property_id)",
+  residents: "maiki_can(property_id)", academic_terms: "maiki_can(property_id)",
   properties: "maiki_can(id)", property_secrets: "maiki_can(property_id)", invoices: "maiki_can(property_id)",
   isp_links: "maiki_can(property_id)", failover_events: "maiki_can(property_id)", rooms: "maiki_can(property_id)",
   maintenance_requests: "maiki_can(property_id)", tickets: "maiki_can(property_id)", room_types: "maiki_can(property_id)",
   facilities: "maiki_can(property_id)", support_teams: "maiki_can(property_id)", dispatches: "maiki_can(property_id)", inbox: "maiki_can(property_id)", guest_requests: "maiki_can(property_id)", maintenance_schedules: "maiki_can(property_id)",
   energy_settings: "maiki_can(property_id)", energy_assets: "maiki_can(property_id)", energy_loads: "maiki_can(property_id)", room_energy: "maiki_can(property_id)",
-  energy_readings: "maiki_can(property_id)", energy_days: "maiki_can(property_id)", energy_events: "maiki_can(property_id)",
+  room_stays: "maiki_can(property_id)", energy_samples: "maiki_can(property_id)", energy_alarms: "maiki_can(property_id)", energy_readings: "maiki_can(property_id)", energy_days: "maiki_can(property_id)", energy_events: "maiki_can(property_id)",
   media_settings: "maiki_can(property_id)", media_items: "maiki_can(property_id)", tv_channels: "maiki_can(property_id)", tv_channel_items: "maiki_can(property_id)", tv_slots: "maiki_can(property_id)", ad_campaigns: "maiki_can(property_id)", tv_screens: "maiki_can(property_id)", tv_messages: "maiki_can(property_id)", ad_plays: "maiki_can(property_id)", vision_settings: "maiki_can(property_id)", cameras: "maiki_can(property_id)", camera_events: "maiki_can(property_id)", camera_views: "maiki_can(property_id)",
   room_amenities: "maiki_can((SELECT property_id FROM rooms WHERE id = x.room_id))",
   room_devices: "maiki_can((SELECT property_id FROM rooms WHERE id = x.room_id))",
@@ -89,6 +105,7 @@ function rlsError(e) {
 }
 
 let impl;
+const transaction = new (require("node:async_hooks").AsyncLocalStorage)();
 
 if (DRIVER === "sqlite") {
   const { DatabaseSync } = require("node:sqlite");
@@ -98,6 +115,16 @@ if (DRIVER === "sqlite") {
   const DB_PATH = process.env.SQLITE_PATH || path.join(__dirname, "maiki.db");
   const isNew = !fs.existsSync(DB_PATH);
   const raw = new DatabaseSync(DB_PATH);
+  // Write-ahead log on every file database. The driver is synchronous, so each commit blocks the server:
+  // the default rollback journal costs about 9 ms a write on Windows, WAL with FULL sync about 2.5 ms,
+  // and a commit still survives a power cut. Backups use VACUUM INTO, which reads a consistent snapshot.
+  if (DB_PATH !== ":memory:") raw.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
+  // Disposable fixture files only: they may lose their last commits on a power cut. Keep process-restart tests file-backed.
+  if(process.env.MAIKI_TEST_FIXTURE==="1" && process.env.NODE_ENV!=="production" &&
+     path.dirname(path.dirname(DB_PATH))===require("node:os").tmpdir() &&
+     /^maiki-test-[a-z0-9]+$/i.test(path.basename(path.dirname(DB_PATH))) && path.basename(DB_PATH)==="fixture.db"){
+    raw.exec("PRAGMA synchronous=NORMAL;");
+  }
   raw.exec("PRAGMA foreign_keys = ON;");
   // Another process (a backup, a test tool, a second server) can hold the file for a moment: wait for it rather than fail.
   raw.exec(`PRAGMA busy_timeout = ${Number(process.env.MAIKI_SQLITE_BUSY_MS || 3000)};`);
@@ -133,6 +160,36 @@ if (DRIVER === "sqlite") {
     },
     raw,
   };
+  // One SQLite handle: keep unrelated requests outside an open transaction.
+  let tail = Promise.resolve();
+  let pending = 0;
+  for (const method of ["run","all","get","exec"]) {
+    const query = impl[method];
+    impl[method] = async (...args) => {
+      while (pending && !transaction.getStore()?.active) await tail;
+      return query(...args);
+    };
+  }
+  impl.atomic = async fn => {
+    if (transaction.getStore()?.active) return fn();
+    const prev = tail;
+    let release;
+    tail = new Promise(resolve => { release = resolve; });
+    pending++;
+    await prev;
+    const ctx = { active: true };
+    let began = false;
+    try {
+      raw.exec("BEGIN IMMEDIATE");
+      began = true;
+      const result = await transaction.run(ctx, fn);
+      raw.exec("COMMIT");
+      return result;
+    } catch (e) {
+      if (began) { try { raw.exec("ROLLBACK"); } catch { /* SQLite already rolled back */ } }
+      throw rlsError(e);
+    } finally { ctx.active = false; pending--; release(); }
+  };
 } else if (DRIVER === "postgres") {
   // Real production path. Requires `npm install pg` on the target server —
   // deliberately not vendored into this prototype, since this sandbox
@@ -155,12 +212,22 @@ if (DRIVER === "sqlite") {
     if (process.env.MAIKI_PG_MINI === "1") ({ Pool } = require("./pgmini"));
     else throw new Error("DB_DRIVER=postgres requires the 'pg' package. Run `npm install pg` on the server this is deployed to.");
   }
-  const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+  // Limits, so one slow query or a stuck transaction can't hold the database (0 turns a limit off; a bad value keeps the default).
+  const ms = (name, def) => { const n = Number(process.env[name]); return Number.isInteger(n) && n >= 0 ? n : def; };
+  const pool = new Pool({
+    connectionString: process.env.DATABASE_URL,
+    max: ms("PG_POOL_MAX", 10) || 10,                                        // connections open at once
+    connectionTimeoutMillis: ms("PG_CONNECT_TIMEOUT_MS", 10000),             // give up waiting for a connection
+    idleTimeoutMillis: ms("PG_IDLE_TIMEOUT_MS", 30000),                      // close a connection left unused
+  });
+  // Set on each new connection (sent first, so it runs before any query on it): the database stops a query running
+  // longer than this, and ends a transaction left open and idle.
+  const limits = `SET statement_timeout = ${ms("PG_STATEMENT_TIMEOUT_MS", 30000)}; SET idle_in_transaction_session_timeout = ${ms("PG_IDLE_IN_TX_TIMEOUT_MS", 60000)}`;
   // The database dropped a connection (a restart, say). The pool replaces it and a query in progress fails by itself;
   // without these handlers Node would stop the whole app. One is needed for idle connections, one for those in use.
   if (pool.on) {
     pool.on("error", (e) => console.warn(`[db] connection lost: ${e.message}`));
-    pool.on("connect", (client) => client.on("error", () => {}));
+    pool.on("connect", (client) => { client.on("error", () => {}); client.query(limits).catch((e) => console.warn(`[db] could not set limits: ${e.message}`)); });
   }
 
   // Postgres uses $1, $2... placeholders; sqlite uses ?. Repository code
@@ -174,6 +241,8 @@ if (DRIVER === "sqlite") {
   // Row-level security: every query runs in a short transaction that first tells Postgres the caller's
   // scope (set_config(..., true) lasts only for that transaction), so the policies of migration 017 apply.
   async function scoped(sql, params) {
+    const ctx = transaction.getStore();
+    if (ctx?.active) return ctx.client.query(toPgPlaceholders(sql), params);
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
@@ -189,6 +258,21 @@ if (DRIVER === "sqlite") {
 
   impl = {
     driver: "postgres",
+    async atomic(fn) {
+      if (transaction.getStore()?.active) return fn();
+      const client = await pool.connect();
+      const ctx = { active: true, client };
+      try {
+        await client.query("BEGIN");
+        await client.query("SELECT set_config('maiki.scope', $1, true)", [tenant.setting()]);
+        const value = await transaction.run(ctx, fn);
+        await client.query("COMMIT");
+        return value;
+      } catch(e) {
+        try { await client.query("ROLLBACK"); } catch {}
+        throw rlsError(e);
+      } finally { ctx.active = false; client.release(); }
+    },
     async all(sql, params = []) {
       const { rows } = await scoped(sql, params);
       return readGuard(sql, rows);

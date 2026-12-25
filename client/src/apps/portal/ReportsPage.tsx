@@ -8,6 +8,7 @@ import { Printer } from "lucide-react";
 import { get } from "../../api/client";
 import type { Category, EnergyReport } from "../../api/types";
 import { EnergyReportSection } from "./ReportEnergy";
+import {AccommodationReport,type AccommodationData} from "./AccommodationReport";
 import { Button, LoadError, Loading, PageHeader, Select } from "../../components/ui";
 import { BarList, ChartCard, LineChart, Nothing, SimpleTable, Stat, download } from "../../components/charts";
 import { useAsync } from "../../hooks";
@@ -18,6 +19,7 @@ import { usePortal } from "./context";
 // ------------------------------------------------------------------ data
 interface Totals { raised: number; resolved: number; onTimePct: number | null; medianFixMinutes: number | null; openNow: number; fromGuests: number }
 interface Report {
+  accommodation?:AccommodationData|null;
   period: { from: string; to: string; days: number };
   property: { id: string; name: string };
   totals: Totals;
@@ -30,13 +32,14 @@ interface Report {
   energy?: EnergyReport | null;
 }
 interface CompareRow extends Totals { propertyId: string; name: string; averageRating: number | null; ratings: number; wifiUptimePct: number | null;
+  readiness:{units:number;occupied:number;blocked:number;unassigned:number;urgent:number};
   energy?: { solarKwh: number; loadKwh: number; renewablePct: number; savingsKes: number; co2KgAvoided: number; outageMinutes: number } | null }
 interface Compare { period: Report["period"]; compare: CompareRow[] }
 
 const DAY = 86400000;
 const nairobiToday = () => new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 10);
 const minusDays = (ymd: string, n: number) => new Date(Date.parse(ymd + "T00:00:00Z") - n * DAY).toISOString().slice(0, 10);
-const PRESETS: [number, string][] = [[7, "Last 7 days"], [30, "Last 30 days"], [90, "Last 90 days"]];
+const PRESETS: [number, string][] = [[7, "Last 7 days"], [30, "Last 30 days"], [90, "Last 90 days"],[365,"Last year"]];
 
 export function fixTime(min: number | null): string {
   if (min === null) return "–";
@@ -68,7 +71,7 @@ export function ReportsPage() {
 
       {/* filters: one row, above everything they scope */}
       <div className="no-print mb-5 flex flex-wrap items-end gap-2">
-        <div className="inline-flex rounded-full border border-edge/10 bg-abyss/40 p-1" role="group" aria-label="Date range">
+        <div className="inline-flex flex-wrap rounded-2xl border border-edge/10 bg-abyss/40 p-1" role="group" aria-label="Date range">
           {PRESETS.map(([n, label]) => (
             <button key={n} type="button" aria-pressed={days === n} data-days={n} onClick={() => setDays(n)}
               className={cx("cursor-pointer rounded-full px-3 py-1.5 text-[13px]", days === n ? "bg-gold font-semibold text-ink" : "text-fg hover:bg-edge/[0.06]")}>{label}</button>
@@ -108,6 +111,7 @@ function PropertyView({ d }: { d: Report }) {
   const file = (what: string) => `maiki-${what}-${d.property.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${d.period.from}-to-${d.period.to}.csv`;
   return (
     <div className="space-y-5">
+      {d.accommodation && <AccommodationReport data={d.accommodation} property={d.property.name}/>}
       <div className="kpis grid grid-cols-2 gap-2 sm:gap-3 md:grid-cols-3 xl:grid-cols-6">
         <Stat label="Tickets raised" value={String(t.raised)} note={t.fromGuests ? `${t.fromGuests} from guests` : undefined} />
         <Stat label="Fixed" value={String(t.resolved)} note={`${t.openNow} open now`} />
@@ -170,6 +174,10 @@ function CompareView({ d }: { d: Compare }) {
   const head = ["Property", "Raised", "Fixed", "Open now", "On time", "Typical time to fix", "Guest rating", "Internet uptime", "Solar", "Green power", "Saved"];
   const en = (x: CompareRow) => x.energy ? [`${Math.round(x.energy.solarKwh).toLocaleString("en-GB")} kWh`, `${x.energy.renewablePct}%`, `KES ${Math.round(x.energy.savingsKes).toLocaleString("en-GB")}`] : ["–", "–", "–"];
   return (
+    <>
+    <ChartCard title="Rooms and beds now" sub="Each shared bed counts as one unit. Urgent units have an overdue arrival or one due within two hours and are still occupied, being cleaned or under maintenance.">
+      <SimpleTable head={["Property","Units","Occupied","Maintenance","Unassigned cleans","Urgent units"]} rows={[...d.compare].sort((a,b)=>b.readiness.urgent-a.readiness.urgent).map(({name,readiness:r})=>[name,r.units,r.occupied,r.blocked,r.unassigned,r.urgent])}/>
+    </ChartCard>
     <ChartCard title="Properties side by side" className="table-compare"
       csv={() => download(`maiki-properties-${d.period.from}-to-${d.period.to}.csv`, [
         ["Property", "Raised", "Fixed", "Open now", "On time %", "Median minutes to fix", "Average rating", "Ratings", "Uptime %", "Solar kWh", "Used kWh", "Green %", "Saved KES", "CO2 avoided kg", "Mains off min"],
@@ -178,6 +186,7 @@ function CompareView({ d }: { d: Compare }) {
       ])}>
       <SimpleTable head={head} rows={d.compare.map((x) => [x.name, x.raised, x.resolved, x.openNow, pctText(x.onTimePct), fixTime(x.medianFixMinutes), x.averageRating === null ? "–" : `${x.averageRating} / 5`, pctText(x.wifiUptimePct), ...en(x)])} />
     </ChartCard>
+    </>
   );
 }
 

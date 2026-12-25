@@ -20,7 +20,7 @@ async function list(req, res, params) {
   const since = new Date(Date.now() - 12 * 3600000).toISOString();
   const rows = await db.all(
     `SELECT g.*, u.name AS done_by_name FROM guest_requests g LEFT JOIN users u ON u.id = g.done_by
-      WHERE g.property_id = ? AND (g.done_at IS NULL OR g.done_at > ?) ORDER BY g.done_at IS NOT NULL, g.created_at ASC LIMIT 200`, [params.propertyId, since]);
+      WHERE g.property_id = ? AND (g.stay_id IS NULL OR g.done_at IS NOT NULL OR EXISTS (SELECT 1 FROM room_stays s WHERE s.id=g.stay_id AND s.status='in_house')) AND (g.done_at IS NULL OR g.done_at > ?) ORDER BY g.done_at IS NOT NULL, g.created_at ASC LIMIT 200`, [params.propertyId, since]);
   json(res, 200, { requests: rows.map((r) => ({ ...shapeRequest(r), roomNumber: String(r.room_id).split("_").pop(), doneBy: r.done_by_name || null })), kinds: REQUEST_KINDS });
 }
 

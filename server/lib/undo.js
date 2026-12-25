@@ -14,7 +14,7 @@ const UNDO_MS = 30_000;
 const MAX = 5000;
 // Only these tables and columns can ever be written by an undo.
 const TABLES = {
-  rooms: ["status", "status_changed_at", "cleaning_started_at", "cleaning_started_by", "last_cleaned_at", "last_cleaned_by", "arrival_at"],
+  rooms: ["revision", "status", "status_changed_at", "cleaning_started_at", "cleaning_started_by", "cleaning_assignee", "turnover_check", "last_cleaned_at", "last_cleaned_by", "arrival_at"],
   facilities: ["status", "note", "cleaning_started_at", "cleaning_started_by", "last_cleaned_at", "last_cleaned_by"],
 };
 const store = new Map();
@@ -49,6 +49,17 @@ async function apply(userId, token) {
   const row = await db.get(`SELECT ${cols.join(", ")} FROM ${u.table} WHERE id = ?`, [u.id]);
   if (!row) throw new HttpError(404, "not_found", "this change can no longer be undone");
   if (!cols.every((c) => same(row[c], u.after[c]))) throw new HttpError(409, "changed", "someone changed it since; it was not undone");
+  if (u.table === "rooms") {
+    const changes = cols.filter(c => c !== "revision");
+    const updated = await db.atomic(async()=>{
+      const result=await db.run("UPDATE rooms SET revision = revision + 1, " + changes.map(c => c + " = ?").join(", ") + " WHERE id = ? AND revision = ?", [...changes.map(c => u.before[c]),u.id,u.after.revision]);
+      if(result.changes)await db.run("DELETE FROM room_activity WHERE room_id=? AND revision=? AND action<>'baseline'",[u.id,u.after.revision]);
+      return result;
+    });
+    if (!updated.changes) throw new HttpError(409,"changed","Room changed since this action");
+    require("./events").publish({ type: "room", propertyId: u.propertyId, roomNumber: u.number, change: "undone" });
+    return { label: u.label, audit: u.audit };
+  }
   const statusGuard = cols.includes("status") ? " AND status = ?" : "";
   const r = await db.run(`UPDATE ${u.table} SET ${cols.map((c) => `${c} = ?`).join(", ")} WHERE id = ?${statusGuard}`,
     [...cols.map((c) => u.before[c]), u.id, ...(statusGuard ? [u.after.status] : [])]);

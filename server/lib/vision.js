@@ -330,6 +330,8 @@ async function tickProperty(pid, now = Date.now()) {
   const alerts = [];
   for (const cam of cams) {
     if (cam.source === "simulated") {
+      // Batch simulated history per camera. Keep all physical camera I/O outside the transaction.
+      await db.atomic(async () => {
       for (let t = from; t <= nowMin; t += MIN) {
         if (simOffline(cam, t)) continue;
         const e = await simulateMinute(cam, s, t);
@@ -339,6 +341,7 @@ async function tickProperty(pid, now = Date.now()) {
         fresh++;
         if (e.kind === "after_hours" && now - at < 5 * MIN) alerts.push({ cam, e, at });
       }
+      });
       await noteHealth(cam, !simOffline(cam, now), "no picture (camera offline)", now);
     } else {
       const c = cache.get(cam.id);

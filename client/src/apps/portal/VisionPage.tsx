@@ -194,7 +194,7 @@ function Moments() {
   const [open, setOpen] = useState<CameraEvent | null>(null);
   const list = ev.data?.events || [];
   if (ev.data && !list.length) return null;
-  const act = async (fn: () => Promise<unknown>, msg: string) => { try { await fn(); toast(msg); ev.reload(); setOpen(null); } catch (er) { toast(errText(er), true); } };
+  const act = async (fn: () => Promise<unknown>, msg: string) => { try { await fn(); setOpen(null); await ev.reload(); toast(msg); } catch (er) { toast(errText(er), true); } };
   return (
     <>
       <Rail title="Moments" sub="People, vehicles and after-hours movement, newest first" className="vision-moments">
@@ -233,7 +233,7 @@ function Focus({ cam, d, onBack }: { cam: Camera; d: VisionOverview; onBack: () 
           <Button size="sm" variant="ghost" onClick={onBack}>← All cameras</Button>
           <b className="text-lg">{cam.name}</b><Chip>{ZONE[cam.zone]}</Chip>
           <StatusPill tone={STATUS[cam.status].tone}>{STATUS[cam.status].label}</StatusPill>
-          {d.can.events && <AsyncButton size="sm" className="ml-auto vision-snapshot" onClick={async () => { try { await post(`/v1/vision/cameras/${cam.id}/snapshot`, {}); toast("Snapshot saved with the time and your name"); ev.reload(); } catch (e) { toast(errText(e), true); } }}><Save className="size-4" />Save snapshot</AsyncButton>}
+          {d.can.events && <AsyncButton size="sm" className="ml-auto vision-snapshot" onClick={async () => { try { await post(`/v1/vision/cameras/${cam.id}/snapshot`, {}); await ev.reload(); toast("Snapshot saved with the time and your name"); } catch (e) { toast(errText(e), true); } }}><Save className="size-4" />Save snapshot</AsyncButton>}
         </div>
         <div className="inline-flex rounded-lg border border-edge/10 bg-abyss/40 p-1" role="tablist" aria-label="Live or recordings">
           {([["live", "Live"], ["recordings", "Recordings"]] as const).map(([k, label]) => (
@@ -299,7 +299,7 @@ function Events({ d }: { d: VisionOverview }) {
         ); })}
         <Select aria-label="Camera" className="w-48" value={cam} onChange={(e) => setCam(e.target.value)}><option value="">All cameras</option>{d.cameras.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select>
         <label className="flex items-center gap-2 text-sm text-mute"><input type="checkbox" checked={openOnly} onChange={(e) => setOpenOnly(e.target.checked)} />Only ones to check</label>
-        {d.needsAttention ? <AsyncButton size="sm" variant="ghost" className="ml-auto" onClick={async () => { const r = await post<{ acknowledged: number }>(`/v1/properties/${pid}/vision/events/ack-all`); toast(`${r.acknowledged} marked as seen`); ev.reload(); }}><CheckCheck className="size-4" />Mark all seen</AsyncButton> : null}
+        {d.needsAttention ? <AsyncButton size="sm" variant="ghost" className="ml-auto" onClick={async () => { const r = await post<{ acknowledged: number }>(`/v1/properties/${pid}/vision/events/ack-all`); await ev.reload(); toast(`${r.acknowledged} marked as seen`); }}><CheckCheck className="size-4" />Mark all seen</AsyncButton> : null}
       </div>
       {!ev.data ? <Loading /> : (
         <ChartCard title="What the cameras saw" sub={`${all.length}${ev.data.more ? "+" : ""} events, newest first`} className="vision-events"
@@ -531,7 +531,7 @@ function RelaySettings({ reload }: { reload: () => void }) {
         <div className="flex flex-wrap items-center gap-3">
           <AsyncButton variant="ghost" onClick={tryIt} className="vision-relay-test">Test</AsyncButton>
           <AsyncButton onClick={save} disabled={!url.trim()} className="vision-relay-save">Save relay</AsyncButton>
-          {x.configured && <TwoStep label="Remove relay" confirm="Tap again: live video and recordings stop" run={async () => { try { await post(`/v1/properties/${pid}/vision/relay`, { remove: true }); toast("Site relay removed"); r.reload(); reload(); } catch (e) { toast(errText(e), true); } }} />}
+          {x.configured && <TwoStep label="Remove relay" confirm="Tap again: live video and recordings stop" run={async () => { try { await post(`/v1/properties/${pid}/vision/relay`, { remove: true }); reload(); await r.reload(); toast("Site relay removed"); } catch (e) { toast(errText(e), true); } }} />}
           {test && (test.ok ? <span className="text-sm text-green">Connected in {test.ms} ms · {test.streams?.length || 0} streams{test.streams?.length ? `: ${test.streams.slice(0, 6).map((s) => `${s.name}${s.ready ? "" : " (not running)"}`).join(", ")}` : ""}</span> : <span className="text-sm text-red-soft">{test.reason}</span>)}
         </div>
         {r.data.cameras.length > 0 && <p className="text-xs text-mute">On the relay: {r.data.cameras.map((c) => `${c.name} (${c.streamPath})`).join(", ")}.</p>}

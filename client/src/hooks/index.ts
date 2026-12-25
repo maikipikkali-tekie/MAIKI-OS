@@ -17,7 +17,9 @@ export interface AsyncState<T> {
   data: T | undefined;
   error: unknown;
   loading: boolean;
-  reload: () => void;
+  /** Loads again. The promise resolves once the fresh data (or the error) is on screen, so a caller can
+   *  show "done" only when the page already agrees with it. */
+  reload: () => Promise<void>;
   /** When data last arrived (ms since epoch), for the "Updated 12s ago" label. */
   updatedAt: number | undefined;
 }
@@ -41,18 +43,24 @@ export function useAsync<T>(load: () => Promise<T>, deps: DependencyList, opts: 
   const loadRef = useRef(load);
   loadRef.current = load;
   const lastRef = useRef(0);
+  // reload() promises waiting for the next load to be shown; settled after React has committed it
+  const waiters = useRef<(() => void)[]>([]);
+  const shown = useRef(false);
+  const settle = () => { const w = waiters.current; waiters.current = []; w.forEach((f) => f()); };
+  useEffect(() => { if (shown.current) { shown.current = false; settle(); } });
+  useEffect(() => () => settle(), []);
   useEffect(() => {
     let alive = true;
     lastRef.current = Date.now();
     setState((s) => ({ ...s, loading: true }));
     loadRef.current().then(
-      (data) => { if (alive) setState({ data, error: undefined, loading: false, updatedAt: Date.now() }); },
-      (error: unknown) => { if (alive) setState((s) => ({ ...s, error, loading: false })); },
+      (data) => { if (alive) { shown.current = true; setState({ data, error: undefined, loading: false, updatedAt: Date.now() }); } },
+      (error: unknown) => { if (alive) { shown.current = true; setState((s) => ({ ...s, error, loading: false })); } },
     );
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...deps, tick]);
-  const reload = useCallback(() => setTick((t) => t + 1), []);
+  const reload = useCallback(() => new Promise<void>((done) => { waiters.current.push(done); setTick((t) => t + 1); }), []);
   const { refreshOnFocus } = opts;
   useEffect(() => {
     if (!refreshOnFocus) return;

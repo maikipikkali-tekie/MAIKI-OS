@@ -655,7 +655,7 @@ function Rooms({ onChange }: { onChange: () => void }) {
   const shown = floor === "all" ? rooms : rooms.filter((x) => x.floor === floor);
   const max = Math.max(0.5, ...rooms.map((x) => x.kwNow));
   const saver = async (numbers: string[] | "empty", on: boolean) => {
-    try { const x = await post<{ changed: number }>(`/v1/properties/${pid}/energy/rooms/saver`, { numbers, on }); toast(x.changed ? `Energy saver ${on ? "on" : "off"} in ${x.changed} room${x.changed === 1 ? "" : "s"}` : "Nothing to change"); r.reload(); onChange(); }
+    try { const x = await post<{ changed: number }>(`/v1/properties/${pid}/energy/rooms/saver`, { numbers, on }); await r.reload(); toast(x.changed ? `Energy saver ${on ? "on" : "off"} in ${x.changed} room${x.changed === 1 ? "" : "s"}` : "Nothing to change"); onChange(); }
     catch (e) { toast(errText(e), true); }
   };
   const control = can("energy.control");

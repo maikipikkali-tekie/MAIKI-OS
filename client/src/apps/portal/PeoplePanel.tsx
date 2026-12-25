@@ -57,7 +57,7 @@ export function PeoplePanel() {
   const sup = !!r.data.superAdmin;
 
   const act = async (fn: () => Promise<unknown>, done: string) => {
-    try { await fn(); toast(done); r.reload(); } catch (x) { toast(errText(x), true); }
+    try { await fn(); await r.reload(); toast(done); } catch (x) { toast(errText(x), true); }
   };
 
   return (

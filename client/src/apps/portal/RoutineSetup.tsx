@@ -22,7 +22,7 @@ export function RoutineSetup({ pid, data }: { pid: string; data: SetupOverview }
   const where = (s: MaintenanceSchedule) => (s.roomNumber ? `Room ${s.roomNumber}` : s.facilityId ? facName(s.facilityId) : "Whole property");
 
   const act = async (fn: () => Promise<unknown>, ok: string) => {
-    try { await fn(); toast(ok); r.reload(); } catch (x) { toast(errText(x), true); }
+    try { await fn(); await r.reload(); toast(ok); } catch (x) { toast(errText(x), true); }
   };
 
   return (

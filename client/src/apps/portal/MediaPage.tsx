@@ -350,7 +350,7 @@ function Guide({ d }: { d: MediaOverview }) {
   const [time, setTime] = useState("20:00");
   const [days, setDays] = useState("1234567");
   const add = async () => {
-    try { await post(`/v1/media/channels/${cid}/slots`, { mediaId, time, days }); toast("Programme added to the guide"); g.reload(); } catch (e) { toast(errText(e), true); }
+    try { await post(`/v1/media/channels/${cid}/slots`, { mediaId, time, days }); await g.reload(); toast("Programme added to the guide"); } catch (e) { toast(errText(e), true); }
   };
   const schedulable = (lib.data?.items || []).filter((i) => i.playable && !i.missing && !i.needs && i.kind !== "advert");
   if (!d.channels.length) return <Empty icon={<Radio className="size-8 opacity-60" />}>No channels yet.</Empty>;
@@ -543,7 +543,7 @@ function ChannelSchedule({ ch, options }: { ch: TvChannel; options: MediaItem[] 
   const add = async () => {
     try {
       await post(`/v1/media/channels/${ch.id}/slots`, { mediaId: f.mediaId, time: f.time, days: [...f.days].sort().join(""), fromDate: f.fromDate || undefined, toDate: f.toDate || undefined });
-      toast("Added to the schedule"); setF({ ...f, mediaId: "" }); g.reload();
+      setF({ ...f, mediaId: "" }); await g.reload(); toast("Added to the schedule");
     } catch (e) { toast(errText(e), true); }
   };
   return (
@@ -554,7 +554,7 @@ function ChannelSchedule({ ch, options }: { ch: TvChannel; options: MediaItem[] 
             <li key={s.id} className="flex items-center gap-3 px-3 py-2 text-sm" data-slot={s.id}>
               <span className="w-12 font-mono tabular-nums">{s.time}</span>
               <span className="min-w-0 flex-1 truncate">{s.title}<span className="block text-xs text-mute">{daysText(s.days)}{s.fromDate ? ` · from ${s.fromDate}` : ""}{s.toDate ? ` until ${s.toDate}` : ""}</span></span>
-              <TwoStep label="Remove" run={async () => { try { await post(`/v1/media/slots/${s.id}/delete`); toast("Taken off the schedule"); g.reload(); } catch (e) { toast(errText(e), true); } }} className="h-8 px-3 text-xs" />
+              <TwoStep label="Remove" run={async () => { try { await post(`/v1/media/slots/${s.id}/delete`); await g.reload(); toast("Taken off the schedule"); } catch (e) { toast(errText(e), true); } }} className="h-8 px-3 text-xs" />
             </li>
           ))}
           {!g.data.slots.length && <li className="px-3 py-4 text-center text-sm text-mute">Nothing at set times: the channel just loops.</li>}
@@ -584,7 +584,7 @@ function Library({ d, reload }: { d: MediaOverview; reload: () => void }) {
   const [preview, setPreview] = useState<MediaItem | null>(null);
   const [edit, setEdit] = useState<MediaItem | null>(null);
   const scan = async () => {
-    try { const r = await post<{ note: string }>(`/v1/properties/${pid}/media/scan`); toast(r.note); reload(); lib.reload(); } catch (e) { toast(errText(e), true); }
+    try { const r = await post<{ note: string }>(`/v1/properties/${pid}/media/scan`); reload(); await lib.reload(); toast(r.note); } catch (e) { toast(errText(e), true); }
   };
   return (
     <div className="space-y-4">

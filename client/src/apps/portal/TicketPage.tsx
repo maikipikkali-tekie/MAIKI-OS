@@ -25,7 +25,7 @@ export function TicketPage({ id }: { id: string }) {
 
   /** Run an action, say so, and reload the ticket. */
   const run = (fn: () => Promise<unknown>, ok: string) => async () => {
-    try { await fn(); toast(ok); d.reload(); } catch (x) { toast(errText(x), true); }
+    try { await fn(); await d.reload(); toast(ok); } catch (x) { toast(errText(x), true); }
   };
 
   const running = RUNNING_STATUSES.includes(ticket.status);

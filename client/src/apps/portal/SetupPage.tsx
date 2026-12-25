@@ -22,8 +22,9 @@ export function SetupPage() {
   const r = useAsync(() => get<SetupOverview>(`/v1/properties/${pid}/setup`), [pid]);
   // Other pages (raise a ticket, facilities) read the facility list from the portal: keep it current.
   const reload = async () => {
-    r.reload();
+    const shown = r.reload();
     try { setFacilities((await get<{ facilities: Facility[] }>(`/v1/properties/${pid}/facilities`)).facilities); } catch { /* the page still reloads */ }
+    await shown;
   };
 
   return (
@@ -73,7 +74,7 @@ function GuestWifiSetup({ info, pid, onSaved }: { info: SetupOverview["guestInfo
 // ---------------------------------------------------------------- room types and rooms
 type RoomAdding = null | { k: "type" } | { k: "room"; typeId: string };
 
-function RoomsSetup({ data, pid, onSaved }: { data: SetupOverview; pid: string; onSaved: () => void }) {
+function RoomsSetup({ data, pid, onSaved }: { data: SetupOverview; pid: string; onSaved: () => Promise<void> }) {
   const [adding, setAdding] = useState<RoomAdding>(null);
   const labels = Object.fromEntries(data.amenities.map((a) => [a.code, a.label]));
   const done = () => { setAdding(null); onSaved(); };
@@ -90,7 +91,7 @@ function RoomsSetup({ data, pid, onSaved }: { data: SetupOverview; pid: string; 
       {adding?.k === "type" && (
         <Card className="mb-4 border-aqua/40">
           <h3 className="mb-1 text-base font-semibold">New room type</h3>
-          <RoomTypeForm amenities={data.amenities} pid={pid} onCancel={() => setAdding(null)} onSaved={(id) => { onSaved(); setAdding({ k: "room", typeId: id }); }} />
+          <RoomTypeForm amenities={data.amenities} pid={pid} onCancel={() => setAdding(null)} onSaved={async (id) => { await onSaved(); setAdding({ k: "room", typeId: id }); }} />
         </Card>
       )}
       {adding?.k === "room" && (
@@ -122,7 +123,7 @@ function AmenityPicker({ all, value, onChange, idPrefix }: { all: { code: string
   );
 }
 
-function RoomTypeForm({ amenities, pid, onSaved, onCancel }: { amenities: { code: string; label: string }[]; pid: string; onSaved: (id: string) => void; onCancel: () => void }) {
+function RoomTypeForm({ amenities, pid, onSaved, onCancel }: { amenities: { code: string; label: string }[]; pid: string; onSaved: (id: string) => Promise<void>; onCancel: () => void }) {
   const toast = useToast();
   const [f, setF] = useState({ name: "", description: "", beds: "", maxGuests: "2", sizeSqm: "", rate: "" });
   const [amen, setAmen] = useState<string[]>(["wifi", "tv", "hot_water", "smart_lock"]);
@@ -136,8 +137,9 @@ function RoomTypeForm({ amenities, pid, onSaved, onCancel }: { amenities: { code
     if (num(f.rate) === null) { setErr("Enter the price per night."); return; }
     try {
       const r = await post<{ roomType: RoomTypeSetup }>(`/v1/properties/${pid}/room-types`, { name: f.name.trim(), description: f.description.trim(), beds: f.beds.trim(), maxGuests: num(f.maxGuests), sizeSqm: num(f.sizeSqm), nightlyRateKes: num(f.rate), amenities: amen });
+      // the rooms form opens once the page lists the new type, so its type menu already has it
+      await onSaved(r.roomType.id);
       toast(`${r.roomType.name} added. Now add its rooms.`);
-      onSaved(r.roomType.id);
     } catch (e) { setErr(errText(e)); }
   };
   return (

@@ -96,20 +96,23 @@ export function CleaningPage() {
     if (action === "start_cleaning" || action === "mark_clean" || action === "submit_clean") {
       const label = t("Room {n} {done}", { n: r.number, done });
       const revision = pending[r.number]?.revision ?? r.revision;
+      // the message comes after the list has refreshed, so the room is already where the message says
+      let res: Undoable | undefined;
       const sent = await box.act(label, `/v1/properties/${pid}/rooms/${r.number}/action`, { action, revision, ...extra },
-        { quiet: true, onSent: (res) => undoToast(label, res as Undoable, rooms.reload) });
+        { quiet: true, onSent: (d) => { res = d as Undoable; } });
       if (sent === "queued") {
         const at = new Date().toISOString();
         setPending((m) => ({ ...m, [r.number]: action === "start_cleaning" ? { revision: revision + 1, startedAt: at, at } : { revision: revision + 1, done: action, at } }));
       }
-      rooms.reload();
+      await rooms.reload();
+      if (res) undoToast(label, res, rooms.reload);
       return;
     }
-    try { const res = await post<Undoable>(`/v1/properties/${pid}/rooms/${r.number}/action`, { action, revision: r.revision, ...extra }); undoToast(t("Room {n} {done}", { n: r.number, done }), res, rooms.reload); rooms.reload(); }
+    try { const res = await post<Undoable>(`/v1/properties/${pid}/rooms/${r.number}/action`, { action, revision: r.revision, ...extra }); await rooms.reload(); undoToast(t("Room {n} {done}", { n: r.number, done }), res, rooms.reload); }
     catch (x) { toast(errText(x), true); rooms.reload(); }
   };
   const facAct = async (f: Facility, step: "start" | "done") => {
-    try { const res = await post<Undoable>(`/v1/facilities/${f.id}/cleaning`, { step }); undoToast(step === "start" ? t("{name}: cleaning started", { name: f.name }) : t("{name}: cleaned", { name: f.name }), res, facs.reload); facs.reload(); }
+    try { const res = await post<Undoable>(`/v1/facilities/${f.id}/cleaning`, { step }); await facs.reload(); undoToast(step === "start" ? t("{name}: cleaning started", { name: f.name }) : t("{name}: cleaned", { name: f.name }), res, facs.reload); }
     catch (x) { toast(errText(x), true); }
   };
 
@@ -117,9 +120,9 @@ export function CleaningPage() {
     try {
       const r = await post<BulkResult>(`/v1/properties/${pid}/rooms/bulk`, { numbers: sel.ids, action: "mark_clean" });
       const m = bulkMessage(r, (n) => tn(n, "{n} room clean and ready", "{n} rooms clean and ready"), (x) => t("Room {n}", { n: x.number ?? "" }));
+      sel.clear(); await rooms.reload(); // the message comes once the rooms have left the list
       toast(m.text, m.bad);
-    } catch (x) { toast(errText(x), true); }
-    sel.clear(); rooms.reload();
+    } catch (x) { toast(errText(x), true); sel.clear(); void rooms.reload(); }
   };
   const shownIds = toClean.map((r) => r.number);
   const allPicked = shownIds.length > 0 && shownIds.every((n) => sel.has(n));

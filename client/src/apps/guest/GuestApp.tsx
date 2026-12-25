@@ -219,7 +219,7 @@ function StayCards({ onExpired }: { onExpired: () => void }) {
   const { wifi, requests, requestKinds } = r.data;
   const open = new Set(requests.filter((q) => !q.doneAt).map((q) => q.kind));
   const ask = async (kind: GuestRequestKind, label: string) => {
-    try { await post("/v1/guest/requests", { kind }); toast(t("{what}: on its way", { what: t(label) })); r.reload(); }
+    try { await post("/v1/guest/requests", { kind }); await r.reload(); toast(t("{what}: on its way", { what: t(label) })); }
     catch (x) { toast(isApiError(x) && x.code === "already_requested" ? t("We already have that request. It's on its way.") : errText(x), true); }
   };
   const copy = async () => {

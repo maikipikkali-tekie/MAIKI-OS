@@ -366,6 +366,26 @@ function serveStatic(req, res, pathname) {
   return true;
 }
 
+// RFC 9116: where to report a security problem. The contact is MAIKI_SECURITY_CONTACT (a mailto: or https:
+// address), else security@ the server's own domain. With neither, nothing is published (never a made-up address).
+function securityContact(env = process.env) {
+  const c = String(env.MAIKI_SECURITY_CONTACT || "").trim();
+  if (c) return /^(mailto:[^\s@]+@[^\s@]+\.[^\s@]+|https:\/\/[^\s]+)$/i.test(c) ? c : null;
+  const d = String(env.MAIKI_DOMAIN || "").trim().toLowerCase();
+  return /^[a-z0-9.-]+\.[a-z]{2,}$/.test(d) ? `mailto:security@${d}` : null;
+}
+function securityTxt(req, res) {
+  const contact = securityContact();
+  if (!contact) return false;
+  const lines = [`Contact: ${contact}`, `Expires: ${new Date(Date.now() + 180 * 86400000).toISOString().slice(0, 19)}Z`, "Preferred-Languages: en, sw"];
+  try { if (process.env.MAIKI_APP_URL) lines.push(`Canonical: ${new URL("/.well-known/security.txt", process.env.MAIKI_APP_URL).href}`); } catch { /* a bad URL is reported by the start-up checks */ }
+  res.setHeader("Content-Type", "text/plain; charset=utf-8");
+  res.setHeader("Cache-Control", "public, max-age=86400");
+  res.statusCode = 200;
+  res.end(req.method === "HEAD" ? undefined : lines.join("\n") + "\n");
+  return true;
+}
+
 const envMs = (k, d) => { const n = Number(process.env[k]); return Number.isFinite(n) && n > 0 ? n : d; };
 const server = http.createServer({
   maxHeaderSize: 16 * 1024,     // 16 KB of headers is plenty; oversized ones get 431
@@ -411,6 +431,7 @@ const server = http.createServer({
     res.statusCode = 404;
     return res.end(JSON.stringify({ error: "not_found" }));
   }
+  if ((req.method === "GET" || req.method === "HEAD") && (url.pathname === "/.well-known/security.txt" || url.pathname === "/security.txt") && securityTxt(req, res)) return;
   if ((req.method === "GET" || req.method === "HEAD") && !url.pathname.startsWith("/v1/") && serveStatic(req, res, url.pathname)) return;
   const match = routes.find((r) => r.method === req.method && r.regex.test(url.pathname));
 
@@ -458,9 +479,10 @@ const server = http.createServer({
     const rawBody = match.stream ? "" : await readBody(req, match.maxBody); // streamed routes read the body themselves
     let body = {};
     if (rawBody) {
-      // Only JSON is accepted: stops cross-site "simple" form posts (text/plain, form-encoded) dead.
+      // Only JSON is accepted: stops cross-site "simple" form posts (text/plain, form-encoded) dead. A body with
+      // no Content-Type at all is refused too: every Maiki app, the relay box and the payment providers say JSON.
       const ctype = String(req.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
-      if (ctype && ctype !== "application/json") throw new HttpError(415, "unsupported_media_type", "send JSON (Content-Type: application/json)");
+      if (ctype !== "application/json") throw new HttpError(415, "unsupported_media_type", "send JSON (Content-Type: application/json)");
       body = safeParse(rawBody);
       if (body === null || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "invalid_json", "body must be a JSON object");
     }
@@ -554,6 +576,7 @@ async function start() {
   await require("./lib/filestore").moveFromDatabase(require("./db/connection")); // photos saved in the database before files
   await threats.loadBlocks(); // addresses still under a block
   await userstate.load(); // live role / property / switched-off state for every account
+  { const n = await require("./lib/notify").sealStoredPhones(); if (n) console.log(`[startup] sealed ${n} stored phone number(s) with the master key`); }
   await require("./lib/auditchain").sealAfterUpgrade(migrated.includes("048_audit_seal")); // first start with the keyed audit seal
   await propnames.load(); // property names for ticket cards
   if (process.env.MAIKI_DEV_LOGIN === "1") console.warn("[auth] WARNING: MAIKI_DEV_LOGIN=1 lets anyone sign in with just a user ID. For local demos and tests ONLY.");

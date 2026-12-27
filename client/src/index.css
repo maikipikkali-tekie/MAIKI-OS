@@ -154,6 +154,11 @@
   }
   /* Clip sideways overflow: drifting waves and light must never widen the page on phones. */
   html, body { background-color: var(--color-abyss); color: var(--color-fg); overflow-x: clip; }
+  /* Very large screens (QHD+ monitors and TVs at full resolution): everything grows together, like the display
+     scaling setting in Windows or macOS, instead of laptop-sized text in the middle of a huge screen. The TV player
+     already sizes itself to the screen (vw units), so it is left out. */
+  @media (min-width: 2560px) { html:not(.tv-page) { zoom: 1.25; } }
+  @media (min-width: 3200px) { html:not(.tv-page) { zoom: 1.5; } }
   body {
     min-height: 100vh;
     font-family: var(--font-sans);
@@ -737,3 +742,11 @@ html[data-motion="off"] .flow-line, html[data-motion="off"] .flow-dots { animati
 }
 html[data-motion="off"] .icon-tile.pulse::after, html[data-motion="off"] .fx .btn.rippling::after { animation: none !important; }
 html[data-motion="off"] .fx .btn:hover::before { translate: -130% 0; transition: none; }
+
+/* Touch screens (phones, tablets): every control is at least 24 px tall (the WCAG 2.2 target size), buttons at least
+   36 px, and checkboxes big enough for a finger. Screens with a mouse keep the compact layout. */
+@media (pointer: coarse) {
+  .btn { min-height: 36px; }
+  button, [role="button"], select, a[href].inline-flex, a[href].flex, a[href].block { min-height: 24px; }
+  input[type="checkbox"], input[type="radio"] { width: 20px; height: 20px; }
+}

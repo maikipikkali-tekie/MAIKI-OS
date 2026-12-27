@@ -8,7 +8,7 @@ Run commands from the repository root (see the root README). From this folder:
 ```
 npm start          # API on http://localhost:4000 (and the built web apps, if client/dist exists)
 npm run dev        # API in demo mode with sample tickets
-npm test           # 1786 API checks on throwaway databases (SQLite)
+npm test           # 1824 API checks on throwaway databases (SQLite)
 npm run test:pg    # the same checks on a real PostgreSQL server
 npm run test:ui    # 273 browser checks (build the client first; needs Playwright + Chromium)
 npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (build the client first)
@@ -29,7 +29,7 @@ npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (b
 | `PORT` | HTTP port | 4000 |
 | `DB_DRIVER` / `DATABASE_URL` / `SQLITE_PATH` | `sqlite` (default) or `postgres` | sqlite, `db/maiki.db` |
 | `MAIKI_SESSION_SECRET` | signs sessions; set it or everyone is signed out on restart | random per boot |
-| `MAIKI_MASTER_KEY` | encrypts MFA secrets at rest (32+ random characters). Keep OUT of the database and backups | dev key file |
+| `MAIKI_MASTER_KEY` | encrypts MFA secrets and staff phone numbers at rest (32+ random characters). Keep OUT of the database and backups | dev key file |
 | `MAIKI_SEED_PASSWORD` | initial password for seeded users | random, printed once |
 | `MAIKI_MFA_ROLES` | roles that must use MFA | manager,admin,technician |
 | `MAIKI_MAX_FAILED_LOGINS` / `MAIKI_LOCKOUT_MINUTES` | lockout | 5 / 15 |
@@ -51,6 +51,8 @@ npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (b
 | `MAIKI_WEBHOOK_LOG_DAYS` | how long payment callbacks are kept as the replay store (at least 1) | 30 |
 | `MAIKI_AUDIT_WITNESS_TO` / `MAIKI_AUDIT_WITNESS_HOURS` | mailboxes outside the server that get the audit trail's fingerprint (newest entry number and hash), and how often. Needs the SMTP settings | off / 24 |
 | `MAIKI_TICKET_PHOTO_MAX` / `MAIKI_GUEST_PHOTO_MAX` | photos per ticket from staff, and from the guest's room | 30 / 10 |
+| `MAIKI_PROPERTY_UPLOAD_MB` | total photo space per property, in MB; past it new photos are refused (409 `upload_quota_full`, audited) | 2048 |
+| `MAIKI_SECURITY_CONTACT` | where security problems are reported, published in `/.well-known/security.txt` (`mailto:` or `https:`); unset means `security@` + `MAIKI_DOMAIN`, and with neither nothing is published | `security@` your domain |
 | `MAIKI_STEPUP_SECONDS` | how long a password / code check counts as "fresh" for dangerous admin actions | 300 |
 | `MAIKI_WEBHOOK_WINDOW_MS` | how old a signed payment callback may be | 300000 |
 | `MAIKI_PAYMENT_SIMULATOR` | `0` stops the built-in M-Pesa / Airtel simulator from sending its own callback after a payment starts | on |
@@ -271,15 +273,22 @@ npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (b
   (`MAIKI_STATE_REFRESH_MS`), and active technician dispatches with them, so a technician sent or recalled on one process gains
   or loses the property on the others too; a change made in this process is never overwritten by an older read.
 - **Photo limits**: the server reads the width and height from PNG, JPEG and WebP headers and refuses pictures over 12000 px a side or
-  50 megapixels (400 `image_too_large`, stops decompression bombs); a ticket holds at most 30 photos, 10 from the guest (409 `too_many_photos`).
+  50 megapixels (400 `image_too_large`, stops decompression bombs); a ticket holds at most 30 photos, 10 from the guest (409 `too_many_photos`),
+  and a property at most `MAIKI_PROPERTY_UPLOAD_MB` (2 GB) of photos in all (409 `upload_quota_full`, audited as `ticket.photo_quota_full`).
+- **Phone numbers sealed at rest**: staff phones (`users.phone`) and the number on each queued alert (`notifications.to_phone`) are
+  stored AES-256-GCM sealed with `MAIKI_MASTER_KEY`, like authenticator secrets, and opened only to send a text or to show a masked
+  `+254••••678`. Numbers stored before this are sealed at the next start. A copied database or backup gives no one's number away; under a
+  different key a number reads as "no number" (alerts are skipped), never as an error.
+- **security.txt** (RFC 9116) at `/.well-known/security.txt` and `/security.txt`: contact from `MAIKI_SECURITY_CONTACT` (or `security@` +
+  `MAIKI_DOMAIN`), a 180-day expiry, languages and its canonical address. Not published at all without a real contact.
 - **Payment callback log**: indexed by payload hash and time, and pruned hourly after `MAIKI_WEBHOOK_LOG_DAYS` (30) days, far beyond the
   5-minute freshness window, so the replay store stays fast and small.
 - **HTTP layer**: 16 KB header limit (431), at most 100 headers, header / request / keep-alive / idle time limits against slow-loris,
   a cap on open connections per address, 414 for URLs over 2048 characters, 405 for methods other than GET / HEAD / POST,
-  415 for bodies that are not `application/json` (stops cross-site form posts), and bodies parsed by `lib/safejson.js`: `__proto__` /
+  415 for bodies that are not `application/json`, including bodies sent with no Content-Type at all (stops cross-site form posts), and bodies parsed by `lib/safejson.js`: `__proto__` /
   `constructor` / `prototype` keys dropped, at most 8 levels deep and 2000 values (400 `too_complex`).
 - **Security**: one access function for tickets, 404 for tickets you may not see, tenant isolation, append-only ticket history and audit log
-  (database triggers), CHECK/FK constraints, input validation, 100 KB body cap, rate limits, Permissions-Policy, COOP/CORP same-origin, HSTS behind HTTPS, strict CSP on the web apps (no inline scripts/styles,
+  (database triggers), CHECK/FK constraints, input validation, 100 KB body cap, rate limits, Permissions-Policy, COOP/CORP same-origin, HSTS behind HTTPS (the same headers on the web pages, built files and security.txt as on API answers), strict CSP on the web apps (no inline scripts/styles,
   all user text rendered as text), path-traversal-safe static serving.
 
 - **Maiki Energy** (`lib/energy.js`, `routes/energy.js`, migration `025_energy`): equipment (solar arrays, batteries, inverters, generator,

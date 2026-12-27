@@ -126,8 +126,10 @@ const m1 = mock(4601, sms, true), m2 = mock(4602, wa, false);
   T("someone who opted out gets nothing", (await list()).filter((n) => n.user_id === "u_frontdesk").length === cnt);
   const dedupe = sql("SELECT dedupe_key, COUNT(*) AS c FROM notifications WHERE dedupe_key IS NOT NULL GROUP BY dedupe_key HAVING COUNT(*) > 1").rows;
   T("no alert is ever queued twice for the same event", dedupe.length === 0);
-  const full = sql("SELECT to_phone FROM notifications WHERE to_phone IS NOT NULL LIMIT 1").rows[0].to_phone;
-  T("the admin outbox view masks phone numbers", !JSON.stringify(await list()).includes(full.slice(4)));
+  // numbers are stored sealed (lib/phone.js), so check the outbox against the real numbers set above
+  const outbox = JSON.stringify(await list());
+  T("the admin outbox view masks phone numbers", ["711000111", "722000222", "733000333", "744000444"].every((d) => !outbox.includes(d)) && /\+254••••\d{3}/.test(outbox));
+  T("the outbox keeps numbers sealed in the database", sql("SELECT to_phone FROM notifications WHERE to_phone IS NOT NULL").rows.every((n) => /^v1\./.test(n.to_phone)));
   T("only admins can read or run the outbox", (await call("GET", "/v1/admin/notifications", null, front)).s === 403 && (await call("POST", "/v1/admin/notifications/run", {}, lead)).s === 403);
   T("alerts never contain a full guest/payment detail field names", !JSON.stringify(sms.got).match(/password|pin|mpesa/i));
 

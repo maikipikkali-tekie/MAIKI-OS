@@ -227,10 +227,11 @@ function Portal({ me, isSupport, pid, properties, setPid, reloadProperties, fac,
         {/* ---------- page */}
         <main className="main mx-auto w-full min-w-0 max-w-[1320px] px-3 pt-[60px] pb-28 xs:px-4 sm:px-6 sm:pt-[68px] md:px-8 md:pt-[84px] md:pb-16 lg:px-10 lg:pt-[92px] 2xl:max-w-[1600px] 3xl:max-w-[1840px]" id="view">
           {/* phones: brand row (the sidebar is hidden) */}
-          <div className="mb-5 flex items-center justify-between md:hidden">
-            <Brand sub={ctx.propertyName} />
-            <span className="flex items-center gap-2">
-              <ClockLine className="text-[13px]" seconds={false} />
+          <div className="mb-5 flex items-center justify-between gap-2 md:hidden">
+            {/* the brand gives way (a long property name ends in "…"); the clock and buttons keep their size */}
+            <Brand sub={ctx.propertyName} className="min-w-0" />
+            <span className="flex shrink-0 items-center gap-2">
+              <ClockLine className="whitespace-nowrap text-[13px] [&>span]:hidden xs:[&>span]:inline" seconds={false} />
               <InboxBell ticketHref={(id) => "#/ticket/" + id} label={false} />
               <Button variant="ghost" size="sm" aria-label="Jump to" onClick={() => setJump(true)}><Search className="size-4" /></Button>
             </span>

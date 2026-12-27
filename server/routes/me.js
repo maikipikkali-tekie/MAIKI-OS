@@ -10,7 +10,7 @@ async function me(req, res) {
   const auth = requireAuth(req, res); if (!auth) return;
   const u = await repo.findUser(auth.sub);
   const prop = u.property_id ? await repo.getProperty(u.property_id) : null;
-  res.end(JSON.stringify({ id: u.id, name: u.name, role: u.role, propertyId: u.property_id, propertyName: prop ? prop.name : null, phone: notify.maskPhone(notify.normalizePhone(u.phone || "")), notifyChannel: u.notify_channel, mfa: (auth.amr || []).includes("otp"), mfaEnrolled: !!(await dbc.get("SELECT 1 AS x FROM user_mfa WHERE user_id = ? AND confirmed = 1", [u.id])), mfaRequiredForRole: require("./auth").MFA_ROLES.includes(u.role), permissions: perms.listFor(u.role, u.property_id), superAdmin: u.role === "admin" && !u.property_id, lang: u.lang === "sw" ? "sw" : "en", email: u.email ? require("../lib/mailer").mask(u.email) : null, emailVerifiedAt: u.email_verified_at || null, emailCodes: require("../lib/mailer").enabled() }));
+  res.end(JSON.stringify({ id: u.id, name: u.name, role: u.role, propertyId: u.property_id, propertyName: prop ? prop.name : null, phone: notify.maskPhone(notify.normalizePhone(notify.openPhone(u.phone) || "")), notifyChannel: u.notify_channel, mfa: (auth.amr || []).includes("otp"), mfaEnrolled: !!(await dbc.get("SELECT 1 AS x FROM user_mfa WHERE user_id = ? AND confirmed = 1", [u.id])), mfaRequiredForRole: require("./auth").MFA_ROLES.includes(u.role), permissions: perms.listFor(u.role, u.property_id), superAdmin: u.role === "admin" && !u.property_id, lang: u.lang === "sw" ? "sw" : "en", email: u.email ? require("../lib/mailer").mask(u.email) : null, emailVerifiedAt: u.email_verified_at || null, emailCodes: require("../lib/mailer").enabled() }));
 }
 
 // Your email for sign-in codes, the backup for a lost phone. An address counts only once its owner has typed the code
@@ -76,7 +76,7 @@ async function setMyNotifications(req, res, params, body) {
   if (body.phone !== undefined) {
     const p = body.phone === "" ? null : notify.normalizePhone(body.phone);
     if (body.phone !== "" && !p) throw new HttpError(400, "invalid_request", "phone must be a valid number such as 0712 345 678 or +254712345678");
-    sets.push("phone = ?"); vals.push(p);
+    sets.push("phone = ?"); vals.push(notify.sealPhone(p));
   }
   if (body.channel !== undefined) { sets.push("notify_channel = ?"); vals.push(oneOf(body.channel, ["sms", "whatsapp", "none"], { field: "channel" })); }
   if (!sets.length) throw new HttpError(400, "invalid_request", "send phone and/or channel");
@@ -88,7 +88,7 @@ async function listNotifications(req, res, params) {
   const auth = requireAuth(req, res); if (!auth) return;
   if (!perms.requirePerm(auth, res, "alerts.manage")) return;
   const rows = await dbc.all("SELECT id, channel, user_id, to_phone, template, body, ticket_id, status, attempts, next_attempt_at, last_error, created_at, sent_at FROM notifications ORDER BY created_at DESC LIMIT 100");
-  res.end(JSON.stringify({ notifications: rows.map((n) => ({ ...n, to_phone: notify.maskPhone(n.to_phone) })) }));
+  res.end(JSON.stringify({ notifications: rows.map((n) => ({ ...n, to_phone: notify.maskPhone(notify.openPhone(n.to_phone)) })) }));
 }
 async function runNotifications(req, res) {
   const auth = requireAuth(req, res); if (!auth) return;

@@ -11,7 +11,7 @@ const BACKOFF_MIN = [1, 5, 15, 60];
 const MAX_ATTEMPTS = 5;
 const iso = (d = new Date()) => new Date(d).toISOString();
 
-const { normalizePhone, maskPhone, holdUntil } = require("./phone");
+const { normalizePhone, maskPhone, holdUntil, sealPhone, openPhone, isSealedPhone } = require("./phone");
 
 // ---------------------------------------------------------------- providers
 const providers = {
@@ -56,14 +56,14 @@ const providerFor = (channel) => providers[(channel === "whatsapp" ? process.env
 async function enqueue({ userId, template, body, ticketId, priority = "P3", dedupeKey }) {
   const u = await db.get("SELECT id, phone, notify_channel FROM users WHERE id = ?", [userId]);
   if (!u || u.notify_channel === "none") return null;
-  const phone = normalizePhone(u.phone || "");
+  const phone = normalizePhone(openPhone(u.phone) || "");
   const t0 = new Date();
   const row = { id: id("ntf"), channel: u.notify_channel, user_id: u.id, to_phone: phone, template, body: String(body).slice(0, 320), ticket_id: ticketId || null,
     dedupe_key: dedupeKey || null, status: phone ? "queued" : "skipped", next_attempt_at: iso(phone ? holdUntil(priority, t0) : t0), last_error: phone ? null : "no phone number on file", created_at: iso(t0) };
   try {
     await db.run(`INSERT INTO notifications (id, channel, user_id, to_phone, template, body, ticket_id, dedupe_key, status, next_attempt_at, last_error, created_at)
                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [row.id, row.channel, row.user_id, row.to_phone, row.template, row.body, row.ticket_id, row.dedupe_key, row.status, row.next_attempt_at, row.last_error, row.created_at]);
+      [row.id, row.channel, row.user_id, sealPhone(row.to_phone), row.template, row.body, row.ticket_id, row.dedupe_key, row.status, row.next_attempt_at, row.last_error, row.created_at]);
   } catch (e) { if (dedupeKey && /unique|duplicate/i.test(e.message)) return null; throw e; }
   return row.id;
 }
@@ -78,7 +78,9 @@ async function deliverDue({ limit = 20, at = new Date() } = {}) {
     if (claim.changes !== 1) continue;
     const attempts = Number(n.attempts) + 1;
     try {
-      const { ref } = await providerFor(n.channel).send(n);
+      const to = openPhone(n.to_phone);
+      if (!to) throw new Error("phone number cannot be read (was the master key changed?)");
+      const { ref } = await providerFor(n.channel).send({ ...n, to_phone: to });
       await db.run("UPDATE notifications SET status = 'sent', provider_ref = ?, sent_at = ?, last_error = NULL WHERE id = ?", [ref || null, iso(), n.id]);
       out.sent++;
     } catch (e) {
@@ -136,4 +138,14 @@ async function ticketEvent(kind, t, ctx = {}) {
   } catch (e) { console.error("[notify] could not queue alert:", e.message); } // an alert problem must never break the ticket action
 }
 
-module.exports = { normalizePhone, maskPhone, holdUntil, enqueue, deliverDue, ticketEvent, providers, MAX_ATTEMPTS, BACKOFF_MIN };
+// Seals numbers stored before sealing existed (staff phones and queued messages). Runs at start; safe to repeat.
+async function sealStoredPhones() {
+  let n = 0;
+  for (const u of await db.all("SELECT id, phone FROM users WHERE phone IS NOT NULL AND phone <> ''"))
+    if (!isSealedPhone(u.phone)) n += (await db.run("UPDATE users SET phone = ? WHERE id = ? AND phone = ?", [sealPhone(u.phone), u.id, u.phone])).changes || 0;
+  for (const m of await db.all("SELECT id, to_phone FROM notifications WHERE to_phone IS NOT NULL AND to_phone <> ''"))
+    if (!isSealedPhone(m.to_phone)) n += (await db.run("UPDATE notifications SET to_phone = ? WHERE id = ? AND to_phone = ?", [sealPhone(m.to_phone), m.id, m.to_phone])).changes || 0;
+  return n;
+}
+
+module.exports = { normalizePhone, maskPhone, holdUntil, sealPhone, openPhone, sealStoredPhones, enqueue, deliverDue, ticketEvent, providers, MAX_ATTEMPTS, BACKOFF_MIN };

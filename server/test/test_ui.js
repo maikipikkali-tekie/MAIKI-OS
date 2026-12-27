@@ -553,6 +553,12 @@ const untilQueued = async (page, owner, n, ms = 15000) => { const t0 = Date.now(
   T("and can pause it", (await ad.locator(".routine[data-active='0'] >> text=Paused").count()) === 1);
 
   // ---------- reports
+  // The simulated power history only covers MAIKI_ENERGY_BACKFILL_HOURS, and seeded power cuts fall on about 3 days in 10,
+  // so some weeks have none. A staff switch is always logged: switch a smart load off and back on so the period's
+  // power log has real entries whatever the date (its state ends as it started for the Energy checks below).
+  { const tok = await dev("u_admin"); const l = (await api("GET", "/v1/properties/prop_kilimani/energy/loads", null, tok)).j.loads.find((x) => x.smart && x.priority !== "essential" && x.on);
+    if (!l) throw new Error("no switchable smart load is on");
+    for (const on of [false, true]) { const r = await api("POST", `/v1/energy/loads/${l.id}/switch`, { on }, tok); if (r.s !== 200 || !r.j.changed) throw new Error("load switch failed: " + r.s + " " + JSON.stringify(r.j)); } }
   await ad.goto(BASE + "/#/reports"); await ad.waitForSelector(".kpis .stat");
   T("Reports shows six headline figures", (await ad.locator(".kpis .stat").count()) === 6);
   await ad.waitForSelector(".chart-daily svg polyline");

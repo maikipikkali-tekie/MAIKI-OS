@@ -38,7 +38,7 @@ async function shapeAll() {
       WHERE u.role <> 'guest' ORDER BY u.disabled_at IS NOT NULL, u.name`);
   return rows.map((u) => ({
     id: u.id, name: u.name, role: u.role, propertyId: u.property_id, propertyName: u.property_name,
-    phone: notify.maskPhone(notify.normalizePhone(u.phone || "")),
+    phone: notify.maskPhone(notify.normalizePhone(notify.openPhone(u.phone) || "")),
     mustChangePassword: Number(u.must_change_password) === 1,
     tempPasswordExpired: !!u.temp_password_expires_at && new Date(iso(u.temp_password_expires_at)).getTime() <= Date.now(),
     locked: !!u.locked_until && new Date(iso(u.locked_until)).getTime() > Date.now(),
@@ -115,7 +115,7 @@ async function create(req, res, params, body) {
   const temp = crypto.randomBytes(9).toString("base64url");
   await db.run(
     "INSERT INTO users (id, role, name, property_id, phone, password_hash, must_change_password, temp_password_expires_at, created_by) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)",
-    [id, role, name, propertyId, phone, await S.hashPassword(temp), require("./auth").tempExpiry(), auth.sub]);
+    [id, role, name, propertyId, notify.sealPhone(phone), await S.hashPassword(temp), require("./auth").tempExpiry(), auth.sub]);
   remember(await repo.findUser(id));
   await repo.audit(auth.sub, "user.created", { userId: id, role, propertyId });
   json(res, 201, {
@@ -129,20 +129,21 @@ async function create(req, res, params, body) {
 async function update(req, res, params, body) {
   const auth = admin(req, res); if (!auth) return;
   const u = await managed(auth, params.userId);
-  const next = { name: u.name, role: u.role, property_id: u.property_id, phone: u.phone };
+  const oldPhone = notify.openPhone(u.phone);
+  const next = { name: u.name, role: u.role, property_id: u.property_id, phone: oldPhone };
   if (body.name !== undefined) next.name = V.text(body.name, { field: "name", min: 2, max: 80, required: true });
   if (body.role !== undefined) next.role = V.oneOf(body.role, STAFF_ROLES, { field: "role" });
   if (body.propertyId !== undefined || body.role !== undefined) next.property_id = await checkPlacement(auth, next.role, body.propertyId !== undefined ? body.propertyId || null : u.property_id);
   if (body.phone !== undefined) next.phone = cleanPhone(body.phone);
   if (u.id === auth.sub && next.role !== u.role) throw new HttpError(400, "invalid_request", "you cannot change your own role; ask another admin");
   if (isSuperRow(u) && !isSuperRow(next) && !u.disabled_at && (await activeSupers()) <= 1) throw new HttpError(400, "invalid_request", "this is the last super admin; make someone else a super admin first");
-  await db.run("UPDATE users SET name = ?, role = ?, property_id = ?, phone = ? WHERE id = ?", [next.name, next.role, next.property_id, next.phone, u.id]);
+  await db.run("UPDATE users SET name = ?, role = ?, property_id = ?, phone = ? WHERE id = ?", [next.name, next.role, next.property_id, next.phone === oldPhone ? u.phone : notify.sealPhone(next.phone), u.id]);
   remember(await repo.findUser(u.id));
   const changed = {};
   if (next.name !== u.name) changed.name = { from: u.name, to: next.name };
   if (next.role !== u.role) changed.role = { from: u.role, to: next.role };
   if ((next.property_id || null) !== (u.property_id || null)) changed.property = { from: u.property_id, to: next.property_id };
-  if ((next.phone || null) !== (u.phone || null)) changed.phone = "changed";
+  if ((next.phone || null) !== (oldPhone || null)) changed.phone = "changed";
   // A new role or property means new powers: end the old sessions so nobody keeps acting on stale ones
   // (and a stolen token never quietly gains the new rights).
   if (changed.role || changed.property) {

@@ -66,7 +66,8 @@ function Pairing({ onPaired }: { onPaired: (key: string) => void }) {
   }, [onPaired]);
   return (
     <div className="tv-root grid place-items-center text-center">
-      <div className="max-w-3xl px-10">
+      {/* the column grows with the screen like the text does, so a 4K screen looks like a 1080p one, only sharper */}
+      <div className="w-full max-w-[72vw] px-[3vw]">
         <div className="text-[2vw] font-semibold tracking-[0.3em] text-white/60">MAIKI TV</div>
         <h1 className="mt-6 text-[3.2vw] font-semibold text-white">Pair this screen</h1>
         <p className="mt-3 text-[1.6vw] text-white/70">In the Maiki portal open <b className="text-white">Media › Screens › Pair a screen</b> and type this code:</p>

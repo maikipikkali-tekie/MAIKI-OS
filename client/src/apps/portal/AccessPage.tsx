@@ -49,7 +49,9 @@ export function NoAccess({ perm }: { perm: Permission }) {
 }
 
 // The role headings stay in view while scrolling the long grid (wide screens; phones scroll the table sideways).
-const STICKY = "lg:sticky lg:top-[56px] lg:z-10 lg:bg-[var(--glass-strong-bg)] lg:backdrop-blur-sm";
+// The header row stays in view only where the whole table fits beside the menu (2xl); below that the table
+// scrolls sideways instead, so no column is ever cut off (tablets, small laptops).
+const STICKY = "2xl:sticky 2xl:top-[56px] 2xl:z-10 2xl:bg-[var(--glass-strong-bg)] 2xl:backdrop-blur-sm";
 
 type Key = `${string}|${string}`;
 const k = (role: string, perm: string): Key => `${role}|${perm}`;
@@ -154,7 +156,7 @@ function AccessEditor() {
       </div>
 
       {/* ---- the grid */}
-      <Card className="access-grid overflow-x-auto p-0 lg:overflow-visible">
+      <Card className="access-grid overflow-x-auto p-0 2xl:overflow-visible">
         <table className="w-full min-w-[880px] border-collapse text-left">
           <thead>
             <tr className="border-b border-edge/10">
@@ -235,7 +237,7 @@ function AccessEditor() {
         </div>
       )}
       {pending.size > 0 && <div className="h-24" />}
-      <StatusPill tone="mute" className="mt-4">Admins keep every permission; nobody can remove that.</StatusPill>
+      <StatusPill tone="mute" wrap className="mt-4">Admins keep every permission; nobody can remove that.</StatusPill>
     </>
   );
 }

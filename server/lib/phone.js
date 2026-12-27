@@ -12,6 +12,16 @@ function normalizePhone(raw) {
   return e;
 }
 const maskPhone = (p) => (p ? p.slice(0, 4) + "••••" + p.slice(-3) : null);
+// Staff phone numbers are stored sealed with the master key, like authenticator secrets, so a copied database
+// or backup does not give anyone's number away. Numbers stored before sealing are still read as they are.
+// (secrets is loaded only when used: this file is also used where no key is needed.)
+const isSealedPhone = (v) => typeof v === "string" && v.startsWith("v1.");
+const sealPhone = (p) => (p ? require("./secrets").seal(p) : null);
+function openPhone(v) {
+  if (!v) return null;
+  if (!isSealedPhone(v)) return v;
+  try { return require("./secrets").open(v); } catch { return null; } // another key: treated as no number on file
+}
 
 // ---------------------------------------------------------------- quiet hours (Nairobi, UTC+3)
 // P1/P2 always go straight away. P3/P4 wait until 07:00 if they would arrive 21:00-07:00.
@@ -26,4 +36,4 @@ function holdUntil(priority, at = new Date()) {
 }
 
 
-module.exports = { normalizePhone, maskPhone, holdUntil };
+module.exports = { normalizePhone, maskPhone, holdUntil, sealPhone, openPhone, isSealedPhone };

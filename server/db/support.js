@@ -327,6 +327,15 @@ async function addPhoto({ ticket, actor, access, photo, caption, internal }) {
   const cap = isGuest ? Number(process.env.MAIKI_GUEST_PHOTO_MAX || 10) : Number(process.env.MAIKI_TICKET_PHOTO_MAX || 30);
   const have = Number((await db.get(`SELECT COUNT(*) AS n FROM attachments WHERE ticket_id = ?${isGuest ? " AND guest = 1" : ""}`, [ticket.id])).n || 0);
   if (have >= cap) throw new HttpError(409, "too_many_photos", isGuest ? `this report already has ${have} photos; tell us more in a message instead` : `this ticket already has ${have} photos, the most allowed`);
+  // And a ceiling per property, so photos spread over many tickets can't fill the disk either.
+  if (ticket.property_id) {
+    const quotaMb = Number(process.env.MAIKI_PROPERTY_UPLOAD_MB) > 0 ? Number(process.env.MAIKI_PROPERTY_UPLOAD_MB) : 2048;
+    const used = Number((await db.get("SELECT COALESCE(SUM(a.size), 0) AS b FROM attachments a JOIN tickets t ON t.id = a.ticket_id WHERE t.property_id = ?", [ticket.property_id])).b || 0);
+    if (used + Number(photo.size || 0) > quotaMb * 1024 * 1024) {
+      await repo.audit(actor.sub, "ticket.photo_quota_full", { ticketId: ticket.id, propertyId: ticket.property_id, usedBytes: used, quotaMb });
+      throw new HttpError(409, "upload_quota_full", isGuest ? "photos can't be added right now; please describe the problem in a message" : `this property's photo space (${quotaMb} MB) is full; ask an admin to make room`);
+    }
+  }
   const attId = id("att");
   const key = await files.put(attId, photo.mime, photo.data); // the picture goes to disk; the database keeps who, where and its hash
   await db.run(

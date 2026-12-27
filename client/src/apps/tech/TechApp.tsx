@@ -111,7 +111,7 @@ function Header({ left: l, right, me }: { left: ReactNode; right?: ReactNode; me
   return (
     <header className="glass-strong sticky top-10 z-20 flex items-center justify-between gap-3 border-b px-4 py-3">
       {l}
-      <span className="flex items-center gap-2.5 text-[13px] text-mute"><ClockLine seconds={false} className="hidden text-fg/80 min-[400px]:inline" />{right}<InboxBell ticketHref={(id) => "#/job/" + id} label={false} className="p-1.5" /><LangButton className="px-1.5" /><ThemeButton className="size-8" />
+      <span className="flex items-center gap-2.5 text-[13px] text-mute"><ClockLine seconds={false} className={cx("hidden text-fg/80", right ? "sm:inline" : "min-[400px]:inline")} />{right}<InboxBell ticketHref={(id) => "#/job/" + id} label={false} className="p-1.5" /><LangButton className="px-1.5" /><ThemeButton className="size-8" />
         <a href="#/account" className="account-link rounded-full no-underline" aria-label={tr("My account")} title={tr("My account")}><Initials name={me.name} /></a>
       </span>
     </header>

@@ -28,11 +28,11 @@ async function listRooms(req, res, params) {
   // device-problem counts; summary counts rooms per display state.
   const board = await require("../db/property").roomBoard(params.propertyId);
   if (require("../lib/permissions").can(auth, "rooms.front_office")) {
-    board.stays = await db.all("SELECT s.*, r.number FROM room_stays s JOIN rooms r ON r.id=s.room_id WHERE s.property_id=? AND s.status IN ('confirmed','waiting','in_house') ORDER BY s.arrival_at, r.number", [params.propertyId]);
+    board.stays = (await db.all("SELECT s.*, r.number FROM room_stays s JOIN rooms r ON r.id=s.room_id WHERE s.property_id=? AND s.status IN ('confirmed','waiting','in_house') ORDER BY s.arrival_at, r.number", [params.propertyId])).map(require("../lib/pii").openStay);
   }
   if (require("../lib/permissions").can(auth,"payments.view") && board.stays) {
     // Starts from the unpaid invoices (index invoices_open, migration 044), not from every stay the property ever had.
-    board.due = await db.all("SELECT s.id, s.resident, s.status, r.number, SUM(i.amount-i.received) AS due FROM invoices i JOIN room_stays s ON s.id=i.stay_id JOIN rooms r ON r.id=s.room_id WHERE i.property_id=? AND i.status IN ('pending','failed') AND s.property_id=? GROUP BY s.id,s.resident,s.status,r.number ORDER BY due DESC",[params.propertyId,params.propertyId]);
+    board.due = (await db.all("SELECT s.id, s.resident, s.status, r.number, SUM(i.amount-i.received) AS due FROM invoices i JOIN room_stays s ON s.id=i.stay_id JOIN rooms r ON r.id=s.room_id WHERE i.property_id=? AND i.status IN ('pending','failed') AND s.property_id=? GROUP BY s.id,s.resident,s.status,r.number ORDER BY due DESC",[params.propertyId,params.propertyId])).map(require("../lib/pii").openStay);
   }
   if (require("../lib/permissions").can(auth,"maintenance.assign")) board.cleaners = await require("../db/turnover").cleaners(params.propertyId);
   res.end(JSON.stringify(board));

@@ -1,0 +1,12 @@
+{
+  "name": "maiki-network-collector",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Maiki OS network collector: reads the property's switches, router and access points over SNMP and reports to Maiki.",
+  "main": "collector.js",
+  "bin": { "maiki-network-collector": "collector.js" },
+  "scripts": { "start": "node collector.js", "check": "node collector.js --once --print" },
+  "engines": { "node": ">=18" },
+  "license": "UNLICENSED",
+  "dependencies": { "net-snmp": "3.29.3" }
+}

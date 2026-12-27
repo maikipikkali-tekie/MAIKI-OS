@@ -187,7 +187,7 @@ async function allocateBatch(propertyId,actor,termId,rows,commit) {
         const person=await db.get("SELECT id,name FROM residents WHERE reference=? AND property_id=?",[reference,propertyId]);
         if(!person)throw new HttpError(400,"invalid_request","Unknown resident "+reference);
         const result=await changeRoom({propertyId,actor,number,action:"book",body:{termId,residentId:person.id}});
-        review.push({reference,number,name:person.name});
+        review.push({reference,number,name:require("../lib/pii").open(person.name)});
         changes.push(result.audit);
       }
       if(!commit)throw preview;

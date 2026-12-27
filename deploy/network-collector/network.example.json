@@ -1,0 +1,23 @@
+{
+  "maikiUrl": "https://maiki.example.com",
+  "property": "PROPERTY_ID_FROM_THE_COLLECTOR_TAB",
+  "passwordFile": "/etc/maiki/network-password",
+  "intervalSec": 60,
+  "reverseDns": true,
+  "ouiFile": "/usr/share/ieee-data/oui.txt",
+
+  "devices": [
+    { "key": "router", "name": "Main router", "kind": "router", "address": "192.168.1.1",
+      "snmp": { "version": "3", "user": "maiki", "authProtocol": "sha", "authKey": "AUTH_PASSWORD", "privProtocol": "aes", "privKey": "PRIVACY_PASSWORD" } },
+    { "key": "core-switch", "name": "Core switch", "kind": "switch", "address": "192.168.1.2",
+      "snmp": { "version": "3", "user": "maiki", "authKey": "AUTH_PASSWORD", "privKey": "PRIVACY_PASSWORD" } },
+    { "key": "ap-floor-1", "name": "Access point, floor 1", "kind": "ap", "address": "192.168.1.11",
+      "snmp": { "version": "2c", "community": "READ_ONLY_COMMUNITY" } }
+  ],
+
+  "links": [
+    { "linkId": "LINK_ID_FROM_THE_INTERNET_TAB", "target": "1.1.1.1:443", "localAddress": "192.168.1.250", "device": "router", "port": "GigabitEthernet0/0/1" }
+  ],
+
+  "names": { "192.168.1.20": "Reception PC" }
+}

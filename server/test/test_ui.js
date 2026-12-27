@@ -338,7 +338,12 @@ const untilQueued = async (page, owner, n, ms = 15000) => { const t0 = Date.now(
   T("the portal keeps its calmer buttons (no tile effects)", (await fd.locator(".fx").count()) === 0);
 
   // ---------- network page (front desk: view only)
-  await fd.click(".nav a:has-text('Network')"); await fd.waitForSelector(".link-card");
+  await fd.click(".nav a:has-text('Network')"); await fd.waitForSelector(".net-kpis, .netplat [role=tablist]");
+  const fdTabs = await fd.locator(".netplat [role=tab]").allInnerTexts();
+  T("front desk sees the network summary and the internet links, not the device lists or the collector", fdTabs.join(",") === "Overview,Internet", fdTabs.join(","));
+  await fd.waitForSelector(".net-kpis");
+  T("the network overview shows equipment, devices and traffic now", (await fd.locator(".net-kpis .stat").count()) === 4 && (await fd.locator(".net-vlan-summary li").count()) >= 3 && (await fd.locator("text=for managers and technicians").count()) === 1);
+  await fd.click(".netplat [role=tab][data-tab=internet]"); await fd.waitForSelector(".link-card");
   T("the Network page shows each internet link with its chart", (await fd.locator(".link-card").count()) === 3 && (await fd.locator(".link-card svg[role=img]").count()) === 3);
   T("failover history and control are shown; front desk can only view", (await fd.locator("text=Failover history").count()) === 1 && (await fd.locator("text=view only").count()) === 1 && (await fd.locator("button:has-text('Switch to')").count()) === 0);
   T("the technician app has the water surface too", (await tp.locator(".surface .surface-layer").count()) === 3);
@@ -350,6 +355,33 @@ const untilQueued = async (page, owner, n, ms = 15000) => { const t0 = Date.now(
   // ---------- audit & security (admin): who, when, what and which machine
   const actx = await browser.newContext({ viewport: { width: 1360, height: 900 } }); const ad = await actx.newPage(); watch(ad, "audit");
   await ad.goto(BASE + "/"); await ad.evaluate((t) => sessionStorage.setItem("maiki.token", t), await dev("u_admin"));
+  // ---------- the network platform (admin): equipment, devices with their VLANs, traffic, the collector
+  await ad.goto(BASE + "/#/network"); await ad.reload(); await ad.waitForSelector(".net-kpis");
+  const adTabs = await ad.locator(".netplat [role=tab]").allInnerTexts();
+  T("an admin gets every network tab", adTabs.join(",") === "Overview,Equipment,Devices,VLANs,Internet,Collector", adTabs.join(","));
+  await ad.waitForSelector(".net-traffic-total svg[role=img]");
+  T("the overview draws the network's traffic", (await ad.locator(".net-traffic-total svg[role=img]").count()) === 1);
+  await ad.click(".netplat [role=tab][data-tab=equipment]"); await ad.waitForSelector(".net-device");
+  T("equipment lists the router, switch and access points with their ports", (await ad.locator(".net-device[data-kind=router]").count()) >= 1 && (await ad.locator(".net-device[data-kind=switch]").count()) >= 1 && (await ad.locator(".net-device[data-kind=ap]").count()) >= 1 && (await ad.locator(".port-strip .port").count()) >= 24);
+  await ad.locator(".net-device[data-kind=switch] .ports-toggle").first().click(); await ad.waitForSelector(".ports-table");
+  T("a switch's ports show their VLAN and traffic", (await ad.locator(".ports-table tbody tr").count()) >= 24 && (await ad.locator(".ports-table tbody tr:has-text('uplink')").count()) >= 1);
+  await ad.click(".netplat [role=tab][data-tab=devices]"); await ad.waitForSelector(".clients-table .client");
+  const allClients = await ad.locator(".clients-table .client").count();
+  await ad.selectOption(".client-vlan select", "40"); await ad.waitForFunction(() => { const r = [...document.querySelectorAll(".clients-table .client")]; return r.length > 0 && r.every((x) => x.getAttribute("data-vlan") === "40"); });
+  const cams = await ad.locator(".clients-table .client").count();
+  T("every active device is listed and the VLAN filter narrows it", allClients > 10 && cams > 0 && cams < allClients, `${allClients} / ${cams}`);
+  await ad.selectOption(".client-vlan select", ""); await ad.waitForFunction((n) => document.querySelectorAll(".clients-table .client").length === n, allClients);
+  const oneIp = (await ad.locator(".clients-table .client td:nth-child(2)").first().innerText()).trim();
+  await ad.fill(".client-search", oneIp);
+  T("searching by IP finds that device", (await ad.locator(".clients-table .client").count()) >= 1 && (await ad.locator(`.clients-table .client:has-text('${oneIp}')`).count()) >= 1, oneIp);
+  await ad.click(".netplat [role=tab][data-tab=vlans]"); await ad.waitForSelector(".vlans-table .vlan");
+  T("the VLANs tab lists each VLAN and draws its traffic", (await ad.locator(".vlans-table .vlan").count()) === 5 && (await ad.locator(".net-traffic-vlan").count()) === 1);
+  await ad.locator(".vlans-table .vlan[data-vlan='20'] .vlan-devices").click(); await ad.waitForSelector(".clients-table .client");
+  T("a VLAN's device count opens its devices", (await ad.locator(".client-vlan select").inputValue()) === "20" && (await ad.locator(".clients-table .client:not([data-vlan='20'])").count()) === 0);
+  await ad.click(".netplat [role=tab][data-tab=collector]"); await ad.waitForSelector(".collector-card");
+  T("the collector tab offers to set it up and says this network is simulated", (await ad.locator(".collector-card button:has-text('Set up the collector')").count()) === 1 && (await ad.locator("text=Simulated network").count()) >= 1);
+  await ad.waitForFunction(() => /"linkId"/.test(document.querySelector(".collector-config")?.textContent || ""));
+  T("the collector's example settings carry this property and its internet links", /"property": "[A-Za-z0-9_-]+"/.test(await ad.locator(".collector-config").innerText()) && ((await ad.locator(".collector-config").innerText()).match(/"linkId"/g) || []).length === 3);
   // an attacker sprays passwords from outside (address simulated through the trusted local proxy header)
   const fromIp = (p, body) => new Promise((res) => { const r = http.request({ host: "localhost", port: 4800, path: p, method: "POST", headers: { "content-type": "application/json", "x-forwarded-for": "203.0.113.9" } }, (x) => { x.resume(); x.on("end", res); }); r.end(JSON.stringify(body)); });
   for (const u of ["u_manager", "u_l2_eng", "u_l3_eng"]) await fromIp("/v1/auth/login", { userId: u, password: "Summer2026!" });
@@ -731,10 +763,13 @@ const untilQueued = async (page, owner, n, ms = 15000) => { const t0 = Date.now(
   await ad.click("[data-focus-tab=recordings]"); await ad.waitForSelector(".vision-recordings .vision-timeline .vision-span", { timeout: 15000 });
   T("Recordings shows the day as a timeline of what was recorded", (await ad.locator(".vision-recordings .vision-span").count()) >= 1);
   const tlBox = await ad.locator(".vision-timeline").boundingBox();
+  // the timeline is the whole local day (never past now): 2% along is about 00:29, or just before now in the first half hour after midnight
+  const tlFrom = Number(await ad.getAttribute(".vision-timeline", "aria-valuemin")), tlTo = Number(await ad.getAttribute(".vision-timeline", "aria-valuemax"));
+  const tlWant = Math.min(Date.now() - 5000, tlFrom + (tlTo - tlFrom) * 0.02);
   await ad.mouse.click(tlBox.x + tlBox.width * 0.02, tlBox.y + tlBox.height / 2);
   await ad.waitForSelector(".vision-recordings [data-playback=sim] img", { timeout: 15000 });
   const at1 = await ad.getAttribute("[data-playback=sim]", "data-at"); await ad.waitForTimeout(1600);
-  T("clicking the timeline plays back from that moment, stepping forward", Date.parse(await ad.getAttribute("[data-playback=sim]", "data-at")) > Date.parse(at1) && Date.parse(at1) < Date.now() - 3600000, at1);
+  T("clicking the timeline plays back from that moment, stepping forward", Date.parse(await ad.getAttribute("[data-playback=sim]", "data-at")) > Date.parse(at1) && Math.abs(Date.parse(at1) - tlWant) < 3 * 60000 && tlTo - tlFrom === 86400000, `${at1} vs ${new Date(tlWant).toISOString()}`);
   await ad.click("[data-tab=events]"); await ad.waitForSelector(".vision-events [data-event]");
   const evRows = await ad.locator(".vision-events [data-event]").count();
   T("events come 30 at a time", evRows > 0 && evRows <= 30);

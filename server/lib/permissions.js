@@ -39,6 +39,8 @@ const CATALOG = [
   // ---- Network
   ["network.view", "Network", "See internet links", "Latency, health and failover history of each link.", [M, F, T]],
   ["network.failover", "Network", "Switch the internet link", "Move the property to another link by hand.", [M]],
+  ["network.devices", "Network", "See devices on the network", "Switches, router and access points with their ports, VLANs and traffic, and every device seen on the network (address, name, VLAN, port). Device names can carry guests' names.", [M, T]],
+  ["network.setup", "Network", "Set up network monitoring", "Create or change the on-site collector's password, or remove the collector.", []],
   // ---- Energy
   ["energy.view", "Energy", "See energy", "Solar, battery, generator and mains power, what the property uses, costs and carbon.", [M, T]],
   ["energy.control", "Energy", "Switch smart loads and room energy savers", "Switch flexible loads (pool pump, laundry, EV charging) on or off, turn room energy savers on, record panel cleaning. Essential loads can never be switched off.", [M]],

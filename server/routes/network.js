@@ -40,6 +40,14 @@ async function probeAndRecord(link) {
   return reading;
 }
 
+// A stored reading in the same shape as a fresh probe, or null when the link has none yet.
+function shapeStored(r) {
+  if (!r) return null;
+  return { ispLinkId: r.isp_link_id, latencyMs: Number(r.latency_ms), packetLossPct: Number(r.packet_loss_pct),
+    throughputDownMbps: r.throughput_down_mbps == null ? null : Number(r.throughput_down_mbps), throughputUpMbps: r.throughput_up_mbps == null ? null : Number(r.throughput_up_mbps),
+    status: r.status, at: r.timestamp instanceof Date ? r.timestamp.toISOString() : r.timestamp };
+}
+
 // GET /v1/properties/:propertyId/network/links
 async function listLinks(req, res, params) {
   const auth = requireAuth(req, res);
@@ -47,8 +55,11 @@ async function listLinks(req, res, params) {
   if (!staffOfProperty(auth, res, params.propertyId)) return;
 
   const links = await repo.listIspLinks(params.propertyId);
+  // Real readings come from the property's network collector (lib/netplatform.js). Made-up probes only on a
+  // developer's PC for a property without one; elsewhere the latest real reading, or none yet.
+  const sim = await require("../lib/netplatform").simulated(params.propertyId);
   const withReadings = await Promise.all(
-    links.map(async (l) => ({ ...l, latestReading: await probeAndRecord(l) }))
+    links.map(async (l) => ({ ...l, latestReading: sim ? await probeAndRecord(l) : shapeStored((await repo.readingsHistory(l.id, 1))[0]) }))
   );
   res.end(JSON.stringify({ links: withReadings }));
 }
@@ -67,8 +78,10 @@ async function linkReadings(req, res, params) {
   const asked = Number(new URL(req.url, "http://x").searchParams.get("limit")) || 12;
   const limit = Math.min(Math.max(Math.floor(asked), 1), 48);
   // Simulated probes: only top up when there is not enough history yet, so viewing the page never grows the table.
-  const have = (await repo.readingsHistory(params.linkId, limit)).length;
-  for (let i = have; i < limit; i++) await probeAndRecord(link);
+  if (await require("../lib/netplatform").simulated(params.propertyId)) {
+    const have = (await repo.readingsHistory(params.linkId, limit)).length;
+    for (let i = have; i < limit; i++) await probeAndRecord(link);
+  }
   const readings = (await repo.readingsHistory(params.linkId, limit)).reverse(); // oldest first, ready to chart
   res.end(JSON.stringify({ readings }));
 }
@@ -120,9 +133,20 @@ async function checkAutoFailover(propertyId, consecutiveBadReadings = 3) {
   if (!primary) return null;
 
   let badCount = 0;
-  for (let i = 0; i < consecutiveBadReadings; i++) {
-    const r = await probeAndRecord(primary);
-    if (r.status !== "healthy") badCount++;
+  if (await require("../lib/netplatform").simulated(propertyId)) {
+    for (let i = 0; i < consecutiveBadReadings; i++) {
+      const r = await probeAndRecord(primary);
+      if (r.status !== "healthy") badCount++;
+    }
+  } else {
+    // Real readings from the property's collector: the latest ones, and only if they are recent. Old readings (the
+    // collector is quiet) are no reason to switch: that case is a "monitoring box stopped reporting" ticket instead.
+    const recent = (await repo.readingsHistory(primary.id, consecutiveBadReadings)).filter((r) => {
+      const at = r.timestamp instanceof Date ? r.timestamp.getTime() : Date.parse(String(r.timestamp).replace(" ", "T") + (/[zZ]|[+-]\d\d:?\d\d$/.test(String(r.timestamp)) ? "" : "Z"));
+      return Date.now() - at < 5 * 60000;
+    });
+    if (recent.length < consecutiveBadReadings) return null;
+    badCount = recent.filter((r) => r.status !== "healthy").length;
   }
   if (badCount < consecutiveBadReadings) return null;
 

@@ -109,6 +109,14 @@ let srv;
   T("the guide runs all day without gaps or overlaps", r.s === 200 && g4.length > 1000 && g4.every((e, i) => i === 0 || e.start === g4[i - 1].end));
   T("a channel without adverts never shows any", g4.every((e) => e.kind !== "ad"));
   T("a picture shows for its own time", g4.filter((e) => e.image).every((e) => Date.parse(e.end) - Date.parse(e.start) === 8000));
+  // a whole day of the shortest pictures (3 s: 28 800 entries) still reaches midnight, so screens never go blank late in the evening
+  const dayEnd = (g) => Date.parse(g.day + "T00:00:00+03:00") + 86400000;
+  const lastEnd = (g) => Math.max(...g.entries.map((e) => Date.parse(e.end)));
+  for (const c of [ch1, ch2, ch3]) { const g = (await call("GET", `/v1/media/channels/${c.id}/guide`, null, mgr)).j; T(`channel ${c.number}'s running order fills the day to midnight`, lastEnd(g) >= dayEnd(g), `${new Date(lastEnd(g)).toISOString()} vs ${new Date(dayEnd(g)).toISOString()}`); }
+  await call("POST", `/v1/media/channels/${ch4.id}/playlist`, { items: [{ mediaId: by("Breakfast").id, secs: 3 }] }, mgr);
+  const g3s = (await call("GET", `/v1/media/channels/${ch4.id}/guide`, null, mgr)).j;
+  T("a channel of 3-second pictures runs right up to midnight", g3s.entries.length >= 28000 && lastEnd(g3s) >= dayEnd(g3s), `${g3s.entries.length} entries, last ends ${new Date(lastEnd(g3s)).toISOString()}`);
+  await call("POST", `/v1/media/channels/${ch4.id}/playlist`, { items: [{ mediaId: by("Breakfast").id, secs: 8 }, { mediaId: by("Karibu Kilimani").id }] }, mgr);
 
   r = await call("GET", `/v1/media/channels/${ch2.id}/guide`, null, mgr);
   const g2 = r.j.entries || [];

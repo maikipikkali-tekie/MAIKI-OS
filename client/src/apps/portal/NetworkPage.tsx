@@ -1,31 +1,402 @@
-// Maiki Connect: the property's internet links, measured on-site, with failover history and control.
-import { useEffect, useState } from "react";
-import { ArrowDownUp, ArrowRight, ShieldAlert } from "lucide-react";
+// Maiki Connect: the property's network. Switches, router and access points with their ports, every device on the
+// network with its VLAN and traffic, the VLANs, and the internet links with failover. The figures come from the
+// property's own network collector (an on-site box reading the equipment over SNMP); on a developer's PC a property
+// without one shows a simulated network, and nothing is ever made up in production.
+import { useEffect, useMemo, useState } from "react";
+import { ArrowDownUp, ArrowRight, Cable, Copy, KeyRound, Laptop, Network, Router, Search, Server, ShieldAlert, Wifi } from "lucide-react";
 import { errText, get, post } from "../../api/client";
-import type { FailoverEvent, IspLink, LinkHealth, LinkReadingRow } from "../../api/types";
+import type { FailoverEvent, IspLink, LinkHealth, LinkReadingRow, NetClient, NetCollector, NetDevice, NetKind, NetOverview, NetPoint, NetPort, NetVlan } from "../../api/types";
+import { ChartCard, LineChart, SimpleTable, Stat, download } from "../../components/charts";
 import { Sparkline } from "../../components/Sparkline";
 import { useToast } from "../../components/toast";
-import { AsyncButton, Button, Card, Empty, Input, LoadError, PageHeader, SectionTitle, Select, StatusPill } from "../../components/ui";
+import { AsyncButton, Button, Card, Empty, Freshness, Input, Loading, LoadError, Note, PageHeader, SectionTitle, Select, StatusPill } from "../../components/ui";
 import { useAsync } from "../../hooks";
 import { cx, dbTime, whenShort } from "../../lib/format";
 import { usePortal } from "./context";
 
-// Each link gets its own colour, in order: aqua, green, gold (as in the concept).
+type Tab = "overview" | "equipment" | "devices" | "vlans" | "internet" | "collector";
+
+// ------------------------------------------------------------------ formatting
+/** Bits per second in words a person reads at a glance: 940 kbit/s, 12.4 Mbit/s, 1.2 Gbit/s. */
+export function rate(bps: number | null | undefined): string {
+  if (bps == null) return "–";
+  if (bps < 1e3) return `${Math.round(bps)} bit/s`;
+  if (bps < 1e6) return `${Math.round(bps / 1e3)} kbit/s`;
+  if (bps < 1e9) return `${(bps / 1e6).toFixed(bps < 1e7 ? 1 : 0)} Mbit/s`;
+  return `${(bps / 1e9).toFixed(1)} Gbit/s`;
+}
+const mbps = (bps: number) => +(bps / 1e6).toFixed(2);
+const KIND: Record<NetKind, [string, typeof Router]> = { router: ["Router", Router], firewall: ["Firewall", ShieldAlert], switch: ["Switch", Server], ap: ["Access point", Wifi], other: ["Equipment", Cable] };
+function uptime(s: number | null) {
+  if (s == null) return "–";
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
+  return d ? `${d} d ${h} h` : h ? `${h} h ${m} min` : `${m} min`;
+}
+const ago = (iso: string | null) => {
+  if (!iso) return "never";
+  const s = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000));
+  return s < 60 ? "just now" : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`;
+};
+const hhmm = (iso: string) => new Date(iso).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Africa/Nairobi" });
+const TRAFFIC = [{ key: "down", name: "Download", color: "var(--viz-1)" }, { key: "up", name: "Upload", color: "var(--viz-2)" }];
+const vlanName = (vlans: NetVlan[], id: number | null) => (id == null ? "–" : `${id}${vlans.find((v) => v.id === id)?.name ? " · " + vlans.find((v) => v.id === id)!.name : ""}`);
+
+// ------------------------------------------------------------------ the page
+export function NetworkPage() {
+  const { pid, can, propertyName } = usePortal();
+  const seeAll = can("network.devices");
+  const o = useAsync(() => get<NetOverview>(`/v1/properties/${pid}/network/overview`), [pid], { refreshOnFocus: true, live: (e) => e.type === "network" && e.propertyId === pid });
+  const [tab, setTab] = useState<Tab>("overview");
+  const [vlanFilter, setVlanFilter] = useState<number | null>(null);
+  // refresh every 60 s: the collector reports once a minute
+  useEffect(() => { const a = window.setInterval(() => void o.reload(), 60000); return () => window.clearInterval(a); }, [o.reload]);
+  const tabs: [Tab, string][] = [["overview", "Overview"], ...(seeAll ? [["equipment", "Equipment"], ["devices", "Devices"], ["vlans", "VLANs"]] as [Tab, string][] : []),
+    ["internet", "Internet"], ...(can("network.setup") ? [["collector", "Collector"] as [Tab, string]] : [])];
+  const d = o.data;
+  const sub = d ? (d.equipment.total ? `${propertyName || "This property"} · ${d.equipment.up} of ${d.equipment.total} equipment answering · ${d.activeDevices} devices on the network` : `${propertyName || "This property"} · no equipment reported yet`) : "Reading the network…";
+  return (
+    <div className="netplat">
+      <PageHeader eyebrow="Network" title="Maiki Connect" sub={sub}
+        actions={<div className="flex flex-col items-end gap-1.5">{d && <CollectorPill c={d.collector} />}<Freshness at={o.updatedAt} onRefresh={o.reload} loading={o.loading} /></div>} />
+      <div className="mb-5 flex max-w-full overflow-x-auto"><div className="inline-flex rounded-lg border border-edge/10 bg-abyss/40 p-1" role="tablist" aria-label="Network">
+        {tabs.map(([k, label]) => (
+          <button key={k} role="tab" aria-selected={tab === k} data-tab={k} onClick={() => setTab(k)}
+            className={cx("cursor-pointer whitespace-nowrap rounded-md px-3.5 py-1.5 text-[13px] font-semibold transition", tab === k ? "bg-gold text-ink" : "text-mute hover:text-fg")}>{label}</button>
+        ))}
+      </div></div>
+      {tab === "internet" ? <InternetTab /> : !d ? (o.error != null ? <LoadError error={o.error} /> : <Loading label="Reading the network…" />) : (
+        <>
+          {tab === "overview" && <OverviewTab d={d} seeAll={seeAll} onVlan={(v) => { setVlanFilter(v); setTab("devices"); }} onTab={setTab} />}
+          {tab === "equipment" && <EquipmentTab vlans={d.vlans} />}
+          {tab === "devices" && <DevicesTab vlans={d.vlans} vlan={vlanFilter} setVlan={setVlanFilter} />}
+          {tab === "vlans" && <VlansTab vlans={d.vlans} onDevices={(v) => { setVlanFilter(v); setTab("devices"); }} />}
+          {tab === "collector" && <CollectorTab c={d.collector} reload={o.reload} />}
+        </>
+      )}
+    </div>
+  );
+}
+
+function CollectorPill({ c }: { c: NetCollector }) {
+  if (c.simulated) return <StatusPill tone="mute">Simulated network (this PC only)</StatusPill>;
+  if (!c.configured) return <StatusPill tone="amber">No network collector yet</StatusPill>;
+  if (c.status === "online") return <StatusPill tone="green" pulse>Collector reporting · {ago(c.reportedAt)}</StatusPill>;
+  if (c.status === "offline") return <StatusPill tone="red">Collector quiet since {ago(c.reportedAt)}</StatusPill>;
+  return <StatusPill tone="amber">Waiting for the collector's first report</StatusPill>;
+}
+
+// ------------------------------------------------------------------ overview
+function OverviewTab({ d, seeAll, onVlan, onTab }: { d: NetOverview; seeAll: boolean; onVlan: (v: number) => void; onTab: (t: Tab) => void }) {
+  const { pid, can } = usePortal();
+  if (!d.equipment.total) {
+    return (
+      <Empty icon={<Network className="size-6 text-aqua" />}>
+        {d.collector.configured
+          ? "The network collector is set up but has not reported yet. Once the box at the property sends its first reading (it does every minute), the switches, access points and devices show here."
+          : can("network.setup") ? "No network collector at this property yet. Open the Collector tab to make its password, then install the collector on the property's box." : "No network collector at this property yet. An admin sets it up; until then this page has no figures (nothing here is ever made up)."}
+      </Empty>
+    );
+  }
+  const busiest = [...d.vlans].sort((a, b) => (b.downBps || 0) - (a.downBps || 0));
+  return (
+    <>
+      {d.down.length > 0 && (
+        <Card className="mb-5 border-red/30 p-4">
+          <p className="flex items-center gap-2 font-semibold text-red"><ShieldAlert className="size-4" />{d.down.length === 1 ? "1 piece of equipment is not answering" : `${d.down.length} pieces of equipment are not answering`}</p>
+          <ul className="mt-2 space-y-1 text-[14px]">
+            {d.down.map((x) => <li key={x.id} className="net-down flex flex-wrap items-center gap-2"><b>{x.name}</b><span className="text-mute">{KIND[x.kind][0]} · since {x.downSince ? whenShort(new Date(x.downSince)) : "–"}</span>
+              {x.ticketId ? <a className="text-aqua underline" href={`#/ticket/${x.ticketId}`}>ticket raised</a> : <span className="text-mute">a ticket follows after 5 minutes</span>}</li>)}
+          </ul>
+        </Card>
+      )}
+      <div className="net-kpis mb-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Stat label="Equipment answering" value={`${d.equipment.up} / ${d.equipment.total}`} note={[[d.equipment.byKind.router + d.equipment.byKind.firewall, "router"], [d.equipment.byKind.switch, "switch"], [d.equipment.byKind.ap, "access point"]].filter(([n]) => n).map(([n, w]) => `${n} ${w}${n === 1 ? "" : w === "switch" ? "es" : "s"}`).join(" · ") || "none yet"} />
+        <Stat label="Devices on the network" value={d.activeDevices} note="seen in the last 10 minutes" />
+        <Stat label="Download now" value={rate(d.traffic.downBps)} note="to devices, all VLANs" />
+        <Stat label="Upload now" value={rate(d.traffic.upBps)} note="from devices, all VLANs" />
+      </div>
+      <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
+        {seeAll ? <TrafficChart pid={pid} scope="total" k="all" title="Traffic on the network" /> : <Card className="p-5"><Note>Traffic charts and the list of devices are for managers and technicians.</Note></Card>}
+        <Card className="net-vlan-summary p-5">
+          <div className="mb-3 flex items-center justify-between gap-2"><h2 className="text-base font-semibold">VLANs now</h2>{seeAll && <Button size="sm" variant="ghost" onClick={() => onTab("vlans")}>All VLANs<ArrowRight className="size-4" /></Button>}</div>
+          {busiest.length ? (
+            <ul className="divide-y divide-edge/[0.06]">
+              {busiest.map((v) => (
+                <li key={v.id} className="flex items-center justify-between gap-3 py-2.5">
+                  <span className="min-w-0"><b className="font-mono">{v.id}</b> <span className="text-fg/90">{v.name || "Unnamed VLAN"}</span></span>
+                  <span className="flex shrink-0 items-center gap-3 text-[13px] text-mute">
+                    {seeAll ? <button className="vlan-devices cursor-pointer underline-offset-2 hover:underline" onClick={() => onVlan(v.id)}>{v.clients} devices</button> : <span>{v.clients} devices</span>}
+                    <span className="tabular-nums">{rate(v.downBps)}</span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : <p className="py-6 text-center text-sm text-mute">No VLANs reported.</p>}
+        </Card>
+      </div>
+    </>
+  );
+}
+
+function TrafficChart({ pid, scope, k, title, hoursDefault = 24 }: { pid: string; scope: "total" | "vlan" | "link"; k: string; title: string; hoursDefault?: number }) {
+  const [hours, setHours] = useState(hoursDefault);
+  const t = useAsync(() => get<{ points: NetPoint[] }>(`/v1/properties/${pid}/network/traffic?scope=${scope}&key=${encodeURIComponent(k)}&hours=${hours}`), [pid, scope, k, hours], { live: (e) => e.type === "network" && e.propertyId === pid });
+  const pts = t.data?.points ?? [];
+  const rows = pts.map((p) => ({ at: p.at, down: mbps(p.downBps), up: mbps(p.upBps) }));
+  const peak = pts.reduce((m, p) => Math.max(m, p.downBps), 0);
+  return (
+    <ChartCard title={title} sub={pts.length ? `Peak ${rate(peak)} download in the last ${hours} h` : undefined} className={`net-traffic net-traffic-${scope}`}
+      actions={<Select aria-label="Period" value={String(hours)} onChange={(e) => setHours(Number(e.target.value))} className="h-8 w-auto py-0 text-[13px]">
+        {[[1, "1 hour"], [6, "6 hours"], [24, "24 hours"], [168, "7 days"]].map(([h, l]) => <option key={h} value={h}>{l}</option>)}
+      </Select>}
+      csv={pts.length ? () => download(`maiki-network-${scope}-${k}-${hours}h.csv`, [["Time", "Download (bit/s)", "Upload (bit/s)"], ...pts.map((p) => [p.at, p.downBps, p.upBps])]) : undefined}
+      table={pts.length ? <SimpleTable head={["Time", "Download", "Upload"]} rows={pts.slice(-60).reverse().map((p) => [whenShort(new Date(p.at)), rate(p.downBps), rate(p.upBps)])} /> : undefined}>
+      {t.error != null ? <LoadError error={t.error} /> : !t.data ? <div className="h-[220px] animate-pulse rounded-lg bg-edge/[0.04]" />
+        : pts.length < 2 ? <p className="py-10 text-center text-sm text-mute">Not enough readings yet: the chart starts after the collector's second report.</p>
+        : <LineChart data={rows} series={TRAFFIC} xLabel={(r) => hhmm(String(r.at))} xTip={(r) => whenShort(new Date(String(r.at)))} fmt={(v) => `${v.toLocaleString("en-GB", { maximumFractionDigits: 1 })}`} unit=" Mbit/s" endLabels={false} ariaLabel={`${title}: download and upload in Mbit/s, last ${hours} hours`} />}
+    </ChartCard>
+  );
+}
+
+// ------------------------------------------------------------------ equipment
+function EquipmentTab({ vlans }: { vlans: NetVlan[] }) {
+  const { pid } = usePortal();
+  const e = useAsync(() => get<{ devices: NetDevice[] }>(`/v1/properties/${pid}/network/devices`), [pid], { live: (x) => x.type === "network" && x.propertyId === pid });
+  const [open, setOpen] = useState<string | null>(null);
+  if (!e.data) return e.error != null ? <LoadError error={e.error} /> : <Loading label="Reading the equipment…" />;
+  if (!e.data.devices.length) return <Empty icon={<Server className="size-6 text-aqua" />}>No equipment reported yet.</Empty>;
+  return (
+    <div className="grid gap-4">
+      {e.data.devices.map((d) => {
+        const [kindName, Icon] = KIND[d.kind];
+        const shown = open === d.id;
+        return (
+          <Card key={d.id} className={cx("net-device p-4 sm:p-5", d.status === "down" && "border-red/30")} data-kind={d.kind} data-status={d.status}>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex min-w-0 items-start gap-3">
+                <span className={cx("grid size-10 shrink-0 place-items-center rounded-xl border", d.status === "up" ? "border-aqua/30 text-aqua" : "border-red/40 text-red")}><Icon className="size-5" /></span>
+                <div className="min-w-0">
+                  <h2 className="truncate text-base font-semibold">{d.name}</h2>
+                  <p className="text-[13px] text-mute">{kindName}{d.address ? ` · ${d.address}` : ""}{d.description ? ` · ${d.description}` : ""}</p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {d.status === "up" ? <StatusPill tone="green">Answering · up {uptime(d.uptimeS)}</StatusPill>
+                  : <StatusPill tone="red" wrap>Not answering since {d.downSince ? whenShort(new Date(d.downSince)) : "–"}{d.lastError ? ` · ${d.lastError}` : ""}</StatusPill>}
+                {d.ticketId && <a className="text-[13px] text-aqua underline" href={`#/ticket/${d.ticketId}`}>Ticket</a>}
+              </div>
+            </div>
+            {d.ports.length > 0 && (
+              <>
+                <div className="port-strip mt-4 flex flex-wrap gap-1.5" aria-label={`${d.name}: ${d.portsUp} of ${d.portsTotal} ports up`}>
+                  {d.ports.map((p) => <PortChip key={p.ifIndex} p={p} vlans={vlans} />)}
+                </div>
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[13px] text-mute">
+                  <span>{d.portsUp} of {d.portsTotal} ports up · {d.ports.filter((p) => p.uplink).length} uplinks · {d.ports.reduce((n, p) => n + p.clients, 0)} devices behind it</span>
+                  <Button size="sm" variant="ghost" className="ports-toggle" aria-expanded={shown} onClick={() => setOpen(shown ? null : d.id)}>{shown ? "Hide ports" : "All ports"}</Button>
+                </div>
+                {shown && <div className="mt-2 overflow-x-auto"><PortsTable ports={d.ports} vlans={vlans} /></div>}
+              </>
+            )}
+          </Card>
+        );
+      })}
+    </div>
+  );
+}
+function PortChip({ p, vlans }: { p: NetPort; vlans: NetVlan[] }) {
+  const tip = `${p.name}${p.alias ? " (" + p.alias + ")" : ""} · ${p.up ? "up" : "down"}${p.speedMbps ? ` · ${p.speedMbps >= 1000 ? p.speedMbps / 1000 + " Gbit/s" : p.speedMbps + " Mbit/s"}` : ""} · VLAN ${vlanName(vlans, p.vlan)}${p.uplink ? ` · uplink${p.neighbor ? " to " + p.neighbor : ""}` : ""}${p.up ? ` · ↓ ${rate(p.outBps)} ↑ ${rate(p.inBps)}` : ""}`;
+  return (
+    <span title={tip} aria-label={tip} data-up={p.up ? "1" : "0"} data-uplink={p.uplink ? "1" : "0"}
+      className={cx("port grid h-7 min-w-9 place-items-center rounded-md border px-1 font-mono text-[11px] font-semibold",
+        !p.up ? "border-edge/10 text-mute/60" : p.uplink ? "border-gold/50 bg-gold/15 text-gold" : "border-aqua/40 bg-aqua/12 text-aqua")}>
+      {p.ifIndex}
+    </span>
+  );
+}
+function PortsTable({ ports, vlans }: { ports: NetPort[]; vlans: NetVlan[] }) {
+  return (
+    <table className="ports-table w-full min-w-[720px] border-collapse text-left text-[13px]">
+      <thead><tr className="border-b border-edge/[0.07] text-[11px] tracking-[0.12em] text-mute uppercase">
+        {["Port", "Label", "State", "Speed", "VLAN", "Download", "Upload", "Errors", "Devices"].map((h) => <th key={h} className="px-2 py-2 font-semibold">{h}</th>)}
+      </tr></thead>
+      <tbody>
+        {ports.map((p) => (
+          <tr key={p.ifIndex} className="border-b border-edge/[0.04] last:border-0">
+            <td className="px-2 py-2 font-mono whitespace-nowrap">{p.name}</td>
+            <td className="px-2 py-2">{p.alias || (p.uplink && p.neighbor ? `to ${p.neighbor}` : "–")}</td>
+            <td className="px-2 py-2">{p.up ? <span className="text-green">up</span> : <span className="text-mute">down</span>}{p.uplink && <span className="ml-1.5 rounded border border-gold/40 px-1 text-[11px] text-gold">uplink</span>}</td>
+            <td className="px-2 py-2 whitespace-nowrap">{p.speedMbps ? (p.speedMbps >= 1000 ? `${p.speedMbps / 1000} Gbit/s` : `${p.speedMbps} Mbit/s`) : "–"}</td>
+            <td className="px-2 py-2 whitespace-nowrap">{vlanName(vlans, p.vlan)}</td>
+            <td className="px-2 py-2 whitespace-nowrap tabular-nums">{p.up ? rate(p.outBps) : "–"}</td>
+            <td className="px-2 py-2 whitespace-nowrap tabular-nums">{p.up ? rate(p.inBps) : "–"}</td>
+            <td className={cx("px-2 py-2 tabular-nums", (p.inErrors || 0) + (p.outErrors || 0) > 0 && "text-amber")}>{p.inErrors == null ? "–" : (p.inErrors || 0) + (p.outErrors || 0)}</td>
+            <td className="px-2 py-2 tabular-nums">{p.clients || "–"}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+// ------------------------------------------------------------------ devices on the network
+function DevicesTab({ vlans, vlan, setVlan }: { vlans: NetVlan[]; vlan: number | null; setVlan: (v: number | null) => void }) {
+  const { pid } = usePortal();
+  const [q, setQ] = useState("");
+  const [all, setAll] = useState(false);
+  const c = useAsync(() => get<{ clients: NetClient[] }>(`/v1/properties/${pid}/network/clients?${vlan != null ? `vlan=${vlan}&` : ""}${all ? "all=1&" : ""}`), [pid, vlan, all],
+    { live: (e) => e.type === "network" && e.propertyId === pid });
+  const needle = q.trim().toLowerCase();
+  const list = useMemo(() => (c.data?.clients ?? []).filter((x) => !needle || [x.hostname, x.ip, x.mac, x.vendor, x.deviceName, x.portName].some((v) => (v || "").toLowerCase().includes(needle))), [c.data, needle]);
+  return (
+    <Card className="p-4 sm:p-5">
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+        <div className="relative min-w-0 flex-1 basis-56"><Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-mute" />
+          <Input className="client-search pl-9" placeholder="Name, IP or MAC address" aria-label="Search devices" value={q} onChange={(e) => setQ(e.target.value)} /></div>
+        <Select aria-label="VLAN" className="client-vlan w-auto" value={vlan == null ? "" : String(vlan)} onChange={(e) => setVlan(e.target.value ? Number(e.target.value) : null)}>
+          <option value="">All VLANs</option>
+          {vlans.map((v) => <option key={v.id} value={v.id}>{vlanName(vlans, v.id)}</option>)}
+        </Select>
+        <label className="flex cursor-pointer items-center gap-2 text-[13px] text-mute"><input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} />Also devices not seen lately</label>
+        {list.length > 0 && <Button size="sm" variant="ghost" onClick={() => download(`maiki-network-devices.csv`, [["Name", "IP", "MAC", "Vendor", "VLAN", "Connected to", "Port", "Download (bit/s)", "Upload (bit/s)", "Last seen"],
+          ...list.map((x) => [x.hostname, x.ip, x.mac, x.vendor, x.vlan, x.deviceName, x.portName, x.downBps, x.upBps, x.lastSeenAt])])}>CSV</Button>}
+      </div>
+      {!c.data ? (c.error != null ? <LoadError error={c.error} /> : <Loading label="Listing the devices…" />) : !list.length ? <p className="py-8 text-center text-mute">{needle ? "No device matches." : "No devices on this VLAN right now."}</p> : (
+        <>
+          <p className="mb-2 text-[13px] text-mute"><b className="text-fg">{list.length}</b> device{list.length === 1 ? "" : "s"}{vlan != null ? ` on VLAN ${vlanName(vlans, vlan)}` : ""}</p>
+          <div className="overflow-x-auto">
+            <table className="clients-table w-full min-w-[860px] border-collapse text-left text-[13.5px]">
+              <thead><tr className="border-b border-edge/[0.07] text-[11px] tracking-[0.12em] text-mute uppercase">
+                {["Device", "IP address", "MAC address", "VLAN", "Connected to", "Download", "Upload", "Last seen"].map((h) => <th key={h} className="px-2 py-2 font-semibold">{h}</th>)}
+              </tr></thead>
+              <tbody>
+                {list.map((x) => (
+                  <tr key={x.mac} className="client border-b border-edge/[0.04] last:border-0" data-vlan={x.vlan ?? ""}>
+                    <td className="px-2 py-2.5"><span className="flex items-center gap-2"><Laptop className="size-4 shrink-0 text-mute" /><span className="min-w-0">
+                      <b className="block truncate">{x.hostname || "Unnamed device"}</b>
+                      <span className="block text-[12px] text-mute">{x.vendor || (x.randomised ? "Private address (phone or laptop)" : "")}</span></span></span></td>
+                    <td className="px-2 py-2.5 font-mono whitespace-nowrap">{x.ip || "–"}</td>
+                    <td className="px-2 py-2.5 font-mono whitespace-nowrap">{x.mac}</td>
+                    <td className="px-2 py-2.5 whitespace-nowrap">{vlanName(vlans, x.vlan)}</td>
+                    <td className="px-2 py-2.5">{x.deviceName ? <>{x.deviceName}{x.portName && <span className="text-mute"> · {x.portName}</span>}</> : <span className="text-mute">not placed yet</span>}</td>
+                    <td className="px-2 py-2.5 whitespace-nowrap tabular-nums">{x.sharedPort ? <span className="text-mute" title="Shares the port with other devices (e.g. on Wi-Fi): only the port's total is measured">shared</span> : rate(x.downBps)}</td>
+                    <td className="px-2 py-2.5 whitespace-nowrap tabular-nums">{x.sharedPort ? <span className="text-mute">shared</span> : rate(x.upBps)}</td>
+                    <td className="px-2 py-2.5 whitespace-nowrap text-mute">{x.active ? "now" : ago(x.lastSeenAt)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="mt-3 text-[12px] text-mute">A device's own traffic is shown when it has a switch port to itself. Devices on Wi-Fi share the access point's port, so only the access point's total is measured.</p>
+        </>
+      )}
+    </Card>
+  );
+}
+
+// ------------------------------------------------------------------ VLANs
+function VlansTab({ vlans, onDevices }: { vlans: NetVlan[]; onDevices: (v: number) => void }) {
+  const { pid } = usePortal();
+  const [sel, setSel] = useState<number | null>(vlans[0]?.id ?? null);
+  if (!vlans.length) return <Empty icon={<Network className="size-6 text-aqua" />}>No VLANs reported yet.</Empty>;
+  const v = vlans.find((x) => x.id === sel) ?? vlans[0];
+  return (
+    <div className="grid gap-5">
+      <Card className="overflow-x-auto p-4 sm:p-5">
+        <table className="vlans-table w-full min-w-[460px] border-collapse text-left text-[13.5px]">
+          <thead><tr className="border-b border-edge/[0.07] text-[11px] tracking-[0.12em] text-mute uppercase">{["VLAN", "Name", "Devices", "Ports", "Download", "Upload"].map((h) => <th key={h} className="px-2 py-2 font-semibold">{h}</th>)}</tr></thead>
+          <tbody>
+            {vlans.map((x) => (
+              <tr key={x.id} className={cx("vlan cursor-pointer border-b border-edge/[0.04] last:border-0 hover:bg-edge/[0.03]", x.id === v.id && "bg-aqua/[0.06]")} onClick={() => setSel(x.id)} data-vlan={x.id}>
+                <td className="px-2 py-2.5 font-mono font-semibold">{x.id}</td>
+                <td className="px-2 py-2.5">{x.name || <span className="text-mute">unnamed</span>}</td>
+                <td className="px-2 py-2.5 tabular-nums"><button className="vlan-devices cursor-pointer underline-offset-2 hover:underline" onClick={(e) => { e.stopPropagation(); onDevices(x.id); }}>{x.clients}</button></td>
+                <td className="px-2 py-2.5 tabular-nums">{x.ports}</td>
+                <td className="px-2 py-2.5 whitespace-nowrap tabular-nums">{rate(x.downBps)}</td>
+                <td className="px-2 py-2.5 whitespace-nowrap tabular-nums">{rate(x.upBps)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </Card>
+      <TrafficChart key={v.id} pid={pid} scope="vlan" k={String(v.id)} title={`VLAN ${v.id}${v.name ? " · " + v.name : ""}: traffic`} />
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ the collector (admins)
+function CollectorTab({ c, reload }: { c: NetCollector; reload: () => Promise<void> }) {
+  const { pid } = usePortal();
+  const toast = useToast();
+  const [password, setPassword] = useState<string | null>(null);
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  const links = useAsync(() => get<{ links: IspLink[] }>(`/v1/properties/${pid}/network/links`), [pid]);
+  // the settings to start from, with this property's id and its internet links already filled in
+  const config = JSON.stringify({ maikiUrl: window.location.origin, property: pid, passwordFile: "/etc/maiki/network-password", intervalSec: 60,
+    devices: [{ key: "router", name: "Main router", kind: "router", address: "192.168.1.1", snmp: { version: "3", user: "maiki", authKey: "…", privKey: "…" } },
+      { key: "core-switch", name: "Core switch", kind: "switch", address: "192.168.1.2", snmp: { version: "3", user: "maiki", authKey: "…", privKey: "…" } }],
+    links: (links.data?.links ?? []).map((l) => ({ linkId: l.id, "//": l.label, target: "1.1.1.1:443", localAddress: "…", device: "router", port: "…" })) }, null, 2);
+  return (
+    <div className="grid items-start gap-5 xl:grid-cols-2">
+      <Card className="collector-card p-5">
+        <SectionTitle className="tracking-[0.16em]">Network collector</SectionTitle>
+        <p className="text-[14.5px] leading-relaxed text-fg/85">The collector is a small program on the property's own box. Every minute it reads the switches, router and access points over SNMP (any brand) and times the internet links, then sends what it measured here, signed with this password. The equipment's own passwords stay on the box.</p>
+        <div className="mt-4"><CollectorPill c={c} /></div>
+        {c.configured && c.lastError && <p className="mt-2 text-[13px] text-amber">Last report problem: {c.lastError}</p>}
+        {c.version && <p className="mt-2 text-[13px] text-mute">Collector version {c.version}</p>}
+        {password ? (
+          <div className="collector-password mt-5 rounded-xl border border-gold/35 bg-gold/[0.06] p-4">
+            <p className="flex items-center gap-2 text-[14px] font-semibold text-gold"><KeyRound className="size-4" />The collector password. It is shown only now.</p>
+            <code className="mt-2 block break-all rounded-lg bg-abyss/60 p-3 font-mono text-[13px]">{password}</code>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <Button size="sm" onClick={async () => { try { await navigator.clipboard.writeText(password); toast("Password copied"); } catch { toast("Copy it by hand: the browser refused", true); } }}><Copy className="size-4" />Copy</Button>
+              <Button size="sm" variant="ghost" onClick={() => setPassword(null)}>I have saved it</Button>
+            </div>
+            <p className="mt-3 text-[13px] text-fg/80">On the box, put it in <code>/etc/maiki/network-password</code> (readable only by the collector), not in the settings file.</p>
+          </div>
+        ) : (
+          <div className="mt-5 flex flex-wrap gap-2">
+            <AsyncButton onClick={async () => {
+              try { const r = await post<{ password: string }>(`/v1/properties/${pid}/network/collector`, { action: "password" }); await reload(); setPassword(r.password); toast(c.configured ? "New password made: the old one no longer works" : "Collector set up: install it on the box with this password"); }
+              catch (x) { toast(errText(x), true); }
+            }}>{c.configured ? "Make a new password" : "Set up the collector"}</AsyncButton>
+            {c.configured && !confirmRemove && <Button variant="ghost" onClick={() => setConfirmRemove(true)}>Remove the collector</Button>}
+          </div>
+        )}
+        {confirmRemove && (
+          <div className="mt-3 rounded-xl border border-amber/35 bg-amber/[0.07] p-3.5">
+            <p className="text-[13.5px]">Remove the collector? Its reports stop being accepted at once. The figures already here stay until they age out.</p>
+            <div className="mt-3 flex gap-2">
+              <AsyncButton onClick={async () => { try { await post(`/v1/properties/${pid}/network/collector`, { action: "remove" }); setConfirmRemove(false); await reload(); toast("Collector removed"); } catch (x) { toast(errText(x), true); } }}>Yes, remove</AsyncButton>
+              <Button variant="ghost" onClick={() => setConfirmRemove(false)}>Cancel</Button>
+            </div>
+          </div>
+        )}
+      </Card>
+      <Card className="p-5">
+        <SectionTitle className="tracking-[0.16em]">Installing it on the box</SectionTitle>
+        <ol className="list-decimal space-y-2 pl-5 text-[14px] text-fg/85">
+          <li>On each switch, router and access point, switch on SNMP read-only (v3 with a password and encryption where it has it) and allow only the box's address.</li>
+          <li>Copy <code>deploy/network-collector</code> to the box and run <code>npm install --omit=dev</code> there (Node 18 or newer).</li>
+          <li>Write the settings to <code>/etc/maiki/network.json</code>, one entry per piece of equipment. Start from this:</li>
+        </ol>
+        <pre className="collector-config mt-3 max-h-72 overflow-auto rounded-lg bg-abyss/60 p-3 font-mono text-[12px] leading-relaxed">{config}</pre>
+        <p className="mt-3 text-[13px] text-mute">Then <code>node collector.js --once --print</code> shows what it reads without sending anything; the service file in that folder keeps it running. Full steps: DEPLOY.md, "Network collector".</p>
+      </Card>
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ internet links (as before, now with real readings only)
 const LINK_COLORS = [
   { hex: "var(--color-aqua)", text: "text-aqua" },
   { hex: "var(--color-green)", text: "text-green" },
   { hex: "var(--color-gold)", text: "text-gold" },
 ];
 const HEALTH_TONE: Record<LinkHealth, "green" | "amber" | "red"> = { healthy: "green", degraded: "amber", down: "red" };
+interface NetData { links: IspLink[]; readings: Record<string, LinkReadingRow[]>; events: FailoverEvent[]; at: number }
 
-interface NetData {
-  links: IspLink[];
-  readings: Record<string, LinkReadingRow[]>;
-  events: FailoverEvent[];
-  at: number;
-}
-
-export function NetworkPage() {
+function InternetTab() {
   const { pid, me, can } = usePortal();
   const [tick, setTick] = useState(0);
   const data = useAsync<NetData>(async () => {
@@ -37,85 +408,56 @@ export function NetworkPage() {
       [l.id, (await get<{ readings: LinkReadingRow[] }>(`/v1/properties/${pid}/network/links/${l.id}/readings?limit=24`)).readings] as const)));
     return { links, readings, events, at: Date.now() };
   }, [pid, tick]);
+  useEffect(() => { const a = window.setInterval(() => setTick((t) => t + 1), 30000); return () => window.clearInterval(a); }, []);
 
-  // Refresh every 30 s; re-render every 5 s so "updated … ago" stays true.
-  const [, setNow] = useState(0);
-  useEffect(() => {
-    const a = window.setInterval(() => setTick((t) => t + 1), 30000);
-    const b = window.setInterval(() => setNow((n) => n + 1), 5000);
-    return () => { window.clearInterval(a); window.clearInterval(b); };
-  }, []);
-
-  if (!data.data) {
-    return (
-      <>
-        <PageHeader eyebrow="Network" title="Maiki Connect" sub="Measuring the internet links…" />
-        {data.error != null ? <LoadError error={data.error} /> : <div className="grid gap-5 lg:grid-cols-3">{[0, 1, 2].map((i) => <Card key={i} className="h-72 animate-pulse"><span /></Card>)}</div>}
-      </>
-    );
-  }
-
+  if (!data.data) return data.error != null ? <LoadError error={data.error} /> : <div className="grid gap-5 lg:grid-cols-3">{[0, 1, 2].map((i) => <Card key={i} className="h-72 animate-pulse"><span /></Card>)}</div>;
   const { links, readings, events } = data.data;
   if (!links.length) {
-    return (
-      <>
-        <PageHeader eyebrow="Network" title="Maiki Connect" sub="Internet links monitored from inside the property" />
-        <Empty icon={<ArrowDownUp className="size-6 text-aqua" />}>
-          No internet links are monitored here yet. Maiki adds them when the Connect box is installed at the property; until then this page stays empty.
-        </Empty>
-      </>
-    );
+    return <Empty icon={<ArrowDownUp className="size-6 text-aqua" />}>No internet links are set up here yet. They are measured by the property's network collector once it is installed.</Empty>;
   }
-  // Primary first, then the others in their stored order: backup, standby.
   const ordered = [...links].sort((a, b) => Number(!!b.is_primary) - Number(!!a.is_primary));
   const primary = ordered.find((l) => l.is_primary);
   const roleOf = (l: IspLink) => (l.is_primary ? "Primary" : ordered.filter((x) => !x.is_primary).indexOf(l) === 0 ? "Backup" : "Standby");
   const colourOf = (l: IspLink) => LINK_COLORS[ordered.indexOf(l) % LINK_COLORS.length];
   const labelOf = (id: string | null) => links.find((l) => l.id === id)?.label ?? "—";
-  const allDown = links.length > 0 && links.every((l) => l.latestReading.status === "down");
-  const secondsAgo = Math.max(0, Math.round((Date.now() - data.data.at) / 1000));
-
-  const headerPill = allDown ? <StatusPill tone="red" pulse>No internet: every link is down</StatusPill>
-    : primary ? <StatusPill tone={HEALTH_TONE[primary.latestReading.status]} pulse={primary.latestReading.status === "healthy"}>
-        {primary.latestReading.status === "healthy" ? "Online" : "Slow"} via {primary.label}
-      </StatusPill>
-    : <StatusPill tone="amber">No primary link set</StatusPill>;
-
+  const measured = links.filter((l) => l.latestReading);
+  const allDown = measured.length > 0 && measured.length === links.length && links.every((l) => l.latestReading!.status === "down");
+  const pr = primary?.latestReading;
   return (
     <>
-      <PageHeader
-        eyebrow="Network"
-        title="Maiki Connect"
-        sub={<>{links.length} internet link{links.length === 1 ? "" : "s"} monitored from inside the property · works without the cloud</>}
-        actions={<div className="flex flex-col items-end gap-1.5">{headerPill}<span className="text-xs text-mute">Updated {secondsAgo < 5 ? "just now" : `${secondsAgo} s ago`}{data.loading ? " · refreshing…" : ""}</span></div>}
-      />
-
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+        {allDown ? <StatusPill tone="red" pulse>No internet: every link is down</StatusPill>
+          : primary && pr ? <StatusPill tone={HEALTH_TONE[pr.status]} pulse={pr.status === "healthy"}>{pr.status === "healthy" ? "Online" : "Slow"} via {primary.label}</StatusPill>
+          : primary ? <StatusPill tone="mute">{primary.label} is the primary link · not measured yet</StatusPill>
+          : <StatusPill tone="amber">No primary link set</StatusPill>}
+        {measured.length < links.length && <span className="text-[13px] text-mute">{links.length - measured.length} of {links.length} links have no reading: the network collector measures the links listed in its settings.</span>}
+      </div>
       <div className="mb-5 grid gap-5 lg:grid-cols-3">
         {ordered.map((l) => {
           const c = colourOf(l);
           const r = l.latestReading;
           const role = roleOf(l);
-          const series = [...(readings[l.id] || []).map((x) => x.latency_ms), r.latencyMs];
+          const series = [...(readings[l.id] || []).map((x) => x.latency_ms), ...(r ? [r.latencyMs] : [])];
           return (
-            <Card key={l.id} className="link-card group p-6 transition duration-300 hover:-translate-y-0.5">
+            <Card key={l.id} className="link-card group p-6 transition duration-300 hover:-translate-y-0.5" data-measured={r ? "1" : "0"}>
               <div className="flex items-start justify-between gap-3">
                 <SectionTitle className="mt-1.5 mb-0 tracking-[0.16em]">{l.label}</SectionTitle>
-                <StatusPill tone={HEALTH_TONE[r.status]} caps>{r.status}</StatusPill>
+                {r ? <StatusPill tone={HEALTH_TONE[r.status]} caps>{r.status}</StatusPill> : <StatusPill tone="mute">no reading</StatusPill>}
               </div>
               <div className="mt-4 flex items-start justify-between gap-3">
-                <div className={cx("text-5xl leading-none font-semibold tracking-tight tabular-nums", c.text)}>{r.latencyMs}<span className="ml-1 text-3xl">ms</span></div>
+                <div className={cx("text-5xl leading-none font-semibold tracking-tight tabular-nums", r ? c.text : "text-mute")}>{r ? r.latencyMs : "–"}<span className="ml-1 text-3xl">ms</span></div>
                 <span className={cx("rounded-full border px-3 py-1 text-[13px] font-semibold", role === "Primary" ? "border-gold/40 text-gold" : "border-edge/12 text-fg/90")}>{role}</span>
               </div>
-              <Sparkline values={series} color={c.hex} height={130} className="mt-5" label={`${l.label} latency, last ${series.length} readings`} />
+              {series.length > 1 ? <Sparkline values={series} color={c.hex} height={130} className="mt-5" label={`${l.label} latency, last ${series.length} readings`} />
+                : <p className="mt-5 grid h-[130px] place-items-center rounded-lg border border-dashed border-edge/10 text-center text-[13px] text-mute">Not measured yet</p>}
               <div className="mt-3 flex items-center justify-between text-[13px] text-mute">
-                <span>Loss {r.packetLossPct}%</span>
-                <span className="inline-flex items-center gap-1.5 font-mono"><ArrowDownUp className="size-3.5" />{r.throughputDownMbps ?? "—"} / {r.throughputUpMbps ?? "—"} Mbps</span>
+                <span>Loss {r ? `${r.packetLossPct}%` : "–"}</span>
+                <span className="inline-flex items-center gap-1.5 font-mono"><ArrowDownUp className="size-3.5" />{r?.throughputDownMbps ?? "—"} / {r?.throughputUpMbps ?? "—"} Mbps</span>
               </div>
             </Card>
           );
         })}
       </div>
-
       <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
         <Card className="overflow-x-auto p-6">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
@@ -149,6 +491,9 @@ export function NetworkPage() {
         </Card>
         <FailoverControl links={ordered} primary={primary} canSwitch={can("network.failover")} role={me.role} pid={pid} onSwitched={() => setTick((t) => t + 1)} />
       </div>
+      {can("network.view") && links.some((l) => l.latestReading?.throughputDownMbps != null) && primary && (
+        <div className="mt-5"><TrafficChart pid={pid} scope="link" k={primary.id} title={`${primary.label}: traffic`} hoursDefault={6} /></div>
+      )}
     </>
   );
 }
@@ -158,8 +503,9 @@ function FailoverControl({ links, primary, canSwitch, role, pid, onSwitched }: {
 }) {
   const toast = useToast();
   const others = links.filter((l) => !l.is_primary);
-  // Suggest the healthiest backup: healthy first, then lowest latency.
-  const best = [...others].sort((a, b) => Number(a.latestReading.status !== "healthy") - Number(b.latestReading.status !== "healthy") || a.latestReading.latencyMs - b.latestReading.latencyMs)[0];
+  // Suggest the healthiest backup: healthy first, then lowest latency (links not measured yet last).
+  const score = (l: IspLink) => (!l.latestReading ? 2 : l.latestReading.status !== "healthy" ? 1 : 0);
+  const best = [...others].sort((a, b) => score(a) - score(b) || (a.latestReading?.latencyMs ?? 1e9) - (b.latestReading?.latencyMs ?? 1e9))[0];
   const [target, setTarget] = useState(best?.id ?? "");
   const [showReason, setShowReason] = useState(false);
   const [reason, setReason] = useState("");
@@ -182,7 +528,7 @@ function FailoverControl({ links, primary, canSwitch, role, pid, onSwitched }: {
         <div className="mt-5">
           {others.length > 1 && (
             <Select aria-label="Switch to" value={target} onChange={(e) => { setTarget(e.target.value); setConfirming(false); }} className="mb-2.5">
-              {others.map((l) => <option key={l.id} value={l.id}>{l.label} · {l.latestReading.latencyMs} ms · {l.latestReading.status}</option>)}
+              {others.map((l) => <option key={l.id} value={l.id}>{l.label} · {l.latestReading ? `${l.latestReading.latencyMs} ms · ${l.latestReading.status}` : "not measured"}</option>)}
             </Select>
           )}
           {showReason && <Input className="mb-2.5" placeholder="Reason, e.g. planned ISP maintenance" value={reason} maxLength={200} onChange={(e) => setReason(e.target.value)} />}

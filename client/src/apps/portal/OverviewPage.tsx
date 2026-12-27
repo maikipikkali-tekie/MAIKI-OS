@@ -45,7 +45,8 @@ export function OverviewPage() {
   const open = (isSupport ? tickets.data?.tickets : rooms.data?.tickets?.list) ?? [];
   const risky = open.filter((t) => t.sla === "breached" || t.sla === "at_risk");
   const primary = net.data?.links.find((l) => l.is_primary);
-  const badLinks = (net.data?.links ?? []).filter((l) => l.latestReading.status !== "healthy");
+  // a link with no reading yet (no network collector at the property) is unknown, not bad
+  const badLinks = (net.data?.links ?? []).filter((l) => l.latestReading && l.latestReading.status !== "healthy");
   const deviceRooms = board?.deviceRooms ?? [];
   const firstName = me.name.split(/[ (]/)[0];
   const nowMs = useNow(); // the server's clock, ticking: the header always shows the real time
@@ -88,8 +89,8 @@ export function OverviewPage() {
           />
         )}
         {net.data && (
-          <Metric href="#/network" icon={<Globe />} label="Internet" value={primary ? `${primary.latestReading.latencyMs} ms` : "—"} tone={primary && primary.latestReading.status === "healthy" ? "text-green" : "text-amber"}
-            foot={<span className="truncate text-[13px] text-mute">{primary ? <>via <b className="text-fg/90">{primary.label}</b></> : "No primary link"}</span>}
+          <Metric href="#/network" icon={<Globe />} label="Internet" value={primary?.latestReading ? `${primary.latestReading.latencyMs} ms` : "—"} tone={!primary?.latestReading ? "text-mute" : primary.latestReading.status === "healthy" ? "text-green" : "text-amber"}
+            foot={<span className="truncate text-[13px] text-mute">{primary ? (primary.latestReading ? <>via <b className="text-fg/90">{primary.label}</b></> : <>{primary.label}: not measured yet</>) : "No primary link"}</span>}
           />
         )}
         {board && (
@@ -115,8 +116,8 @@ export function OverviewPage() {
                   right={<StatusPill tone={t.sla === "breached" ? "red" : "amber"}>{t.sla === "breached" ? "Late" : "At risk"}</StatusPill>} />
               ))}
               {badLinks.map((l) => (
-                <Row key={l.id} href="#/network" icon={<Wifi className="size-4 text-amber" />} title={`${l.label} is ${l.latestReading.status}`}
-                  sub={`${l.latestReading.latencyMs} ms · loss ${l.latestReading.packetLossPct}%`} right={<StatusPill tone={l.latestReading.status === "down" ? "red" : "amber"} caps>{l.latestReading.status}</StatusPill>} />
+                <Row key={l.id} href="#/network" icon={<Wifi className="size-4 text-amber" />} title={`${l.label} is ${l.latestReading!.status}`}
+                  sub={`${l.latestReading!.latencyMs} ms · loss ${l.latestReading!.packetLossPct}%`} right={<StatusPill tone={l.latestReading!.status === "down" ? "red" : "amber"} caps>{l.latestReading!.status}</StatusPill>} />
               ))}
               {deviceRooms.slice(0, 5).map((r) => (
                 <Row key={r.id} href={"#/rooms/" + r.number} icon={<TriangleAlert className="size-4 text-amber" />} title={`Room ${r.number}: ${r.deviceIssues} device problem${r.deviceIssues > 1 ? "s" : ""}`}

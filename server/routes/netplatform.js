@@ -1,0 +1,109 @@
+// The network platform's API: equipment, VLANs, devices on the network and traffic (lib/netplatform.js), the
+// collector's password, and the signed reports the collector sends.
+const db = require("../db/connection");
+const repo = require("../db/repository");
+const scope = require("../lib/scope");
+const perms = require("../lib/permissions");
+const stepup = require("../lib/stepup");
+const tenant = require("../lib/tenant");
+const rl = require("../lib/ratelimit");
+const { requireAuth } = require("../lib/auth");
+const { HttpError } = require("../lib/errors");
+const V = require("../lib/validate");
+const NP = require("../lib/netplatform");
+
+const json = (res, code, body) => { res.statusCode = code; res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify(body)); };
+const qs = (req) => new URL(req.url, "http://x").searchParams;
+function allowed(req, res, pid, perm) {
+  const auth = requireAuth(req, res); if (!auth) return null;
+  if (!perms.can(auth, perm)) throw new HttpError(403, "forbidden", "your role cannot see this");
+  if (!scope.canReach(auth, pid)) throw new HttpError(404, "not_found");
+  if (req.method === "POST" && perm === "network.setup") stepup.requireFresh(auth);
+  return auth;
+}
+const publish = (pid) => { try { require("../lib/events").publish({ type: "network", propertyId: pid }); } catch { /* live updates are a nicety */ } };
+
+// GET /v1/properties/:propertyId/network/overview
+async function overview(req, res, { propertyId: pid }) {
+  if (!allowed(req, res, pid, "network.view")) return;
+  await NP.catchUp(pid);
+  json(res, 200, await NP.overview(pid));
+}
+// GET /v1/properties/:propertyId/network/devices   switches, router, access points, with their ports
+async function devices(req, res, { propertyId: pid }) {
+  if (!allowed(req, res, pid, "network.devices")) return;
+  await NP.catchUp(pid);
+  json(res, 200, { devices: await NP.devices(pid) });
+}
+// GET /v1/properties/:propertyId/network/vlans
+async function vlans(req, res, { propertyId: pid }) {
+  if (!allowed(req, res, pid, "network.devices")) return;
+  await NP.catchUp(pid);
+  json(res, 200, { vlans: await NP.vlans(pid) });
+}
+// GET /v1/properties/:propertyId/network/clients?vlan=&q=&all=1   devices seen on the network (active ones unless all=1)
+async function clients(req, res, { propertyId: pid }) {
+  if (!allowed(req, res, pid, "network.devices")) return;
+  const q = qs(req);
+  const vlan = q.get("vlan") ? Number(q.get("vlan")) : null;
+  if (vlan != null && !(Number.isInteger(vlan) && vlan >= 1 && vlan <= 4094)) throw new HttpError(400, "invalid_request", "vlan must be 1 to 4094");
+  const search = V.text(q.get("q"), { field: "search", max: 100 }) || "";
+  await NP.catchUp(pid);
+  json(res, 200, { clients: await NP.clients(pid, { vlan, q: search, active: q.get("all") !== "1" }) });
+}
+// GET /v1/properties/:propertyId/network/traffic?scope=total|vlan|link&key=&hours=24
+async function traffic(req, res, { propertyId: pid }) {
+  const q = qs(req);
+  const sc = V.oneOf(q.get("scope") || "total", ["total", "vlan", "link"], { field: "scope" });
+  if (!allowed(req, res, pid, sc === "link" ? "network.view" : "network.devices")) return;
+  const key = sc === "total" ? "all" : V.text(q.get("key"), { field: "key", max: 64, required: true, min: 1 });
+  const hours = Math.min(168, Math.max(1, Math.floor(Number(q.get("hours")) || 24)));
+  await NP.catchUp(pid);
+  json(res, 200, { scope: sc, key, hours, points: await NP.traffic(pid, sc, key, hours) });
+}
+
+// GET /v1/properties/:propertyId/network/collector
+async function collectorGet(req, res, { propertyId: pid }) {
+  if (!allowed(req, res, pid, "network.view")) return;
+  json(res, 200, { collector: NP.shape(await NP.row(pid), await NP.simulated(pid)) });
+}
+// POST /v1/properties/:propertyId/network/collector   { action: "password" | "remove" }
+//   password: makes a new collector password (shown once; the old one stops working at once)
+async function collectorSave(req, res, { propertyId: pid }, b) {
+  const auth = allowed(req, res, pid, "network.setup"); if (!auth) return;
+  const action = V.oneOf(b && b.action, ["password", "remove"], { field: "action" });
+  if (action === "remove") {
+    await NP.remove(pid);
+    await repo.audit(auth.sub, "network.collector_removed", { propertyId: pid });
+    publish(pid);
+    return json(res, 200, { collector: NP.shape(null, await NP.simulated(pid)) });
+  }
+  const had = !!(await NP.row(pid));
+  const password = await NP.createPassword(pid, auth.sub);
+  await repo.audit(auth.sub, had ? "network.collector_password_changed" : "network.collector_created", { propertyId: pid });
+  publish(pid);
+  json(res, 200, { collector: NP.shape(await NP.row(pid), false), password });
+}
+
+// POST /v1/network/collector/:propertyId/report   signed by the property's collector (x-maiki-timestamp, x-maiki-signature)
+async function report(req, res, { propertyId: pid }, b, rawBody) {
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(pid)) throw new HttpError(404, "not_found");
+  const hit = rl.hit(`network-report:${pid}`, 30, 60000);
+  if (!hit.allowed) throw new HttpError(429, "rate_limited", "too many reports");
+  const out = await tenant.system(async () => {
+    const why = await NP.checkReport(pid, req.headers["x-maiki-timestamp"], req.headers["x-maiki-signature"], rawBody || "");
+    if (why) {
+      await repo.audit("system", "network.report_refused", { propertyId: pid, reason: why });
+      throw new HttpError(401, "unauthorized", "report not accepted");
+    }
+    try { return await NP.report(pid, b || {}, (b && b.version) || ""); } catch (e) {
+      if (!(e instanceof NP.Bad)) throw e;
+      await db.run("UPDATE net_collectors SET last_error = ? WHERE property_id = ?", [e.message.slice(0, 200), pid]);
+      throw new HttpError(400, "invalid_request", e.message);
+    }
+  });
+  publish(pid);
+  json(res, 200, { ok: true, ...out });
+}
+
+module.exports = { overview, devices, vlans, clients, traffic, collectorGet, collectorSave, report };

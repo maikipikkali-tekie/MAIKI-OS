@@ -382,10 +382,11 @@ function buildDay(ctx, channel, ymd) {
   const gaps = [];
   for (const f of fixed) { if (f.start > t) gaps.push([t, f.start]); t = Math.max(t, f.end); }
   if (t < end) gaps.push([t, end]);
+  // a safety stop only: a day of the shortest pictures (3 s) is 28 800 entries plus advert breaks, so this must sit above that
   let i = 0;
   for (const [g0, g1] of gaps) {
     t = g0;
-    while (loop.length && t < g1 && i++ < 5000) {
+    while (loop.length && t < g1 && i++ < 40000) {
       const p = loop[idx++ % loop.length];
       const len = lengthMs(p.it, p.secs, channel);
       out.push(entryOf(p.it, t, Math.min(t + len, g1), "programme"));

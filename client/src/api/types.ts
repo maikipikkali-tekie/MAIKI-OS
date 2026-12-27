@@ -74,7 +74,7 @@ export type Permission =
   | "tickets.raise" | "tickets.view_property" | "tickets.manage_property" | "tickets.urgent"
   | "rooms.view" | "rooms.front_office" | "rooms.mark_clean" | "rooms.maintenance" | "guests.codes"
   | "facilities.view" | "facilities.cleaning" | "facilities.manage" | "maintenance.view" | "maintenance.create" | "maintenance.assign" | "maintenance.resolve"
-  | "network.view" | "network.failover" | "payments.view" | "payments.invoice"
+  | "network.view" | "network.failover" | "network.devices" | "network.setup" | "payments.view" | "payments.invoice"
   | "property.setup" | "reports.view" | "energy.view" | "energy.control" | "energy.setup"
   | "media.view" | "media.manage" | "media.setup" | "vision.view" | "vision.events" | "vision.setup"
   | "audit.view" | "access.manage" | "users.manage" | "users.help" | "alerts.manage";
@@ -467,8 +467,28 @@ export interface IspLink {
   provider: string;
   label: string;
   is_primary: number | boolean;
-  latestReading: LinkReading;
+  /** null when there is no real reading yet (no collector at the property). */
+  latestReading: LinkReading | null;
 }
+
+// ---- network platform (switches, router, access points, VLANs, devices on the network)
+export interface NetCollector { configured: boolean; simulated: boolean; status: "online" | "offline" | "unknown"; reportedAt: string | null; version: string; lastError: string; updatedAt?: string }
+export type NetKind = "router" | "firewall" | "switch" | "ap" | "other";
+export interface NetPort { ifIndex: number; name: string; alias: string; up: boolean; speedMbps: number | null; vlan: number | null; uplink: boolean; neighbor: string;
+  /** the switch's own counters: in = received from the device */
+  inBps: number | null; outBps: number | null; inErrors: number | null; outErrors: number | null; clients: number }
+export interface NetDevice { id: string; key: string; name: string; kind: NetKind; address: string; description: string; uptimeS: number | null; status: "up" | "down"; lastError: string;
+  portsUp: number; portsTotal: number; firstSeenAt: string; lastSeenAt: string | null; downSince: string | null; ticketId: string | null; ports: NetPort[] }
+export interface NetVlan { id: number; name: string; clients: number; ports: number; downBps: number | null; upBps: number | null }
+export interface NetClient { mac: string; ip: string; hostname: string; vendor: string; randomised: boolean; vlan: number | null; deviceId: string | null; deviceName: string; deviceKind: NetKind | "";
+  ifIndex: number | null; portName: string; sharedPort: boolean; downBps: number | null; upBps: number | null; firstSeenAt: string; lastSeenAt: string; active: boolean }
+export interface NetOverview {
+  collector: NetCollector;
+  equipment: { total: number; up: number; down: number; byKind: Record<NetKind, number> };
+  down: { id: string; name: string; kind: NetKind; downSince: string | null; ticketId: string | null }[];
+  activeDevices: number; vlans: NetVlan[]; traffic: { downBps: number; upBps: number };
+}
+export interface NetPoint { at: string; downBps: number; upBps: number }
 
 /** Stored reading rows (snake_case, as the database returns them). */
 export interface LinkReadingRow {

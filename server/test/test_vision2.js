@@ -126,7 +126,9 @@ let srv;
   // ================= recordings and playback
   const now = Date.now();
   box.state.recordings.set("gate", [{ start: new Date(now - 3 * 3600000).toISOString(), duration: 1800 }, { start: new Date(now - 3600000).toISOString(), duration: 600 }]);
-  const day = new Date(now + 3 * 3600000).toISOString().slice(0, 10);
+  // the local (Nairobi, UTC+3) day the first recording was made on: just after midnight that is still yesterday
+  const firstRec = now - 3 * 3600000, TZ = 3 * 3600000;
+  const day = new Date(firstRec + TZ).toISOString().slice(0, 10);
   r = await call("GET", `/v1/vision/cameras/${gate.id}/recordings?day=${day}`, null, mgr);
   T("today's recordings from the box", r.s === 200 && r.j.spans.length >= 1 && r.j.retentionDays === 14 && r.j.recorded === true, JSON.stringify(r.j).slice(0, 300));
   r = await call("GET", `/v1/vision/cameras/${sim.id}/recordings?day=${day}`, null, mgr);

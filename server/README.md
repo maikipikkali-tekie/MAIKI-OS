@@ -8,9 +8,9 @@ Run commands from the repository root (see the root README). From this folder:
 ```
 npm start          # API on http://localhost:4000 (and the built web apps, if client/dist exists)
 npm run dev        # API in demo mode with sample tickets
-npm test           # 1824 API checks on throwaway databases (SQLite)
+npm test           # 1933 API checks on throwaway databases (SQLite)
 npm run test:pg    # the same checks on a real PostgreSQL server
-npm run test:ui    # 273 browser checks (build the client first; needs Playwright + Chromium)
+npm run test:ui    # 285 browser checks (build the client first; needs Playwright + Chromium)
 npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (build the client first)
 ```
 `MAIKI_DEV_LOGIN=1` lets anyone sign in with just a user ID. Demos and tests only, never on a real server.
@@ -29,7 +29,7 @@ npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (b
 | `PORT` | HTTP port | 4000 |
 | `DB_DRIVER` / `DATABASE_URL` / `SQLITE_PATH` | `sqlite` (default) or `postgres` | sqlite, `db/maiki.db` |
 | `MAIKI_SESSION_SECRET` | signs sessions; set it or everyone is signed out on restart | random per boot |
-| `MAIKI_MASTER_KEY` | encrypts MFA secrets and staff phone numbers at rest (32+ random characters). Keep OUT of the database and backups | dev key file |
+| `MAIKI_MASTER_KEY` | encrypts MFA secrets, staff phone numbers and guest/resident details at rest (32+ random characters). Keep OUT of the database and backups | dev key file |
 | `MAIKI_SEED_PASSWORD` | initial password for seeded users | random, printed once |
 | `MAIKI_MFA_ROLES` | roles that must use MFA | manager,admin,technician |
 | `MAIKI_MAX_FAILED_LOGINS` / `MAIKI_LOCKOUT_MINUTES` | lockout | 5 / 15 |
@@ -76,6 +76,11 @@ npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (b
 | `NODE_ENV` | `production` on a real server: it then refuses to start with demo sign-in on, a missing or short `MAIKI_SESSION_SECRET` / `MAIKI_MASTER_KEY`, SQLite, or `MAIKI_SEED=demo` | |
 | `MAIKI_SEED` | what a new, empty database is filled with: `demo` (Kilimani Residence, its people, rooms, tickets, energy kit, channels, cameras) or `clean` (only the platform admin `u_admin`, the support teams and SLA deadlines) | `clean` in production, else `demo` |
 | `MAIKI_RECORDING_STALE_MIN` | a camera on the site relay set to record all the time with nothing new for this long gets a "not recording" event and a ticket | 10 |
+| `MAIKI_NET_SIMULATOR` | `0` turns off the simulated network a development machine shows for a property with no network collector (never on in production) | on outside production |
+| `MAIKI_NET_DOWN_TICKET_MIN` / `MAIKI_NET_SILENT_MIN` | minutes before a ticket for equipment that stopped answering / a collector that went quiet | `5` / `15` |
+| `MAIKI_NET_ACTIVE_MIN` | a device counts as on the network if seen in this many minutes | `10` |
+| `MAIKI_NET_TRAFFIC_DAYS` | days of network traffic history kept (devices unseen for 30 days are dropped) | `7` |
+| `MAIKI_NET_SWEEP_MS` / `MAIKI_FAILOVER_SWEEP_MS` | how often the network tickets / automatic failover checks run | `60000` / `30000` |
 | `MAIKI_MODULES_OFF` | pause whole modules, e.g. `media,vision` (also `energy`): no permissions, routes (404), pages, demo data or background work; their data stays for when they are switched back on | none |
 | `MAIKI_TRUST_PROXY` | `1` behind a reverse proxy on the private network (Caddy in another container): its `X-Forwarded-For` gives the visitor's address, and the proxy itself is not held to the per-address connection cap. A public address is never trusted | off (this machine only) |
 | `MAIKI_SQLITE_BUSY_MS` | how long SQLite waits for a busy database before giving up | 3000 |
@@ -100,6 +105,16 @@ npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (b
 - **Network (Maiki Connect)**: links with their latest reading, `GET …/network/links/:id/readings?limit=` (up to 48, oldest first;
   simulated probes only top up missing history, so viewing never grows the table), failover history with who switched (by name),
   manual failover for managers/admins of that property. Network data is for the property's staff only.
+  Readings come from the property's network collector; with none installed, production shows "not measured yet" and automatic
+  failover waits (it only acts on stored readings under 5 minutes old). Only a development machine simulates readings.
+- **Network platform** (`lib/netplatform.js`, `routes/netplatform.js`): the on-site collector (`deploy/network-collector`) reads every
+  switch, router and access point over SNMP (any brand) and reports once a minute to `POST /v1/network/collector/:propertyId/report`.
+  `GET …/network/overview` (equipment answering, devices on the network, traffic now, VLANs), `…/devices` (equipment with every port:
+  state, speed, VLAN, rates, errors, uplinks), `…/vlans`, `…/clients?vlan=&q=&all=1` (each device: IP, MAC, maker, VLAN, the switch
+  port or access point it is on, its own rates when it has a port to itself), `…/traffic?scope=total|vlan|link&key=&hours=` (up to 7
+  days, about 300 points), `…/collector`, and `POST …/network/collector` `{action:"password"|"remove"}` (admin, step-up, audited; the
+  password is shown once). Permissions: `network.view` (summary, links), `network.devices` (managers, technicians), `network.setup` (admin).
+  Equipment that stops answering is shown at once and gets a ticket after 5 minutes; a collector quiet for 15 minutes gets one too.
 - **People**: `GET/POST /v1/admin/users`, `POST /v1/admin/users/:id` (name, role, property, phone), `…/disable`, `…/enable`
   (admins only, `users.manage`). A new account gets a temporary password shown once and must change it at first sign-in.
 - **Teams**: `GET /v1/admin/teams`, `POST /v1/admin/teams/:teamId/members` `{ userId, lead? }`, `POST /v1/admin/teams/:teamId/members/:userId/delete`
@@ -279,6 +294,15 @@ npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (b
   stored AES-256-GCM sealed with `MAIKI_MASTER_KEY`, like authenticator secrets, and opened only to send a text or to show a masked
   `+254••••678`. Numbers stored before this are sealed at the next start. A copied database or backup gives no one's number away; under a
   different key a number reads as "no number" (alerts are skipped), never as an error.
+- **Guest and resident details sealed at rest** (`lib/pii.js`): resident names, phone numbers and email addresses
+  (`residents`) and the name on each stay (`room_stays.resident`) are sealed with `MAIKI_MASTER_KEY`. Search and sorting by
+  name happen in the app after opening. Details stored before this are sealed at startup; under another key they read as
+  unknown (null), never as an error. References and programmes stay plain (they are how records are matched).
+- **Network collector reports signed** (`routes/netplatform.js`): each report carries an HMAC-SHA256 of `timestamp.body` with the
+  collector's own password (24 random bytes, stored sealed with `MAIKI_MASTER_KEY`, shown once), a 5-minute freshness window and a
+  replay refusal; at most 30 a minute, 4 MB. Every field is checked and bounded (MACs, IPs, VLAN 1–4094, rates up to 400 Gbit/s);
+  refused reports are audited as `network.report_refused` with the reason. Equipment SNMP passwords stay on the property's box and
+  never reach Maiki. Rotating or removing the password stops the old one at once.
 - **security.txt** (RFC 9116) at `/.well-known/security.txt` and `/security.txt`: contact from `MAIKI_SECURITY_CONTACT` (or `security@` +
   `MAIKI_DOMAIN`), a 180-day expiry, languages and its canonical address. Not published at all without a real contact.
 - **Payment callback log**: indexed by payload hash and time, and pruned hourly after `MAIKI_WEBHOOK_LOG_DAYS` (30) days, far beyond the

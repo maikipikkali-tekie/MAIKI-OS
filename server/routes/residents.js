@@ -6,6 +6,7 @@ const scope = require("../lib/scope");
 const { id } = require("../lib/ids");
 const { HttpError } = require("../lib/errors");
 const V = require("../lib/validate");
+const pii = require("../lib/pii");
 
 const invalid = msg => { throw new HttpError(400,"invalid_request",msg); };
 function endpoint(fn,permission="rooms.front_office") {
@@ -41,16 +42,17 @@ const list=endpoint(async (pid,auth,body,params,q)=>{
   const search=V.text(q.get("q"),{field:"search",max:100});
   const offset=Number(q.get("offset")||0);
   if (!Number.isSafeInteger(offset)||offset<0) invalid("Invalid offset");
-  const filter="property_id=? AND (LOWER(name) LIKE LOWER(?) OR LOWER(reference) LIKE LOWER(?))";
-  const args=[pid,"%"+search+"%","%"+search+"%"];
-  const rows=await db.all("SELECT id,name,reference,programme FROM residents WHERE "+filter+" ORDER BY name,reference LIMIT 50 OFFSET ?",[...args,offset]);
-  const count=await db.get("SELECT COUNT(*) AS n FROM residents WHERE "+filter,args);
+  // Names are sealed (lib/pii.js), so search and sort happen here after opening them.
+  const needle=(search||"").toLowerCase();
+  const all=(await db.all("SELECT id,name,reference,programme FROM residents WHERE property_id=?",[pid])).map(pii.openResident)
+    .filter(r=>pii.has(r.name,needle)||pii.has(r.reference,needle))
+    .sort((a,b)=>String(a.name??"").localeCompare(String(b.name??""))||a.reference.localeCompare(b.reference));
   const terms=await db.all("SELECT * FROM academic_terms WHERE property_id=? ORDER BY starts_at DESC",[pid]);
-  return {rows,terms,total:Number(count.n)};
+  return {rows:all.slice(offset,offset+50),terms,total:all.length};
 });
 
 const detail=endpoint(async (pid,auth,body,{residentId})=>{
-  const resident=await db.get("SELECT * FROM residents WHERE id=? AND property_id=?",[residentId,pid]);
+  const resident=pii.openResident(await db.get("SELECT * FROM residents WHERE id=? AND property_id=?",[residentId,pid]));
   if (!resident) throw new HttpError(404,"not_found");
   const stays=await db.all(`SELECT s.id,s.status,s.arrival_at,s.checked_in_at,s.departure_at,s.checked_out_at,r.number,t.name AS term
     FROM room_stays s JOIN rooms r ON r.id=s.room_id LEFT JOIN academic_terms t ON t.id=s.term_id
@@ -85,7 +87,7 @@ const intake=endpoint(async (pid,auth,body)=>{
     for (const p of review) {
       const rid=id("resident");
       await db.run("INSERT INTO residents(id,property_id,reference,name,phone,email,programme,created_at) VALUES(?,?,?,?,?,?,?,?)",
-        [rid,pid,p.reference,p.name,p.phone,p.email,p.programme,new Date().toISOString()]);
+        [rid,pid,p.reference,pii.seal(p.name),pii.seal(p.phone),pii.seal(p.email),p.programme,new Date().toISOString()]);
       added.push(rid);
     }
     return added;
@@ -98,7 +100,7 @@ const update=endpoint(async (pid,auth,body,{residentId})=>{
   const p=profile(body);
   if (!Number.isInteger(body.revision)) invalid("Missing revision");
   const result=await db.run("UPDATE residents SET name=?,phone=?,email=?,programme=?,revision=revision+1 WHERE property_id=? AND id=? AND reference=? AND revision=?",
-    [p.name,p.phone,p.email,p.programme,pid,residentId,p.reference,body.revision]);
+    [pii.seal(p.name),pii.seal(p.phone),pii.seal(p.email),p.programme,pid,residentId,p.reference,body.revision]);
   if (!result.changes) throw new HttpError(409,"changed","Profile changed. Reopen it to review.");
   await repo.audit(auth.sub,"resident.updated",{propertyId:pid,residentId});
   return {ok:true};
@@ -128,9 +130,9 @@ const allocate=endpoint(async(pid,actor,body)=>{
 const queue=endpoint(async(pid,actor,body)=>{
   const now=new Date().toISOString();
   if(!body?.action){
-    return {rows:await db.all(`SELECT q.*,r.name,r.reference,t.name AS semester FROM allocation_queue q
+    return {rows:(await db.all(`SELECT q.*,r.name,r.reference,t.name AS semester FROM allocation_queue q
       JOIN residents r ON q.resident_id=r.id JOIN academic_terms t ON q.term_id=t.id
-      WHERE q.property_id=? AND t.ends_at>? ORDER BY q.created_at,r.reference`,[pid,now])};
+      WHERE q.property_id=? AND t.ends_at>? ORDER BY q.created_at,r.reference`,[pid,now])).map(pii.openResident)};
   }
   const action=V.oneOf(body.action,["join","withdraw"],{field:"action"});
   const resident=V.text(body.residentId,{required:true,field:"resident",max:100});

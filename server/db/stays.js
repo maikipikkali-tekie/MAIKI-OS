@@ -8,9 +8,11 @@ const conflict = message => { throw new HttpError(409, "stay_conflict", message)
 const invalid = message => { throw new HttpError(400, "invalid_request", message); };
 const planned = s => s.status === "confirmed" || s.status === "waiting";
 const live = s => s.status === "in_house";
-const active = roomId => db.get("SELECT * FROM room_stays WHERE room_id = ? AND status = 'in_house'", [roomId]);
+// Stays come back with the guest's name opened (it is stored sealed: lib/pii.js).
+const pii = require("../lib/pii");
+const active = async roomId => pii.openStay(await db.get("SELECT * FROM room_stays WHERE room_id = ? AND status = 'in_house'", [roomId]));
 const lock = roomId => db.get("SELECT * FROM rooms WHERE id = ?" + (db.driver === "postgres" ? " FOR UPDATE" : ""), [roomId]);
-const list = roomId => db.all("SELECT * FROM room_stays WHERE room_id = ? AND status IN ('confirmed','waiting','in_house') ORDER BY arrival_at, id", [roomId]);
+const list = async roomId => (await db.all("SELECT * FROM room_stays WHERE room_id = ? AND status IN ('confirmed','waiting','in_house') ORDER BY arrival_at, id", [roomId])).map(pii.openStay);
 function date(value) {
   if (typeof value !== "string" || !/T.*(Z|[+-]\d\d:\d\d)$/.test(value) || !Number.isFinite(Date.parse(value))) invalid("Choose a valid date and time with a time zone");
   return new Date(value).toISOString();
@@ -42,7 +44,7 @@ async function insert(room, actor, body, status, start, end, now, termId=null) {
   const name = person ? person.name : body.resident == null ? null : V.text(body.resident, { field: "resident", required: true, max: 100 });
   const ref = id("stay");
   await db.run("INSERT INTO room_stays (id,property_id,room_id,resident,guests,status,arrival_at,departure_at,checked_in_at,rate_kes,created_by,created_at,resident_id,term_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-    [ref,room.property_id,room.id,name,guests,status,start,end,status === "in_house" ? now : null,type?.nightly_rate_kes ?? null,actor.sub,now,person?.id??null,termId]);
+    [ref,room.property_id,room.id,pii.seal(name),guests,status,start,end,status === "in_house" ? now : null,type?.nightly_rate_kes ?? null,actor.sub,now,person?.id??null,termId]);
   return ref;
 }
 async function sync(roomId) {
@@ -69,7 +71,7 @@ async function change(room, actor, body, now) {
   if (action==="link_resident") {
     if (!stayId || !selected || selected.resident_id) conflict("Choose an unlinked stay");
     const person=await checkResident(room,body.residentId,selected.checked_in_at||selected.arrival_at,selected.departure_at,ref,live(selected));
-    await db.run("UPDATE room_stays SET resident_id=?,resident=? WHERE id=?",[person.id,person.name,ref]);
+    await db.run("UPDATE room_stays SET resident_id=?,resident=? WHERE id=?",[person.id,pii.seal(person.name),ref]);
   } else if (action === "book") {
     if (term && !body.residentId) invalid("Select a resident for this semester");
     const start = term ? (term.starts_at>now ? term.starts_at : now) : date(body.arrivalAt);

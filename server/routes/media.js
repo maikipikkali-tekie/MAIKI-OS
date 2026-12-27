@@ -687,8 +687,9 @@ async function tvState(req, res) {
 }
 // GET /v1/tv/channels/:id/schedule   the running order around now, with a playable link for each item
 async function firstName(stay) {
-  let name = stay.resident || "";
-  if (!name && stay.resident_id) { const r = await db.get("SELECT name FROM residents WHERE id = ?", [stay.resident_id]); name = r ? r.name : ""; }
+  const pii = require("../lib/pii"); // names are stored sealed
+  let name = pii.open(stay.resident) || "";
+  if (!name && stay.resident_id) { const r = await db.get("SELECT name FROM residents WHERE id = ?", [stay.resident_id]); name = r ? pii.open(r.name) || "" : ""; }
   const first = String(name).replace(/[\u0000-\u001f\u007f<>]/g, " ").trim().split(/\s+/)[0] || "";
   return first ? first.slice(0, 30) : null;
 }

@@ -1,0 +1,69 @@
+# Maiki network collector
+
+A small program for the property's own box (the on-site Linux machine, inside the property's network). Every
+minute it reads the switches, router and access points over SNMP, times the internet links, and sends what it
+measured to Maiki, signed with the collector password. It only reads the network. It changes nothing on the equipment.
+
+It works with any brand that speaks standard SNMP: Huawei, MikroTik, TP-Link, Cisco, Ubiquiti, Ruckus, HPE Aruba and others. It reads:
+
+| What | From (standard MIB) |
+|---|---|
+| Name, model, uptime | SNMPv2-MIB |
+| Every port: up/down, speed, label, traffic, errors | IF-MIB (64-bit counters) |
+| VLAN names and each port's VLAN | Q-BRIDGE-MIB |
+| Which device (MAC address) is behind which port | Q-BRIDGE-MIB, or BRIDGE-MIB on simpler switches |
+| Each device's IP address | IP-MIB on the router (its ARP table) |
+| Which ports lead to other equipment (uplinks) | LLDP-MIB |
+
+Traffic per second is worked out on the box from two readings a minute apart. The first report after a start
+carries no rates. Rates appear from the second report.
+
+## Install (about 15 minutes)
+
+1. **On each switch, router and access point**, switch on SNMP read-only and allow only the box's address.
+   Use SNMPv3 with a password and encryption (authPriv, SHA + AES) wherever the equipment has it. Use v2c with a
+   long random community only where it has no v3. Never use the communities "public" or "private". Switch on LLDP
+   too, so uplinks are found.
+2. **In the Maiki portal**, open Network, then Collector, and choose "Set up the collector". Copy the password it
+   shows. It is shown only once.
+3. **On the box** (Debian or Ubuntu, Node 18 or newer):
+   ```sh
+   sudo apt install nodejs npm ieee-data          # ieee-data gives device makers' names
+   sudo useradd --system --no-create-home maiki-net
+   sudo mkdir -p /opt/maiki-network-collector /etc/maiki
+   sudo cp collector.js package.json maiki-network.service /opt/maiki-network-collector/
+   cd /opt/maiki-network-collector && sudo npm install --omit=dev
+   sudo cp network.example.json /etc/maiki/network.json      # then edit it, see below
+   sudo sh -c 'umask 077; cat > /etc/maiki/network-password'  # paste the password, Enter, then Ctrl-D
+   sudo chown maiki-net /etc/maiki/network-password /etc/maiki/network.json
+   sudo chmod 600 /etc/maiki/network-password /etc/maiki/network.json
+   ```
+4. **Try one round** without sending anything:
+   `sudo -u maiki-net MAIKI_NETWORK_CONFIG=/etc/maiki/network.json node collector.js --once --print`.
+   Check that every piece of equipment shows `"up": true`.
+5. **Start it**: `sudo cp maiki-network.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now maiki-network`.
+   Within two minutes the portal shows "Collector reporting". Logs: `journalctl -u maiki-network -f`.
+
+## Settings (`/etc/maiki/network.json`)
+
+| Key | What it is |
+|---|---|
+| `maikiUrl` | The Maiki address, e.g. `https://maiki.example.com` |
+| `property` | The property's id. The example settings on the Collector tab have it filled in |
+| `passwordFile` | Where the collector password is (default `/etc/maiki/network-password`) |
+| `intervalSec` | Seconds between reports (default 60, at least 30) |
+| `devices[]` | One entry per piece of equipment: `key` (short, unique, never change it), `name`, `kind` (`router`, `switch`, `ap`, `firewall`, `other`), `address`, `snmp` |
+| `snmp` | v3: `version: "3"`, `user`, `authProtocol` (`sha`, `sha256`, `md5`), `authKey`, `privProtocol` (`aes`, `aes256b`, `des`), `privKey`. v2c: `version: "2c"`, `community`. Optional `port`, `timeoutMs` |
+| `devices[].arp` | `true` to also read the IP address table of a switch that routes (layer-3 switches) |
+| `links[]` | One entry per internet line: `linkId` (the Collector tab's example settings list each line's id), `target` (host:port to time, default `1.1.1.1:443`), `localAddress` (the box's address on that line, so each line is timed on its own), `device` and `port` (the router port that line plugs into, for its traffic) |
+| `names` | Names for devices by IP address, e.g. `{ "192.168.1.20": "Reception PC" }` |
+| `reverseDns` | `false` to skip looking up device names in the local DNS |
+
+Equipment passwords stay in this file on the box. They are never sent to Maiki.
+
+## What it can and cannot see
+
+- A device plugged straight into a switch port gets its own download and upload figures.
+- Devices on Wi-Fi share their access point's port, so only the access point's total is measured. The device is still listed, with its VLAN and access point.
+- Phones and laptops often use a private (random) MAC address. They are listed, marked "private address", and the maker is unknown.
+- If a piece of equipment stops answering, Maiki shows it as "not answering" at once and raises a ticket after 5 minutes. If the collector itself goes quiet for 15 minutes, Maiki raises a ticket too.

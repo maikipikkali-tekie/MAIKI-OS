@@ -25,8 +25,8 @@ function endpoint(handler) {
 }
 const balance=(entries,positive,negative)=>entries.reduce((n,e)=>n+(e.kind===positive?1:e.kind===negative?-1:0)*f.cents(e.amount),0);
 async function account(pid,stayId){
-  const stay=await db.get(`SELECT s.*,r.number,t.name AS term FROM room_stays s JOIN rooms r ON r.id=s.room_id
-    LEFT JOIN academic_terms t ON t.id=s.term_id WHERE s.id=? AND s.property_id=? AND s.status IN ('in_house','departed')`,[stayId,pid]);
+  const stay=require("../lib/pii").openStay(await db.get(`SELECT s.*,r.number,t.name AS term FROM room_stays s JOIN rooms r ON r.id=s.room_id
+    LEFT JOIN academic_terms t ON t.id=s.term_id WHERE s.id=? AND s.property_id=? AND s.status IN ('in_house','departed')`,[stayId,pid]));
   if(!stay)throw new HttpError(404,"not_found");
   const invoices=await db.all("SELECT id,description,status,amount,received,category,billing_key FROM invoices WHERE property_id=? AND stay_id=? ORDER BY created_at DESC",[pid,stayId]);
   const entries=await db.all("SELECT * FROM stay_entries WHERE property_id=? AND stay_id=? ORDER BY created_at DESC",[pid,stayId]);
@@ -36,11 +36,12 @@ async function account(pid,stayId){
 const read=endpoint(async(pid,auth,body,q)=>{
   if(!can(auth,"rooms.front_office")) forbidden();
   if(q.get("stay")) return account(pid,q.get("stay"));
-  const key="%"+V.text(q.get("q"),{field:"query",max:100})+"%";
-  const rows=await db.all(`SELECT s.id,s.resident,s.status,r.number,s.billing_mode FROM room_stays s JOIN rooms r ON r.id=s.room_id
-    WHERE s.property_id=? AND s.status IN ('in_house','departed') AND
-    (LOWER(s.id) LIKE LOWER(?) OR LOWER(s.resident) LIKE LOWER(?) OR LOWER(r.number) LIKE LOWER(?))
-    ORDER BY s.created_at DESC LIMIT 60`,[pid,key,key,key]);
+  // Guest names are sealed (lib/pii.js): the search runs here over the latest stays, after opening them.
+  const pii=require("../lib/pii");
+  const key=(V.text(q.get("q"),{field:"query",max:100})||"").toLowerCase();
+  const rows=(await db.all(`SELECT s.id,s.resident,s.status,r.number,s.billing_mode FROM room_stays s JOIN rooms r ON r.id=s.room_id
+    WHERE s.property_id=? AND s.status IN ('in_house','departed') ORDER BY s.created_at DESC LIMIT 5000`,[pid]))
+    .map(pii.openStay).filter(s=>pii.has(s.id,key)||pii.has(s.resident,key)||pii.has(s.number,key)).slice(0,60);
   return {rows};
 });
 async function configure(pid,auth,body,a){

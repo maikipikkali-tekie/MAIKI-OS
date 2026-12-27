@@ -1,0 +1,34 @@
+# systemd unit for the Maiki network collector. Install:
+#   sudo cp maiki-network.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now maiki-network
+# Logs: journalctl -u maiki-network -f
+[Unit]
+Description=Maiki OS network collector (SNMP to Maiki)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=maiki-net
+Group=maiki-net
+WorkingDirectory=/opt/maiki-network-collector
+ExecStart=/usr/bin/node /opt/maiki-network-collector/collector.js
+Environment=MAIKI_NETWORK_CONFIG=/etc/maiki/network.json
+Restart=always
+RestartSec=15
+# it only reads the network and sends reports: nothing else
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=no
+ReadOnlyPaths=/etc/maiki
+
+[Install]
+WantedBy=multi-user.target

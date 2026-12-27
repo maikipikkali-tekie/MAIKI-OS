@@ -244,6 +244,19 @@ Their pages, permissions and background work come back, and nothing was lost mea
 
 Real cameras and room TVs sit on each property's own network, so plan a small on-site box per property for them, linked to this server over a VPN.
 
+## 10. Network collector (accurate network figures)
+Maiki shows a property's network (equipment, every device with its VLAN, traffic per port, VLAN and device, and the internet links)
+from a small collector on the property's own box. Until one is installed, the Network page says "not measured yet": a real server
+never makes network figures up, and automatic failover waits for real readings.
+1. In the portal as Platform Admin: **Network → Collector → Set up the collector**. Copy the password (shown once).
+2. On the property's box, follow [deploy/network-collector/README.md](deploy/network-collector/README.md): switch on SNMP read-only
+   (v3 where the equipment has it) for the box's address only, install the collector, put the password in
+   `/etc/maiki/network-password`, list the equipment in `/etc/maiki/network.json`, try `--once --print`, then start `maiki-network`.
+3. Within two minutes the Collector tab shows "Collector reporting". Equipment that stops answering gets a ticket after 5 minutes;
+   a collector quiet for 15 minutes gets one too (`journalctl -u maiki-network` on the box shows why).
+
+To change the password: **Make a new password**, then replace the file on the box and `sudo systemctl restart maiki-network`.
+
 ## Later, past about 5 properties
 - **Run two or more app copies:** share the sign-out cache, the rate limits and the live-update streams first, through Redis or PostgreSQL. Then run several copies behind a load balancer.
 - **Photos:** move them to object storage (S3-compatible).

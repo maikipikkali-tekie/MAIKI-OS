@@ -28,7 +28,7 @@ The terminal prints the links and a guest room code.
 | Open | Do this |
 |---|---|
 | http://localhost:5173 | Click **Amina (Property Manager)**. You land on the **Overview**: occupancy, open tickets, internet, arrivals, what needs attention, power now, a mini camera wall and what is on TV now on each channel. Press **Ctrl+K** to jump to any page or room. |
-| Network | **Maiki Connect**: each internet link's latency chart, failover history, and (as a manager) **Switch to** a backup link. |
+| Network | **Maiki Connect**: tabs for **Overview** (equipment answering, devices on the network, traffic now and over 24 hours, VLANs), **Equipment** (each router, switch and access point with its ports: state, VLAN, traffic, errors), **Devices** (every active device with its IP, MAC, VLAN and the port or access point it is on; search, VLAN filter, CSV), **VLANs** (devices and traffic per VLAN), **Internet** (each link's latency, failover history, and as a manager **Switch to** a backup link) and, for the Platform Admin, **Collector** (set up the on-site box that reads the equipment). On this PC a property with no collector shows a simulated network, marked as such. Front desk sees only Overview and Internet. |
 | Support | See the queue, open a ticket, assign it, change its priority. **What do P1 to P4 mean?** opens a key: P1 Critical (whole property or safety; reply 15 min, fix 4 h), P2 High (many guests or money), P3 Normal (one room or device), P4 Low (requests). Raising a ticket shows the same as cards with examples. |
 | Rooms | Every room's state at a glance: **occupied**, **booked**, **empty**, **being cleaned**, **under maintenance**. Click a state card to filter. Open room **109**: **Book…** it, **Check in**, **Check out**. Room **203** (TV offline) and **204** (Wi-Fi ticket) show device health and open tickets. Issue a **New guest code**. |
 | Facilities | Pool, gym, laundry (limited), restaurant and more. |
@@ -105,7 +105,7 @@ maiki-os/
 | Command | What it does |
 |---|---|
 | `npm run dev:reset` | wipe the local data and start fresh |
-| `npm test` | 1824 automated API checks |
+| `npm test` | 1933 automated API checks |
 | `npm run build` | build the web apps into `client/dist` |
 | `npm start` | build, then run like a real server: everything on http://localhost:4000 |
 | `npm run browsers`, then `npm run test:ui` | browser checks (installs Chromium once) |
@@ -127,7 +127,7 @@ technician and guest headers, and on the sign-in page). The choice is kept per b
 ## 7. Be aware
 - **Demo mode is for your computer only**: anyone can click a name and sign in. A real server follows [`DEPLOY.md`](DEPLOY.md): `NODE_ENV=production`, PostgreSQL and strong secrets. It refuses to start with demo sign-in on, and a new database starts clean (only the platform admin, no demo property). For the pilot, TV & media and CCTV are paused with `MAIKI_MODULES_OFF=media,vision`. To let testers reach the test VM over the internet, see "Test on the internet from the VM" there; if your own address gets blocked after failed sign-ins, see "Blocked?"; if the VM has no internet, see "VM has no internet?".
 - Room device status (lock, TV, Wi-Fi) is sample data until it's connected to the MikroTik and access points.
-- Payments (M-Pesa, Airtel) and network failover are simulated.
+- Payments (M-Pesa, Airtel) are simulated. The network (equipment, devices, VLANs, traffic and link readings) is simulated on this PC only, until a network collector is set up; a real server never makes network figures up and shows "not measured yet" instead.
 - **Energy readings are simulated** from each property's equipment, loads and rooms (sun, Nairobi rainy seasons, dust, mains outages) until the inverters and meters are connected. The first visit to Energy fills in 90 days of history, which takes a few seconds.
 - **The 8 demo cameras are simulated** (drawn pictures and made-up events) until real cameras are added under **Vision → Cameras**. Real cameras must be on the property's own network.
 - **TV & media plays MP4 (H.264) and WebM** files, plus JPEG/PNG/WebP pictures. MKV, AVI and MOV files are listed but must be converted to MP4 first (for example with HandBrake). The demo films in `server/media` are made by `node server/scripts/make-demo-media.js`.

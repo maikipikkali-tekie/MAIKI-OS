@@ -5,7 +5,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, getToken } from "../api/client";
 
-export type LiveType = "ticket" | "room" | "facility" | "inbox" | "energy" | "media" | "vision";
+export type LiveType = "ticket" | "room" | "facility" | "inbox" | "energy" | "media" | "vision" | "network";
 export interface LiveEvent {
   type: LiveType | "resync";
   propertyId?: string;
@@ -19,7 +19,7 @@ export interface LiveEvent {
 }
 type Listener = (e: LiveEvent) => void;
 
-const TYPES: LiveType[] = ["ticket", "room", "facility", "inbox", "energy", "media", "vision"];
+const TYPES: LiveType[] = ["ticket", "room", "facility", "inbox", "energy", "media", "vision", "network"];
 const listeners = new Set<Listener>();
 const statusListeners = new Set<(on: boolean) => void>();
 let source: EventSource | null = null;

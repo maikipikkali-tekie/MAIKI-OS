@@ -5,6 +5,7 @@ const { login, requireAuth } = require("./lib/auth");
 const repo = require("./db/repository");
 const payments = require("./routes/payments");
 const network = require("./routes/network");
+const netplatform = require("./routes/netplatform");
 const access = require("./routes/access");
 const users = require("./routes/users");
 const userstate = require("./lib/userstate");
@@ -122,6 +123,14 @@ const routes = [
   route("GET", "/v1/properties/:propertyId/network/links/:linkId/readings", network.linkReadings),
   route("POST", "/v1/properties/:propertyId/network/failover", network.failover),
   route("GET", "/v1/properties/:propertyId/network/failover-history", network.failoverHistory),
+  route("GET", "/v1/properties/:propertyId/network/overview", netplatform.overview),
+  route("GET", "/v1/properties/:propertyId/network/devices", netplatform.devices),
+  route("GET", "/v1/properties/:propertyId/network/vlans", netplatform.vlans),
+  route("GET", "/v1/properties/:propertyId/network/clients", netplatform.clients),
+  route("GET", "/v1/properties/:propertyId/network/traffic", netplatform.traffic),
+  route("GET", "/v1/properties/:propertyId/network/collector", netplatform.collectorGet),
+  route("POST", "/v1/properties/:propertyId/network/collector", netplatform.collectorSave),
+  route("POST", "/v1/network/collector/:propertyId/report", netplatform.report, { maxBody: 4 * 1024 * 1024 }),
   route("GET", "/v1/properties/:propertyId/energy", energy.overview),
   route("GET", "/v1/properties/:propertyId/energy/history", energy.history),
   route("GET", "/v1/properties/:propertyId/energy/days", energy.days),
@@ -577,6 +586,7 @@ async function start() {
   await threats.loadBlocks(); // addresses still under a block
   await userstate.load(); // live role / property / switched-off state for every account
   { const n = await require("./lib/notify").sealStoredPhones(); if (n) console.log(`[startup] sealed ${n} stored phone number(s) with the master key`); }
+  { const n = await require("./lib/tenant").system(() => require("./lib/pii").sealStored(require("./db/connection"))); if (n) console.log(`[startup] sealed ${n} stored guest and resident detail(s) with the master key`); }
   await require("./lib/auditchain").sealAfterUpgrade(migrated.includes("048_audit_seal")); // first start with the keyed audit seal
   await propnames.load(); // property names for ticket cards
   if (process.env.MAIKI_DEV_LOGIN === "1") console.warn("[auth] WARNING: MAIKI_DEV_LOGIN=1 lets anyone sign in with just a user ID. For local demos and tests ONLY.");
@@ -624,7 +634,10 @@ async function start() {
         if (links.length) await network.checkAutoFailover(id);
       } catch (e) { console.error("[failover-sweep]", id, e.message); }
     }
-  }, 30000);
+  }, Number(process.env.MAIKI_FAILOVER_SWEEP_MS || 30000));
+
+  // Network monitoring: tickets for equipment that stopped answering and collectors that went quiet; old history pruned.
+  setInterval(() => require("./lib/netplatform").sweepAll().catch((e) => console.error("[network-sweep]", e.message)), Number(process.env.MAIKI_NET_SWEEP_MS || 60000));
 
   server.listen(PORT, () => {
     console.log(`Maiki backend (DB-backed) listening on http://localhost:${PORT}`);

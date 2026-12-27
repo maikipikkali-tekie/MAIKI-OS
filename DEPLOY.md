@@ -348,6 +348,36 @@ For tests only: use made-up guest names and phone numbers. It is online only whi
 
 `bash ~/maiki-os/deploy/go-online.sh --off` takes it off the internet.
 
+**Site down after the VM restarts?** (`docker ps` shows `deploy-caddy-1` as `Created`, not `Up`, and its log says
+"failed to bind host port 0.0.0.0:443/tcp: address already in use".) Funnel listens on port 443 on the VM's Tailscale
+address and passes the public site to Caddy on `127.0.0.1:8088`. Caddy normally takes 443 on every address, so whichever
+of the two starts second fails. After a restart that is often Caddy, which takes the public site down too. Fix it once:
+make Caddy take 80 and 443 only on the VM's own addresses and leave the Tailscale address to Funnel.
+1. In the VM, list its addresses: `ip -4 addr show | grep -oE "inet [0-9.]+"`. Keep `127.0.0.1` and the LAN ones
+   (such as `192.168.200.10`). Leave out the Tailscale one (`100.…`) and Docker's (`172.…`).
+2. Create `~/maiki-os/deploy/docker-compose.override.yml`, with one set of three lines for each address you kept:
+   ```yaml
+   # This machine only. Caddy takes 80/443 on these addresses; Tailscale Funnel keeps 443 on the Tailscale address.
+   services:
+     caddy:
+       ports: !override
+         - "127.0.0.1:80:80"
+         - "127.0.0.1:443:443"
+         - "127.0.0.1:443:443/udp"
+         - "192.168.200.10:80:80"
+         - "192.168.200.10:443:443"
+         - "192.168.200.10:443:443/udp"
+         - "127.0.0.1:8088:8088"      # keep this line: Funnel reaches the site through it
+   ```
+   Docker Compose reads this file by itself next to `docker-compose.yml`. Copying a new package over the project
+   leaves it alone, because the package does not contain it.
+3. In `~/maiki-os/deploy`, start Caddy again:
+   `docker compose --env-file .env.production --profile local-db up -d --no-deps caddy`, then
+   `curl -sk --resolve maiki.internal:443:127.0.0.1 https://maiki.internal/v1/health` must answer `"status":"ok"`.
+
+If the VM's LAN address changes, add the new one to the file, or `maiki.internal` stops answering on the home network.
+Deleting the file goes back to the normal setup.
+
 **VM has no internet?** (`go-online.sh` says Tailscale is `NoState`, its log says "network is unreachable" or "context
 deadline exceeded".) Usually another Hyper-V network on Windows uses the same range as the home network, so the
 VM's answers never come back. Fix it once, and the VM also gets a fixed address, **192.168.200.10**:

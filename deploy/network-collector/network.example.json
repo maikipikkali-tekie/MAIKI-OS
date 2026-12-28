@@ -12,6 +12,8 @@
     { "key": "core-switch", "name": "Core switch", "kind": "switch", "address": "192.168.1.2",
       "snmp": { "version": "3", "user": "maiki", "authKey": "AUTH_PASSWORD", "privKey": "PRIVACY_PASSWORD" } },
     { "key": "ap-floor-1", "name": "Access point, floor 1", "kind": "ap", "address": "192.168.1.11",
+      "snmp": { "version": "2c", "community": "READ_ONLY_COMMUNITY" } },
+    { "key": "old-switch", "name": "Store room switch", "kind": "switch", "address": "192.168.1.3", "neighbours": { "port1": "Core switch" },
       "snmp": { "version": "2c", "community": "READ_ONLY_COMMUNITY" } }
   ],
 

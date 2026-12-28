@@ -128,6 +128,9 @@ const routes = [
   route("GET", "/v1/properties/:propertyId/network/vlans", netplatform.vlans),
   route("GET", "/v1/properties/:propertyId/network/clients", netplatform.clients),
   route("GET", "/v1/properties/:propertyId/network/traffic", netplatform.traffic),
+  route("GET", "/v1/properties/:propertyId/network/topology", netplatform.topology),
+  route("GET", "/v1/properties/:propertyId/network/devices/:deviceId/health", netplatform.deviceHealth),
+  route("GET", "/v1/properties/:propertyId/network/devices/:deviceId/ports/:ifIndex/traffic", netplatform.portTraffic),
   route("GET", "/v1/properties/:propertyId/network/collector", netplatform.collectorGet),
   route("POST", "/v1/properties/:propertyId/network/collector", netplatform.collectorSave),
   route("POST", "/v1/network/collector/:propertyId/report", netplatform.report, { maxBody: 4 * 1024 * 1024 }),
@@ -351,7 +354,8 @@ function readBody(req, max = MAX_BODY) {
 // workspace (client/ -> client/dist) and served from here in production.
 const PUBLIC = path.resolve(process.env.MAIKI_CLIENT_DIST || path.join(__dirname, "..", "client", "dist"));
 const PAGES = { "/": "index.html", "/tech": "tech.html", "/guest": "guest.html", ...(modules.on("media") ? { "/tv": "tv.html" } : {}) };
-const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".webmanifest": "application/manifest+json", ".png": "image/png", ".ico": "image/x-icon" };
+const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".webmanifest": "application/manifest+json", ".png": "image/png", ".ico": "image/x-icon",
+  ".woff2": "font/woff2", ".woff": "font/woff" }; // the interface font (it used to 404, so pages fell back to a system font)
 function serveStatic(req, res, pathname) {
   if (PAGES[pathname] && !fs.existsSync(PUBLIC)) {
     res.setHeader("Content-Type", "text/plain; charset=utf-8"); res.statusCode = 503;

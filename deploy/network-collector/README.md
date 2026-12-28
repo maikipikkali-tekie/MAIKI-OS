@@ -13,7 +13,8 @@ It works with any brand that speaks standard SNMP: Huawei, MikroTik, TP-Link, Ci
 | VLAN names and each port's VLAN | Q-BRIDGE-MIB |
 | Which device (MAC address) is behind which port | Q-BRIDGE-MIB, or BRIDGE-MIB on simpler switches |
 | Each device's IP address | IP-MIB on the router (its ARP table) |
-| Which ports lead to other equipment (uplinks) | LLDP-MIB |
+| Which ports lead to other equipment (uplinks), for the map | LLDP-MIB |
+| CPU load and memory in use | HOST-RESOURCES-MIB, where the equipment has it |
 
 Where a brand does it differently, the collector falls back by itself:
 
@@ -24,6 +25,7 @@ Where a brand does it differently, the collector falls back by itself:
 | Switches with one MAC table for all VLANs (shared learning) | The table's number is not the VLAN | Each device gets its port's VLAN |
 | Ubiquiti UniFi and EdgeSwitch | Standard MIBs. Access points don't share their Wi-Fi clients | Wireless devices show behind the switch port the access point is plugged into |
 | Huawei VRP | Standard MIBs, but the default view can hide tables | `--check` says which, and the command to open the view |
+| MikroTik RouterOS | Little or none of the bridge's MAC table over SNMP. Its own MIB has more | Neighbours (MNDP, LLDP and CDP in one table) with their names and addresses, the Wi-Fi clients of its radios and of CAPsMAN with signal strength and each device's own traffic, and temperature from its gauges |
 | Equipment that drops bulk requests | No answer to GETBULK | Reads one row at a time |
 
 Each device's brand is worked out from its description and the maker's number in `sysObjectID`. Maiki shows it on the
@@ -31,6 +33,27 @@ Equipment tab, with a note on any device that does not share something the platf
 
 Traffic per second is worked out on the box from two readings a minute apart. The first report after a start
 carries no rates. Rates appear from the second report.
+
+## MikroTik on migration day
+
+When the property moves onto a MikroTik (or already has one), the box can find it and write its setup for you:
+
+1. **Find it.** `node collector.js --discover` listens for a minute. Every MikroTik on the box's network announces
+   itself (MNDP), and each one is listed with its address, name, model, RouterOS version and MAC address.
+2. **Make its read-only access.** `MAIKI_NETWORK_CONFIG=/etc/maiki/network.json node collector.js --mikrotik-setup 192.168.88.1 --name "Core router" --kind router --save`
+   - It prints the RouterOS commands to paste into the MikroTik's terminal (Winbox: New Terminal, or SSH):
+     a read-only SNMP v3 user with SHA authentication and AES encryption, allowed only from the box's address;
+     SNMP on; neighbour discovery on the inside ports (the LAN interface list); and a firewall rule letting the box's SNMP in.
+     Nothing in them gives write access.
+   - With `--save` it adds the MikroTik to the settings file with the same freshly made keys. Run it again later and
+     it keeps those keys. Without `--save` it only prints.
+   - `--collector <address>` sets the box's address by hand (it is found by itself otherwise). `--routeros 6` for RouterOS 6.
+   - The keys are made on the box and stay on the box. They never go to Maiki.
+3. **Paste the commands** into the MikroTik, then check with `node collector.js --check`. If the default `public`
+   community is enabled, limit it or turn it off so only the new user can read.
+
+A MikroTik does not share which switch port each device is on. Keep the switches behind it in the settings too:
+the MikroTik gives the addresses, neighbours and Wi-Fi clients, and the switches give the ports.
 
 ## Install (about 15 minutes)
 
@@ -67,11 +90,12 @@ carries no rates. Rates appear from the second report.
 | `maikiUrl` | The Maiki address, e.g. `https://maiki.example.com` |
 | `property` | The property's id. The example settings on the Collector tab have it filled in |
 | `passwordFile` | Where the collector password is (default `/etc/maiki/network-password`) |
-| `intervalSec` | Seconds between reports (default 60, at least 30) |
+| `intervalSec` | Seconds between reports (default 60, at least 15; 15 to 30 makes the portal's live map follow closely) |
 | `devices[]` | One entry per piece of equipment: `key` (short, unique, never change it), `name`, `kind` (`router`, `switch`, `ap`, `firewall`, `other`), `address`, `snmp` |
 | `snmp` | v3: `version: "3"`, `user`, `authProtocol` (`sha`, `sha256`, `md5`), `authKey`, `privProtocol` (`aes`, `aes256b`, `des`), `privKey`. v2c: `version: "2c"`, `community`. Optional `port`, `timeoutMs` |
 | `devices[].arp` | `true` to also read the IP address table of a switch that routes (layer-3 switches) |
 | `devices[].uplinks` | Port names that lead to other equipment, for switches without LLDP or CDP, e.g. `["Gi1/0/48"]` |
+| `devices[].neighbours` | What a port leads to, by the other equipment's name, for equipment without LLDP or CDP, e.g. `{ "ether2": "Core switch" }`. The port counts as an uplink and the map draws the cable |
 | `devices[].vendor` | Set the brand by hand if it is not recognised |
 | `devices[].perVlanFdb` | `false` to stop reading a Cisco's MAC table per VLAN; `true` to do it on another brand that needs it |
 | `snmp.bulk` | `false` for equipment that drops bulk requests (found by itself too) |
@@ -84,7 +108,9 @@ Equipment passwords stay in this file on the box. They are never sent to Maiki.
 ## What it can and cannot see
 
 - A device plugged straight into a switch port gets its own download and upload figures.
-- Devices on Wi-Fi share their access point's port, so only the access point's total is measured. The device is still listed, with its VLAN and access point.
+- Devices on Wi-Fi share their access point's port, so only the access point's total is measured. The device is still listed, with its VLAN and access point. On MikroTik access points (local radios and CAPsMAN) each Wi-Fi device gets its own traffic and signal strength.
+- The map joins equipment by what each port says is behind it: the neighbour's address first, then its name. Equipment with no LLDP, CDP or MikroTik neighbours, and no `neighbours` in the settings, shows on the map's last row, not linked.
+- Health (CPU, memory) comes from HOST-RESOURCES-MIB. MikroTik, Linux-based equipment and many managed switches share it; Cisco IOS mostly does not. Temperature is read from MikroTik only.
 - A device's VLAN comes from the switch's MAC table where the switch keeps one per VLAN, otherwise from the port's VLAN. On a trunk port without per-VLAN tables, that is the trunk's native VLAN.
 - 32-bit counters (SNMP v1, older switches) wrap every 34 seconds at a full gigabit. On a port busier than about 500 Mbit/s a minute's traffic can be missed. The Equipment tab says so on that device.
 - Phones and laptops often use a private (random) MAC address. They are listed, marked "private address", and the maker is unknown.

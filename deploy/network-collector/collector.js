@@ -16,6 +16,11 @@
 //   no 64-bit counters (SNMP v1, older TP-Link and others): the 32-bit ones, with wrap-around counted
 //   one MAC table shared by all VLANs: each device gets its port's VLAN, not the table's number
 //   equipment that drops bulk requests: reads one row at a time
+//   MikroTik     neighbours from MIKROTIK-MIB (MNDP, LLDP and CDP all in one table), Wi-Fi clients of its access points
+//                (local radios and CAPsMAN) with signal strength and their own traffic, temperature from its gauges
+// Health on any brand that shares HOST-RESOURCES-MIB: CPU load and memory in use.
+// node collector.js --discover          lists the MikroTik devices on this network (they announce themselves, MNDP)
+// node collector.js --mikrotik-setup <address>   prints the RouterOS commands that let this box read a MikroTik
 // node collector.js --check  lists, per device, what it shares and how to turn on what it doesn't.
 // Traffic per second is worked out here from two readings of the counters a minute apart.
 //
@@ -33,7 +38,7 @@ const crypto = require("crypto");
 const http = require("http");
 const https = require("https");
 
-const VERSION = "1.1.0";
+const VERSION = "1.2.0";
 const O = {
   sysDescr: "1.3.6.1.2.1.1.1.0", sysObjectID: "1.3.6.1.2.1.1.2.0", sysUpTime: "1.3.6.1.2.1.1.3.0", sysName: "1.3.6.1.2.1.1.5.0",
   ifDescr: "1.3.6.1.2.1.2.2.1.2", ifType: "1.3.6.1.2.1.2.2.1.3", ifOperStatus: "1.3.6.1.2.1.2.2.1.8",
@@ -49,7 +54,18 @@ const O = {
   // Cisco IOS / IOS-XE, which mostly do not publish Q-BRIDGE-MIB
   vtpVlanState: "1.3.6.1.4.1.9.9.46.1.3.1.1.2", vtpVlanName: "1.3.6.1.4.1.9.9.46.1.3.1.1.4", vmVlan: "1.3.6.1.4.1.9.9.68.1.2.2.1.2",
   vlanTrunkPortNativeVlan: "1.3.6.1.4.1.9.9.46.1.6.1.1.5", vlanTrunkPortDynamicStatus: "1.3.6.1.4.1.9.9.46.1.6.1.1.14", cdpCacheDeviceId: "1.3.6.1.4.1.9.9.23.1.2.1.1.6",
+  cdpCacheAddressType: "1.3.6.1.4.1.9.9.23.1.2.1.1.3", cdpCacheAddress: "1.3.6.1.4.1.9.9.23.1.2.1.1.4",
+  // HOST-RESOURCES-MIB: CPU load per processor, and memory (the storage row whose type is hrStorageRam)
+  hrProcessorLoad: "1.3.6.1.2.1.25.3.3.1.2", hrStorageType: "1.3.6.1.2.1.25.2.3.1.2", hrStorageAllocationUnits: "1.3.6.1.2.1.25.2.3.1.4",
+  hrStorageSize: "1.3.6.1.2.1.25.2.3.1.5", hrStorageUsed: "1.3.6.1.2.1.25.2.3.1.6",
+  // MikroTik RouterOS (MIKROTIK-MIB)
+  mtxrNeighborIpAddress: "1.3.6.1.4.1.14988.1.1.11.1.1.2", mtxrNeighborIdentity: "1.3.6.1.4.1.14988.1.1.11.1.1.6", mtxrNeighborInterfaceID: "1.3.6.1.4.1.14988.1.1.11.1.1.8",
+  mtxrWlRtabStrength: "1.3.6.1.4.1.14988.1.1.1.2.1.3", mtxrWlRtabTxBytes: "1.3.6.1.4.1.14988.1.1.1.2.1.4", mtxrWlRtabRxBytes: "1.3.6.1.4.1.14988.1.1.1.2.1.5",
+  mtxrWlCMRtabTxBytes: "1.3.6.1.4.1.14988.1.1.1.5.1.4", mtxrWlCMRtabRxBytes: "1.3.6.1.4.1.14988.1.1.1.5.1.5", mtxrWlCMRtabRxStrength: "1.3.6.1.4.1.14988.1.1.1.5.1.11",
+  mtxrGaugeName: "1.3.6.1.4.1.14988.1.1.3.100.1.2", mtxrGaugeValue: "1.3.6.1.4.1.14988.1.1.3.100.1.3", mtxrGaugeUnit: "1.3.6.1.4.1.14988.1.1.3.100.1.4",
+  mtxrHlTemperature: "1.3.6.1.4.1.14988.1.1.3.10.0",
 };
+const HR_STORAGE_RAM = "1.3.6.1.2.1.25.2.1.2";
 const CISCO_RESERVED = (v) => v >= 1002 && v <= 1005; // the old FDDI / Token Ring VLANs every Cisco lists
 
 // ------------------------------------------------------------------ which brand: the description first, then the maker's number in sysObjectID
@@ -76,6 +92,7 @@ const macOf = (v) => {
   const h = String(v || "").toLowerCase().replace(/[^0-9a-f]/g, "");
   return h.length === 12 ? h.match(/../g).join(":") : null;
 };
+const ipOf = (v) => (Buffer.isBuffer(v) && v.length === 4 ? [...v].join(".") : net.isIPv4(String(v || "")) ? String(v) : "");
 const macFromOidParts = (parts) => (parts.length === 6 && parts.every((x) => x >= 0 && x <= 255) ? parts.map((b) => b.toString(16).padStart(2, "0")).join(":") : null);
 /** A real device's address: not empty, not multicast or broadcast (the lowest bit of the first byte). */
 const unicast = (mac) => !!mac && mac !== "00:00:00:00:00:00" && (parseInt(mac.slice(0, 2), 16) & 1) === 0;
@@ -130,9 +147,25 @@ function readDevice(dev, t, at, prev) {
     if (ifi == null && bridge.has(local)) ifi = bridge.get(local);
     if (ifi != null) lldpIf.set(ifi, who);
   }
+  const neighbourAddr = new Map(); // ifIndex -> the neighbour's IP address, where the device gives it
   for (const [idx, v] of t.cdpCacheDeviceId || []) { // index: ifIndex.deviceIndex
     const ifi = Number(String(idx).split(".")[0]);
-    if (Number.isFinite(ifi) && !lldpIf.has(ifi)) lldpIf.set(ifi, asText(v) || "neighbour");
+    if (!Number.isFinite(ifi) || lldpIf.has(ifi)) continue;
+    lldpIf.set(ifi, asText(v) || "neighbour");
+    const a = get("cdpCacheAddress", idx);
+    if (Buffer.isBuffer(a) && a.length === 4 && Number(asNum(get("cdpCacheAddressType", idx) ?? 1)) === 1) neighbourAddr.set(ifi, [...a].join("."));
+  }
+  // MikroTik: one table for everything its discovery heard (MNDP, LLDP, CDP), with the neighbour's own name and address
+  for (const [idx, v] of t.mtxrNeighborIdentity || []) {
+    const ifi = Number(asNum(get("mtxrNeighborInterfaceID", idx)));
+    if (!Number.isFinite(ifi) || lldpIf.has(ifi)) continue;
+    lldpIf.set(ifi, asText(v) || "neighbour");
+    const ip = ipOf(get("mtxrNeighborIpAddress", idx));
+    if (ip && ip !== "0.0.0.0") neighbourAddr.set(ifi, ip);
+  }
+  // the settings can name what a port leads to, for equipment that has no LLDP or CDP
+  for (const [portName, who] of Object.entries(dev.neighbours || {})) {
+    for (const [k, n] of names) if (n === portName || descrs.get(k) === portName) { lldpIf.set(k, String(who)); break; }
   }
   let counters32 = false;
   const indexes = new Set([...(t.ifOperStatus || new Map()).keys()].map(Number));
@@ -162,7 +195,7 @@ function readDevice(dev, t, at, prev) {
     if (inC != null && outC != null) prev.set(key, { at, in: inC, out: outC, bits });
     ports.push({ device: dev.key, ifIndex: ifi, name: asText(get("ifName", ifi)) || asText(get("ifDescr", ifi)) || `port ${ifi}`, alias: asText(get("ifAlias", ifi)),
       up: Number(asNum(get("ifOperStatus", ifi))) === 1, speedMbps, vlan: pvidByIf.get(ifi) || null,
-      uplink: lldpIf.has(ifi) || (dev.uplinks || []).includes(asText(get("ifName", ifi))), neighbor: lldpIf.get(ifi) || "",
+      uplink: lldpIf.has(ifi) || (dev.uplinks || []).includes(asText(get("ifName", ifi))), neighbor: lldpIf.get(ifi) || "", neighborAddr: neighbourAddr.get(ifi) || "",
       inBps, outBps, inErrors: get("ifInErrors", ifi) == null ? null : Number(asNum(get("ifInErrors", ifi))), outErrors: get("ifOutErrors", ifi) == null ? null : Number(asNum(get("ifOutErrors", ifi))) });
   }
   const portByIf = new Map(ports.map((p) => [p.ifIndex, p]));
@@ -234,6 +267,44 @@ function readDevice(dev, t, at, prev) {
     const ip = parts.slice(3, 7).join("."), mac = macOf(v);
     if (unicast(mac) && net.isIPv4(ip)) arp.push({ mac, ip });
   }
+  // MikroTik access points: each Wi-Fi client (index mac.ifIndex), its signal, and its own traffic from its byte counters
+  const wifi = new Map(); // mac -> { signalDbm, downBps, upBps }
+  const radio = (txT, rxT, sigT) => {
+    for (const [idx, tx] of t[txT] || []) {
+      const parts = String(idx).split(".").map(Number);
+      const mac = macFromOidParts(parts.slice(0, 6)), ifi = parts[6];
+      if (!unicast(mac) || !Number.isFinite(ifi)) continue;
+      const sig = get(sigT, idx), rx = get(rxT, idx);
+      const txC = big(tx), rxC = big(rx), key = `wl#${dev.key}#${mac}`, p = prev.get(key);
+      let downBps = null, upBps = null;
+      // the radio's "tx" is what it sent to the device: the device's download
+      if (p && txC != null && rxC != null && at > p.at && txC >= p.tx && rxC >= p.rx) {
+        const secs = (at - p.at) / 1000;
+        downBps = Math.round(Number((txC - p.tx) * 8n) / secs); upBps = Math.round(Number((rxC - p.rx) * 8n) / secs);
+      }
+      if (txC != null && rxC != null) prev.set(key, { at, tx: txC, rx: rxC });
+      const s = sig == null ? null : Number(asNum(sig)) > 2 ** 31 ? Number(asNum(sig)) - 2 ** 32 : Number(asNum(sig)); // a negative Integer32 read unsigned
+      wifi.set(mac, { signalDbm: s != null && s < 0 && s > -120 ? s : null, downBps, upBps });
+      sightings.push({ mac, vlan: pvidByIf.get(ifi) || null, device: dev.key, ifIndex: ifi, wireless: true });
+    }
+  };
+  radio("mtxrWlRtabTxBytes", "mtxrWlRtabRxBytes", "mtxrWlRtabStrength");
+  radio("mtxrWlCMRtabTxBytes", "mtxrWlCMRtabRxBytes", "mtxrWlCMRtabRxStrength");
+  // health: CPU load (the average over processors), memory in use, temperature
+  const health = { cpuPct: null, memPct: null, tempC: null };
+  const loads = [...(t.hrProcessorLoad || new Map()).values()].map((v) => Number(asNum(v))).filter((n) => n >= 0 && n <= 100);
+  if (loads.length) health.cpuPct = Math.round(loads.reduce((a, b) => a + b, 0) / loads.length);
+  for (const [idx, ty] of t.hrStorageType || []) {
+    if (String(ty).replace(/^\./, "") !== HR_STORAGE_RAM) continue;
+    const size = Number(asNum(get("hrStorageSize", idx))), used = Number(asNum(get("hrStorageUsed", idx)));
+    if (size > 0 && used >= 0) { health.memPct = Math.min(100, Math.round((used / size) * 100)); break; }
+  }
+  const gauges = [...(t.mtxrGaugeName || [])].map(([idx, n]) => ({ name: asText(n), value: Number(asNum(get("mtxrGaugeValue", idx))), unit: Number(asNum(get("mtxrGaugeUnit", idx))) }))
+    .filter((g) => g.unit === 1 && Number.isFinite(g.value) && /temp/i.test(g.name)); // unit 1: celsius
+  const g = gauges.find((x) => /cpu/i.test(x.name)) || gauges[0];
+  if (g) health.tempC = g.value;
+  else if (t.mtxrHlTemperature != null && Number(asNum(t.mtxrHlTemperature)) > 0) health.tempC = Number(asNum(t.mtxrHlTemperature)) / 10; // tenths of a degree
+  if (health.tempC != null && !(health.tempC > -40 && health.tempC < 150)) health.tempC = null;
   // what this device did not share, so the portal can say where the picture is incomplete
   const kind = dev.kind || "other", gaps = [];
   if (!ports.length) gaps.push("ports");
@@ -245,14 +316,14 @@ function readDevice(dev, t, at, prev) {
     if (ports.length && !lldpIf.size && !(dev.uplinks || []).length) gaps.push("neighbours");
   }
   if ((kind === "router" || kind === "firewall" || dev.arp) && !arp.length) gaps.push("arp");
-  return { ports, vlans, sightings, arp, gaps };
+  return { ports, vlans, sightings, arp, gaps, wifi, health };
 }
 
 /**
  * Places every device on one port: of all the ports a MAC was seen behind, the one that is not an uplink and has the
  * fewest other devices (the edge of the network). A MAC only seen on uplinks is still listed, without a port.
  */
-function placeClients(ports, sightings, arp, names = new Map(), oui = null) {
+function placeClients(ports, sightings, arp, names = new Map(), oui = null, wifi = new Map()) {
   const portKey = (d, i) => d + "#" + i;
   const portBy = new Map(ports.map((p) => [portKey(p.device, p.ifIndex), p]));
   const perPort = new Map();
@@ -260,15 +331,17 @@ function placeClients(ports, sightings, arp, names = new Map(), oui = null) {
   const byMac = new Map();
   for (const s of sightings) {
     const p = portBy.get(portKey(s.device, s.ifIndex));
-    const score = (p && p.uplink ? 1e6 : 0) + (perPort.get(portKey(s.device, s.ifIndex)) || 0);
+    // an access point's own client list beats the switch port the access point hangs from
+    const score = (p && p.uplink ? 1e6 : 0) + (perPort.get(portKey(s.device, s.ifIndex)) || 0) - (s.wireless ? 0.5 : 0);
     const best = byMac.get(s.mac);
-    if (!best || score < best.score) byMac.set(s.mac, { ...s, score, edge: !!p && !p.uplink });
+    if (!best || score < best.score) byMac.set(s.mac, { ...s, score, edge: s.wireless ? !p || !p.uplink : !!p && !p.uplink });
   }
   const ipOf = new Map(arp.map((a) => [a.mac, a.ip]));
   for (const a of arp) if (!byMac.has(a.mac)) byMac.set(a.mac, { mac: a.mac, vlan: null, device: null, ifIndex: null, edge: false });
   return [...byMac.values()].map((c) => ({
     mac: c.mac, ip: ipOf.get(c.mac) || "", hostname: names.get(ipOf.get(c.mac)) || "", vendor: oui ? oui.get(c.mac.replace(/:/g, "").slice(0, 6).toUpperCase()) || "" : "",
-    vlan: c.vlan, device: c.edge ? c.device : null, ifIndex: c.edge ? c.ifIndex : null }));
+    vlan: c.vlan, device: c.edge ? c.device : null, ifIndex: c.edge ? c.ifIndex : null,
+    ...(wifi.has(c.mac) ? { wireless: true, ...wifi.get(c.mac) } : {}) }));
 }
 
 /** The IEEE vendor list, if the box has it (Debian/Ubuntu: apt install ieee-data). MAC prefix -> company. */
@@ -339,7 +412,22 @@ async function pollDevice(snmp, dev) {
     if (!t.ifHighSpeed.size) t.ifSpeed = await W("ifSpeed");
     if (!t.dot1qPvid.size) { t.vmVlan = await W("vmVlan"); t.vlanTrunkPortDynamicStatus = await W("vlanTrunkPortDynamicStatus"); if (t.vlanTrunkPortDynamicStatus.size) t.vlanTrunkPortNativeVlan = await W("vlanTrunkPortNativeVlan"); }
     if (!t.dot1qVlanStaticName.size) { t.vtpVlanState = await W("vtpVlanState"); if (t.vtpVlanState.size) t.vtpVlanName = await W("vtpVlanName"); }
-    if (!t.lldpRemSysName.size) t.cdpCacheDeviceId = await W("cdpCacheDeviceId");
+    if (!t.lldpRemSysName.size) { t.cdpCacheDeviceId = await W("cdpCacheDeviceId"); if (t.cdpCacheDeviceId.size) { t.cdpCacheAddressType = await W("cdpCacheAddressType"); t.cdpCacheAddress = await W("cdpCacheAddress"); } }
+    // health, on any brand that has HOST-RESOURCES-MIB
+    t.hrProcessorLoad = await W("hrProcessorLoad");
+    t.hrStorageType = await W("hrStorageType");
+    if (t.hrStorageType.size) { t.hrStorageSize = await W("hrStorageSize"); t.hrStorageUsed = await W("hrStorageUsed"); }
+    if (vendor === "MikroTik") {
+      t.mtxrNeighborIdentity = await W("mtxrNeighborIdentity");
+      if (t.mtxrNeighborIdentity.size) { t.mtxrNeighborInterfaceID = await W("mtxrNeighborInterfaceID"); t.mtxrNeighborIpAddress = await W("mtxrNeighborIpAddress"); }
+      t.mtxrWlRtabTxBytes = await W("mtxrWlRtabTxBytes");
+      if (t.mtxrWlRtabTxBytes.size) { t.mtxrWlRtabRxBytes = await W("mtxrWlRtabRxBytes"); t.mtxrWlRtabStrength = await W("mtxrWlRtabStrength"); }
+      t.mtxrWlCMRtabTxBytes = await W("mtxrWlCMRtabTxBytes");
+      if (t.mtxrWlCMRtabTxBytes.size) { t.mtxrWlCMRtabRxBytes = await W("mtxrWlCMRtabRxBytes"); t.mtxrWlCMRtabRxStrength = await W("mtxrWlCMRtabRxStrength"); }
+      t.mtxrGaugeName = await W("mtxrGaugeName");
+      if (t.mtxrGaugeName.size) { t.mtxrGaugeValue = await W("mtxrGaugeValue"); t.mtxrGaugeUnit = await W("mtxrGaugeUnit"); }
+      else { try { const [vb] = await getScalars(sess, [O.mtxrHlTemperature]); if (vb && !snmp.isVarbindError(vb)) t.mtxrHlTemperature = vb.value; } catch { /* not there */ } }
+    }
     if (!t.dot1qTpFdbPort.size) {
       t.dot1dTpFdbPort = await W("dot1dTpFdbPort"); t.dot1dTpFdbStatus = await W("dot1dTpFdbStatus");
       // Cisco IOS: the plain table only covers VLAN 1 (or nothing); each VLAN's MAC table is read on its own
@@ -401,15 +489,17 @@ async function probeLink(l) {
 /** detail (optional array): gets each device's poll and reading, for --check. */
 async function round(cfg, snmp, prev, oui, detail = null) {
   const at = Date.now();
-  const devices = [], ports = [], vlans = new Map(), sightings = [], arp = [];
+  const devices = [], ports = [], vlans = new Map(), sightings = [], arp = [], wifi = new Map();
   for (const dev of cfg.devices || []) {
     const r = await pollDevice(snmp, dev);
     const d = r.up ? readDevice({ ...dev, key: dev.key || dev.address }, r.tables, at, prev) : null;
     if (detail) detail.push({ dev, r, d });
     devices.push({ key: dev.key || dev.address, name: dev.name || r.name || dev.address, kind: dev.kind || "other", address: dev.address,
-      description: r.description || "", vendor: r.vendor || "", uptimeS: r.uptimeS ?? null, up: r.up, error: r.error || "", gaps: d ? d.gaps : [] });
+      description: r.description || "", vendor: r.vendor || "", sysName: r.name || "", uptimeS: r.uptimeS ?? null, up: r.up, error: r.error || "", gaps: d ? d.gaps : [],
+      ...(d ? d.health : {}) });
     if (!d) continue;
     ports.push(...d.ports); sightings.push(...d.sightings); arp.push(...d.arp);
+    for (const [m, w] of d.wifi) wifi.set(m, w);
     for (const v of d.vlans) if (!vlans.has(v.id) || (!vlans.get(v.id) && v.name)) vlans.set(v.id, v.name);
   }
   // names: from the settings first, then reverse DNS (the router's or the property's DNS) when allowed
@@ -418,7 +508,7 @@ async function round(cfg, snmp, prev, oui, detail = null) {
     const ips = [...new Set(arp.map((a) => a.ip))].filter((ip) => !names.has(ip)).slice(0, 500);
     await Promise.all(ips.map(async (ip) => { try { const n = await Promise.race([dns.reverse(ip), new Promise((_, no) => setTimeout(() => no(new Error("slow")), 1500))]); if (n && n[0]) names.set(ip, n[0]); } catch { /* no name */ } }));
   }
-  const clients = placeClients(ports, sightings, arp, names, oui);
+  const clients = placeClients(ports, sightings, arp, names, oui, wifi);
   // links: timed connections, and the traffic on the router port that leads to each link
   const links = [];
   for (const l of cfg.links || []) {
@@ -454,12 +544,13 @@ const ADVICE = {
     "TP-Link": "TP-Link: Easy Smart switches (TL-SG1xxE and similar) have no SNMP at all. On JetStream / Omada switches turn SNMP on and give the community the default view of the whole tree.",
     Ubiquiti: "Ubiquiti: turn SNMP on in the UniFi Network app's settings (or the EdgeSwitch's SNMP page). UniFi access points do not share their wireless clients over SNMP: those show behind the switch port the access point is plugged into.",
     Huawei: "Huawei: give the community the whole tree: snmp-agent mib-view included iso-view iso, then snmp-agent community read <name> mib-view iso-view.",
-    MikroTik: "MikroTik RouterOS shares little of its bridge table over SNMP. Put the MikroTik in as the router (for addresses) and read the MAC table from the switches behind it." },
+    MikroTik: "MikroTik RouterOS shares little or none of its bridge's MAC table over SNMP. Keep the MikroTik in as the router (for addresses, neighbours and its Wi-Fi clients) and read the MAC table from the switches behind it." },
   vlans: { "": "No VLAN list (Q-BRIDGE-MIB 1.3.6.1.2.1.17.7). Devices still show, with the VLAN of their port where the switch shares that.",
     Cisco: "Cisco: the VLAN list comes from CISCO-VTP-MIB (1.3.6.1.4.1.9.9.46). Let the community read it, or use a view that includes iso." },
   port_vlans: { "": "No port VLANs (dot1qPvid). Ports show without a VLAN.",
     Cisco: "Cisco: port VLANs come from CISCO-VLAN-MEMBERSHIP-MIB (1.3.6.1.4.1.9.9.68) and the trunk table in CISCO-VTP-MIB. Let the community read them." },
-  neighbours: { "": "No LLDP or CDP neighbours, so the collector can't tell which ports lead to other switches. Turn LLDP on (Cisco: lldp run; Huawei: lldp enable; most TP-Link and UniFi switches have it on), or list those ports under \"uplinks\" for this device in the settings." },
+  neighbours: { "": "No LLDP or CDP neighbours, so the collector can't tell which ports lead to other switches. Turn LLDP on (Cisco: lldp run; Huawei: lldp enable; most TP-Link and UniFi switches have it on), or name what each such port leads to under \"neighbours\" for this device in the settings (\"ether2\": \"Core switch\").",
+    MikroTik: "MikroTik: turn neighbour discovery on for the inside ports: /ip neighbor discovery-settings set discover-interface-list=LAN (RouterOS 7: add protocol=cdp,lldp,mndp)." },
   arp: { "": "No address table (ARP), so devices show without IP addresses. Let the community read IP-MIB (1.3.6.1.2.1.4) on the router that serves the property's networks." },
 };
 const advice = (gap, vendor) => (ADVICE[gap] && (ADVICE[gap][vendor] || ADVICE[gap][""])) || "";
@@ -476,6 +567,9 @@ function explain(detail) {
     lines.push(`  ports ${d.ports.length} (${d.ports.filter((p) => p.up).length} up), counters ${d.gaps.includes("counters32") ? "32-bit" : "64-bit"}, VLANs ${d.vlans.length}, ` +
       `ports with a VLAN ${d.ports.filter((p) => p.vlan).length}, MAC table ${macRows}${perVlan ? ` (read per VLAN: ${perVlan})` : ""}, neighbours ${d.ports.filter((p) => p.neighbor).length}` +
       `${dev.kind === "router" || dev.kind === "firewall" || dev.arp ? `, addresses (ARP) ${d.arp.length}` : ""}${r.bulk === false ? ", read one row at a time (bulk requests dropped)" : ""}`);
+    const h = d.health || {};
+    const hp = [h.cpuPct != null && `CPU ${h.cpuPct}%`, h.memPct != null && `memory ${h.memPct}%`, h.tempC != null && `${h.tempC} °C`].filter(Boolean);
+    lines.push(`  health ${hp.length ? hp.join(", ") : "not shared (no HOST-RESOURCES-MIB)"}${d.wifi && d.wifi.size ? `, Wi-Fi clients ${d.wifi.size}` : ""}`);
     if (t.perVlanError) lines.push(`  per-VLAN MAC table refused at ${t.perVlanError}`);
     if (!n(t.dot1qTpFdbPort) && !perVlan && n(t.dot1dTpFdbPort) && t.vtpVlanState && t.vtpVlanState.size > 1 && dev.perVlanFdb === false) lines.push("  perVlanFdb is off: only VLAN 1's MAC table is read");
     for (const g of d.gaps) lines.push(`  ! ${advice(g, r.vendor)}`);
@@ -485,6 +579,69 @@ function explain(detail) {
   return lines.join("\n");
 }
 
+// ------------------------------------------------------------------ migration day: finding MikroTiks, and the commands to set one up
+/** One MNDP announcement (UDP 5678): type-length-value fields after a 4-byte header. */
+function parseMndp(buf) {
+  const o = {}; let i = 4;
+  while (i + 4 <= buf.length) {
+    const ty = buf.readUInt16BE(i), len = buf.readUInt16BE(i + 2), v = buf.subarray(i + 4, i + 4 + len); i += 4 + len;
+    if (v.length < len) break;
+    if (ty === 1 && len === 6) o.mac = [...v].map((b) => b.toString(16).padStart(2, "0")).join(":");
+    else if (ty === 5) o.identity = v.toString("utf8");
+    else if (ty === 7) o.version = v.toString("utf8");
+    else if (ty === 8) o.platform = v.toString("utf8");
+    else if (ty === 12) o.board = v.toString("utf8");
+    else if (ty === 16) o.interface = v.toString("utf8");
+    else if (ty === 17 && len === 4) o.ipv4 = [...v].join(".");
+  }
+  return o.mac || o.identity ? o : null;
+}
+/** Listens for MikroTik announcements (each device sends one about every 30-60 s) and returns what was heard. */
+function discover(seconds = 65) {
+  return new Promise((res, rej) => {
+    const sock = require("dgram").createSocket({ type: "udp4", reuseAddr: true });
+    const found = new Map();
+    sock.on("message", (b, from) => { const o = parseMndp(b); if (o) found.set(o.mac || o.identity, { ...o, ipv4: o.ipv4 || from.address }); });
+    sock.on("error", rej);
+    // an empty announcement asks every MikroTik that hears it to answer at once
+    sock.bind(5678, () => { try { sock.setBroadcast(true); sock.send(Buffer.alloc(4), 5678, "255.255.255.255"); } catch { /* listening is enough */ } });
+    setTimeout(() => { sock.close(); res([...found.values()]); }, seconds * 1000);
+  });
+}
+/** The address this box uses to reach a device (a UDP "connect" sends nothing; it only picks the route). */
+function localAddressFor(address) {
+  return new Promise((res) => {
+    const sock = require("dgram").createSocket("udp4");
+    sock.on("error", () => { sock.close(); res(""); });
+    sock.connect(161, address, () => { const a = sock.address().address; sock.close(); res(a); });
+  });
+}
+const secret = (n = 24) => crypto.randomBytes(n * 2).toString("base64").replace(/[^A-Za-z0-9]/g, "").slice(0, n);
+/**
+ * The RouterOS commands that let this box read a MikroTik: a read-only SNMP v3 user (authentication and encryption),
+ * allowed from this box's address only, SNMP on, neighbour discovery on the inside ports, and a firewall rule letting
+ * the box's SNMP in. Nothing in it can change the MikroTik's configuration from this box (no write access).
+ */
+function mikrotikScript({ collectorIp, user = "maiki", authKey, privKey, location = "", routeros = 7 }) {
+  if (!net.isIPv4(collectorIp)) throw new Error("the collector box's own IPv4 address is needed (--collector <ip>)");
+  if (!/^[A-Za-z0-9]{12,}$/.test(authKey || "") || !/^[A-Za-z0-9]{12,}$/.test(privKey || "")) throw new Error("the SNMP keys must be 12 or more letters and digits");
+  const q = (x) => String(x).replace(/["\\$]/g, "");
+  return [
+    `# Maiki OS network collector: read-only SNMP for the box at ${collectorIp}. Paste into the MikroTik's terminal (Winbox: New Terminal).`,
+    "/snmp community",
+    `add name=${user} addresses=${collectorIp}/32 read-access=yes write-access=no security=private authentication-protocol=SHA1 authentication-password=${authKey} encryption-protocol=AES encryption-password=${privKey}`,
+    "/snmp",
+    `set enabled=yes contact="Maiki OS" location="${q(location)}" trap-version=2`,
+    "/ip neighbor discovery-settings",
+    routeros >= 7 ? "set discover-interface-list=LAN protocol=cdp,lldp,mndp" : "set discover-interface-list=LAN",
+    "# let the box's SNMP in, above any rule that drops it (or as the first rule when there are none)",
+    `:if ([:len [/ip firewall filter find]] > 0) do={ /ip firewall filter add chain=input protocol=udp dst-port=161 src-address=${collectorIp} action=accept comment="Maiki collector SNMP" place-before=[:pick [/ip firewall filter find] 0] } else={ /ip firewall filter add chain=input protocol=udp dst-port=161 src-address=${collectorIp} action=accept comment="Maiki collector SNMP" }`,
+    "# Then check: /snmp community print. If the default community (public) is enabled, limit it or turn it off so only the user above can read.",
+    "",
+  ].join("\n");
+}
+
+function readConfigFile(file) { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch (e) { if (e.code === "ENOENT") return {}; throw e; } }
 function loadConfig(file) {
   const cfg = JSON.parse(fs.readFileSync(file, "utf8"));
   if (!/^https?:\/\//.test(cfg.maikiUrl || "") || !/^[A-Za-z0-9_-]+$/.test(cfg.property || "")) throw new Error("set maikiUrl and property in " + file);
@@ -495,6 +652,34 @@ function loadConfig(file) {
 async function main() {
   const args = process.argv.slice(2);
   const file = process.env.MAIKI_NETWORK_CONFIG || "/etc/maiki/network.json";
+  const opt = (name) => { const i = args.indexOf(name); return i >= 0 && args[i + 1] && !args[i + 1].startsWith("--") ? args[i + 1] : null; };
+  if (args.includes("--discover")) {
+    const secs = Math.min(600, Math.max(5, Number(opt("--discover")) || 65));
+    console.log(`Listening ${secs} s for MikroTik devices on this network...`);
+    const found = await discover(secs);
+    if (!found.length) console.log("None heard. Neighbour discovery may be off on the MikroTik, or it is on another network (VLAN) than this box.");
+    for (const f of found) console.log(`${(f.ipv4 || "?").padEnd(15)}  ${f.identity || "(no name)"}  ${f.board || f.platform || ""}  RouterOS ${f.version || "?"}  ${f.mac || ""}  heard on its ${f.interface || "?"}`);
+    if (found.length) console.log("\nTo let this box read one: node collector.js --mikrotik-setup <address> --name \"<name>\" --kind router|switch|ap --save");
+    return;
+  }
+  if (args.includes("--mikrotik-setup")) {
+    const address = opt("--mikrotik-setup");
+    if (!address || !net.isIP(address)) throw new Error("usage: node collector.js --mikrotik-setup <MikroTik address> [--name <name>] [--kind router|switch|ap] [--collector <this box's address>] [--routeros 6] [--save]");
+    const raw = readConfigFile(file);
+    const old = (raw.devices || []).find((d) => d.address === address);
+    const keep = old && old.snmp && String(old.snmp.version) === "3" && old.snmp.authKey && old.snmp.privKey;
+    const s = keep ? old.snmp : { version: 3, user: "maiki", authProtocol: "sha", authKey: secret(), privProtocol: "aes", privKey: secret() };
+    const collectorIp = opt("--collector") || (await localAddressFor(address));
+    console.log(mikrotikScript({ collectorIp, user: s.user, authKey: s.authKey, privKey: s.privKey, location: raw.siteName || "", routeros: Number(opt("--routeros")) || 7 }));
+    if (!args.includes("--save")) { console.log("(Not saved. Run again with --save to add this MikroTik to " + file + " with these keys.)"); return; }
+    const kind = ["router", "switch", "ap", "firewall"].includes(opt("--kind")) ? opt("--kind") : (old && old.kind) || "router";
+    const dev = { ...(old || {}), key: (old && old.key) || `mikrotik-${address.replace(/[^0-9a-f]/gi, "-")}`, name: opt("--name") || (old && old.name) || `MikroTik ${address}`,
+      kind, address, vendor: "MikroTik", snmp: s };
+    raw.devices = [...(raw.devices || []).filter((d) => d.address !== address), dev];
+    fs.writeFileSync(file, JSON.stringify(raw, null, 2) + "\n", { mode: 0o600 });
+    console.log(`Saved ${dev.name} (${address}) to ${file}. After pasting the commands into the MikroTik, run: node collector.js --check`);
+    return;
+  }
   const cfg = loadConfig(file);
   const snmp = require("net-snmp");
   if (args.includes("--check")) { const detail = []; await round({ ...cfg, links: [], reverseDns: false }, snmp, new Map(), null, detail); console.log(explain(detail)); return; }
@@ -503,7 +688,7 @@ async function main() {
   if (!local && password.length < 16) throw new Error("the collector password file is empty or too short");
   const oui = loadOui(cfg.ouiFile || "/usr/share/ieee-data/oui.txt");
   const prev = new Map();
-  const every = Math.max(30, Number(cfg.intervalSec) || 60) * 1000;
+  const every = Math.max(15, Number(cfg.intervalSec) || 60) * 1000; // 15 s at the fastest: the live map's pace
   // the first round only takes the counters (traffic needs two readings), the next one a minute later sends rates too
   const once = async () => {
     const report = await round(cfg, snmp, prev, oui);
@@ -520,5 +705,5 @@ async function main() {
   await loop();
 }
 
-module.exports = { readDevice, placeClients, loadOui, round, send, probeLink, pollDevice, vendorOf, explain, advice, ADVICE, O, VERSION };
+module.exports = { readDevice, placeClients, loadOui, round, send, probeLink, pollDevice, vendorOf, explain, advice, ADVICE, O, VERSION, parseMndp, discover, mikrotikScript, localAddressFor };
 if (require.main === module) main().catch((e) => { console.error(e.message); process.exit(1); });

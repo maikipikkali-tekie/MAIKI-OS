@@ -343,6 +343,27 @@ html[data-motion="off"] .uw-bubble { display: none; }
 @keyframes flow-move { to { stroke-dashoffset: -14; } }
 @media (prefers-reduced-motion: reduce) { .flow-line, .flow-dots { animation: none; } }
 html[data-motion="off"] .flow-line, html[data-motion="off"] .flow-dots { animation: none; }
+/* Maiki Connect live map: each cable coloured by how full it is (status colours, always with a % label and the legend),
+   equipment boxes by whether they answer, and beads moving along busy cables (off when motion is off). */
+.net-link { stroke: var(--viz-axis); }
+.net-link--ok { stroke: var(--color-green); }
+.net-link--busy { stroke: var(--color-amber); }
+.net-link--full { stroke: var(--color-red); }
+.net-link--down { stroke: var(--color-red); stroke-dasharray: 6 5; }
+.net-link--idle { stroke: var(--color-mute); opacity: 0.7; }
+.net-link-util { paint-order: stroke; stroke: var(--viz-surface); stroke-width: 4px; stroke-linejoin: round; }
+.net-link--chosen { filter: brightness(1.25); }
+.net-flow { stroke: var(--color-fg, #fff); opacity: 0.55; pointer-events: none; }
+.net-node, .net-map-link { cursor: pointer; outline: none; }
+.net-node-box { fill: var(--viz-surface); stroke: var(--color-aqua); stroke-width: 1.5; }
+.net-node-box--down { stroke: var(--color-red); stroke-width: 2; }
+.net-node-box--degraded { stroke: var(--color-amber); }
+.net-node-box--unknown, .net-node-box--ext { stroke: var(--viz-axis); stroke-dasharray: 5 4; }
+.net-node-box--chosen { stroke: var(--color-gold); stroke-width: 2.5; stroke-dasharray: none; }
+.net-node:hover .net-node-box, .net-node:focus-visible .net-node-box { stroke-width: 2.5; }
+.net-map-link:focus-visible .net-link, .net-map-link:hover .net-link { filter: brightness(1.3); }
+.net-node:focus-visible .net-node-box { stroke: var(--color-gold); }
+@media (prefers-reduced-motion: reduce) { .net-live { animation: none; } }
 .viz-tip { pointer-events: none; }
 .viz .hit:hover + .bar, .viz .hit:focus + .bar { filter: brightness(1.15); }
 .viz .hit:focus-visible { outline: 2px solid var(--viz-1); outline-offset: 1px; }

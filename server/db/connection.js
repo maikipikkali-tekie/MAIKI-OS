@@ -24,7 +24,7 @@ const PROPERTY_TABLES = new Set(["properties", "property_secrets", "invoices", "
   "maintenance_requests", "tickets", "room_types", "facilities", "support_teams", "dispatches", "inbox", "guest_requests", "maintenance_schedules",
   "room_stays", "energy_settings", "energy_assets", "energy_loads", "room_energy", "energy_samples", "energy_alarms", "energy_readings", "energy_days", "energy_events",
   "media_settings", "media_items", "tv_channels", "tv_channel_items", "tv_slots", "ad_campaigns", "tv_screens", "tv_messages", "ad_plays", "vision_settings", "cameras", "camera_events", "camera_views", "site_relays",
-  "net_collectors", "net_devices", "net_ports", "net_vlans", "net_clients", "net_traffic"]);
+  "net_collectors", "net_devices", "net_ports", "net_vlans", "net_clients", "net_traffic", "net_health", "net_port_traffic"]);
 // SQLite has no row-level security, so reads get the next best thing: a security view per query. In a scoped
 // request every property table (and every child table, through its parent) is replaced by a filtered
 // sub-select, e.g. "FROM rooms r" -> "FROM (SELECT * FROM rooms WHERE maiki_can(property_id)) AS r", so the
@@ -40,7 +40,7 @@ const READ_FILTER = {
   stay_entries: "maiki_can(property_id)", finance_closes: "maiki_can(property_id)",
   residents: "maiki_can(property_id)", academic_terms: "maiki_can(property_id)",
   net_collectors: "maiki_can(property_id)", net_devices: "maiki_can(property_id)", net_ports: "maiki_can(property_id)",
-  net_vlans: "maiki_can(property_id)", net_clients: "maiki_can(property_id)", net_traffic: "maiki_can(property_id)",
+  net_vlans: "maiki_can(property_id)", net_clients: "maiki_can(property_id)", net_traffic: "maiki_can(property_id)", net_health: "maiki_can(property_id)", net_port_traffic: "maiki_can(property_id)",
   properties: "maiki_can(id)", property_secrets: "maiki_can(property_id)", invoices: "maiki_can(property_id)",
   isp_links: "maiki_can(property_id)", failover_events: "maiki_can(property_id)", rooms: "maiki_can(property_id)",
   maintenance_requests: "maiki_can(property_id)", tickets: "maiki_can(property_id)", room_types: "maiki_can(property_id)",

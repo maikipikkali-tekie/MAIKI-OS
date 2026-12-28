@@ -2,11 +2,11 @@
 // network with its VLAN and traffic, the VLANs, and the internet links with failover. The figures come from the
 // property's own network collector (an on-site box reading the equipment over SNMP); on a developer's PC a property
 // without one shows a simulated network, and nothing is ever made up in production.
-import { useEffect, useMemo, useState } from "react";
-import { ArrowDownUp, ArrowRight, Cable, Copy, KeyRound, Laptop, Network, Router, Search, Server, ShieldAlert, Wifi } from "lucide-react";
+import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
+import { ArrowDownUp, ArrowRight, Cable, CircleHelp, Copy, Globe, KeyRound, Laptop, Network, Router, Search, Server, ShieldAlert, Wifi } from "lucide-react";
 import { errText, get, post } from "../../api/client";
-import type { FailoverEvent, IspLink, LinkHealth, LinkReadingRow, NetClient, NetCollector, NetDevice, NetGap, NetKind, NetOverview, NetPoint, NetPort, NetVlan } from "../../api/types";
-import { ChartCard, LineChart, SimpleTable, Stat, download } from "../../components/charts";
+import type { FailoverEvent, IspLink, LinkHealth, LinkReadingRow, NetClient, NetCollector, NetDevice, NetGap, NetHealthPoint, NetKind, NetLink, NetNode, NetOverview, NetPoint, NetPort, NetTopology, NetVlan } from "../../api/types";
+import { ChartCard, LineChart, SimpleTable, Stat, download, useWidth } from "../../components/charts";
 import { Sparkline } from "../../components/Sparkline";
 import { useToast } from "../../components/toast";
 import { AsyncButton, Button, Card, Empty, Freshness, Input, Loading, LoadError, Note, PageHeader, SectionTitle, Select, StatusPill } from "../../components/ui";
@@ -14,7 +14,7 @@ import { useAsync } from "../../hooks";
 import { cx, dbTime, whenShort } from "../../lib/format";
 import { usePortal } from "./context";
 
-type Tab = "overview" | "equipment" | "devices" | "vlans" | "internet" | "collector";
+type Tab = "overview" | "map" | "equipment" | "devices" | "vlans" | "internet" | "collector";
 
 // ------------------------------------------------------------------ formatting
 /** Bits per second in words a person reads at a glance: 940 kbit/s, 12.4 Mbit/s, 1.2 Gbit/s. */
@@ -52,7 +52,7 @@ export function NetworkPage() {
   const [vlanFilter, setVlanFilter] = useState<number | null>(null);
   // refresh every 60 s: the collector reports once a minute
   useEffect(() => { const a = window.setInterval(() => void o.reload(), 60000); return () => window.clearInterval(a); }, [o.reload]);
-  const tabs: [Tab, string][] = [["overview", "Overview"], ...(seeAll ? [["equipment", "Equipment"], ["devices", "Devices"], ["vlans", "VLANs"]] as [Tab, string][] : []),
+  const tabs: [Tab, string][] = [["overview", "Overview"], ...(seeAll ? [["map", "Map"], ["equipment", "Equipment"], ["devices", "Devices"], ["vlans", "VLANs"]] as [Tab, string][] : []),
     ["internet", "Internet"], ...(can("network.setup") ? [["collector", "Collector"] as [Tab, string]] : [])];
   const d = o.data;
   const sub = d ? (d.equipment.total ? `${propertyName || "This property"} · ${d.equipment.up} of ${d.equipment.total} equipment answering · ${d.activeDevices} devices on the network` : `${propertyName || "This property"} · no equipment reported yet`) : "Reading the network…";
@@ -69,6 +69,7 @@ export function NetworkPage() {
       {tab === "internet" ? <InternetTab /> : !d ? (o.error != null ? <LoadError error={o.error} /> : <Loading label="Reading the network…" />) : (
         <>
           {tab === "overview" && <OverviewTab d={d} seeAll={seeAll} onVlan={(v) => { setVlanFilter(v); setTab("devices"); }} onTab={setTab} />}
+          {tab === "map" && <MapTab vlans={d.vlans} />}
           {tab === "equipment" && <EquipmentTab vlans={d.vlans} />}
           {tab === "devices" && <DevicesTab vlans={d.vlans} vlan={vlanFilter} setVlan={setVlanFilter} />}
           {tab === "vlans" && <VlansTab vlans={d.vlans} onDevices={(v) => { setVlanFilter(v); setTab("devices"); }} />}
@@ -160,11 +161,287 @@ function TrafficChart({ pid, scope, k, title, hoursDefault = 24 }: { pid: string
   );
 }
 
+// ------------------------------------------------------------------ health and per-port graphs
+const signalWord = (dbm: number) => (dbm >= -60 ? "strong" : dbm >= -72 ? "fair" : "weak");
+function healthText(d: { cpuPct: number | null; memPct: number | null; tempC: number | null }) {
+  return [d.cpuPct != null && `CPU ${d.cpuPct}%`, d.memPct != null && `memory ${d.memPct}%`, d.tempC != null && `${d.tempC} °C`].filter(Boolean).join(" · ");
+}
+const HEALTH = [{ key: "cpu", name: "CPU", color: "var(--viz-1)" }, { key: "mem", name: "Memory", color: "var(--viz-2)" }];
+const PERIOD = (opts: number[], hours: number, set: (h: number) => void) => (
+  <Select aria-label="Period" value={String(hours)} onChange={(e) => set(Number(e.target.value))} className="h-8 w-auto py-0 text-[13px]">
+    {opts.map((h) => <option key={h} value={h}>{h === 168 ? "7 days" : h === 1 ? "1 hour" : `${h} hours`}</option>)}
+  </Select>
+);
+function HealthChart({ device }: { device: NetDevice }) {
+  const { pid } = usePortal();
+  const [hours, setHours] = useState(24);
+  const h = useAsync(() => get<{ points: NetHealthPoint[] }>(`/v1/properties/${pid}/network/devices/${device.id}/health?hours=${hours}`), [pid, device.id, hours], { live: (e) => e.type === "network" && e.propertyId === pid });
+  const pts = h.data?.points ?? [];
+  const series = HEALTH.filter((s) => pts.some((p) => (s.key === "cpu" ? p.cpuPct : p.memPct) != null));
+  const rows = pts.filter((p) => p.cpuPct != null || p.memPct != null).map((p) => ({ at: p.at, cpu: p.cpuPct ?? 0, mem: p.memPct ?? 0 }));
+  const temps = pts.filter((p) => p.tempC != null).map((p) => ({ at: p.at, t: p.tempC as number }));
+  return (
+    <div className="grid gap-4 lg:grid-cols-2">
+      <ChartCard title={`${device.name}: CPU and memory`} className="net-health-chart" actions={PERIOD([1, 6, 24, 168], hours, setHours)}
+        sub={rows.length ? `Now: ${healthText(device) || "–"}` : undefined}
+        csv={pts.length ? () => download(`maiki-network-health-${device.key}-${hours}h.csv`, [["Time", "CPU %", "Memory %", "Temperature °C"], ...pts.map((p) => [p.at, p.cpuPct, p.memPct, p.tempC])]) : undefined}
+        table={rows.length ? <SimpleTable head={["Time", "CPU", "Memory", "Temperature"]} rows={pts.slice(-60).reverse().map((p) => [whenShort(new Date(p.at)), p.cpuPct == null ? "–" : `${p.cpuPct}%`, p.memPct == null ? "–" : `${p.memPct}%`, p.tempC == null ? "–" : `${p.tempC} °C`])} /> : undefined}>
+        {h.error != null ? <LoadError error={h.error} /> : !h.data ? <div className="h-[200px] animate-pulse rounded-lg bg-edge/[0.04]" />
+          : rows.length < 2 || !series.length ? <p className="py-10 text-center text-sm text-mute">{device.cpuPct == null && device.memPct == null ? "This equipment doesn't share its CPU and memory over SNMP (HOST-RESOURCES-MIB)." : "Not enough readings yet: the graph starts after the collector's second report."}</p>
+          : <LineChart data={rows} series={series} yMax={100} height={200} unit="%" endLabels={false} xLabel={(r) => hhmm(String(r.at))} xTip={(r) => whenShort(new Date(String(r.at)))} fmt={(v) => `${Math.round(v)}`} ariaLabel={`${device.name}: CPU and memory in use, per cent, last ${hours} hours`} />}
+      </ChartCard>
+      <ChartCard title={`${device.name}: temperature`} className="net-temp-chart">
+        {!h.data ? <div className="h-[200px] animate-pulse rounded-lg bg-edge/[0.04]" />
+          : temps.length < 2 ? <p className="py-10 text-center text-sm text-mute">{device.tempC == null ? "No temperature from this equipment (MikroTik shares it; most switches don't)." : "Not enough readings yet."}</p>
+          : <LineChart data={temps} series={[{ key: "t", name: "Temperature", color: "var(--viz-1)" }]} height={200} unit=" °C" endLabels={false} xLabel={(r) => hhmm(String(r.at))} xTip={(r) => whenShort(new Date(String(r.at)))} fmt={(v) => v.toFixed(1)} ariaLabel={`${device.name}: temperature in degrees Celsius, last ${hours} hours`} />}
+      </ChartCard>
+    </div>
+  );
+}
+function PortTrafficChart({ device, port }: { device: { id: string; name: string; key?: string }; port: { ifIndex: number; name: string } }) {
+  const { pid } = usePortal();
+  const [hours, setHours] = useState(6);
+  const t = useAsync(() => get<{ points: NetPoint[] }>(`/v1/properties/${pid}/network/devices/${device.id}/ports/${port.ifIndex}/traffic?hours=${hours}`), [pid, device.id, port.ifIndex, hours],
+    { live: (e) => e.type === "network" && e.propertyId === pid });
+  const pts = t.data?.points ?? [];
+  const rows = pts.map((p) => ({ at: p.at, down: mbps(p.downBps), up: mbps(p.upBps) }));
+  return (
+    <ChartCard title={`${device.name} · ${port.name}: traffic`} className="net-port-chart" actions={PERIOD([1, 6, 24, 48], hours, setHours)}
+      sub={pts.length ? `5-minute averages · peak ${rate(pts.reduce((m, p) => Math.max(m, p.downBps, p.upBps), 0))}` : undefined}
+      csv={pts.length ? () => download(`maiki-network-port-${device.key || device.id}-${port.ifIndex}-${hours}h.csv`, [["Time", "Sent by the port (bit/s)", "Received (bit/s)"], ...pts.map((p) => [p.at, p.downBps, p.upBps])]) : undefined}
+      table={pts.length ? <SimpleTable head={["Time", "Sent", "Received"]} rows={pts.slice(-60).reverse().map((p) => [whenShort(new Date(p.at)), rate(p.downBps), rate(p.upBps)])} /> : undefined}>
+      {t.error != null ? <LoadError error={t.error} /> : !t.data ? <div className="h-[200px] animate-pulse rounded-lg bg-edge/[0.04]" />
+        : pts.length < 2 ? <p className="py-10 text-center text-sm text-mute">Not enough readings on this port yet: points are 5-minute averages.</p>
+        : <LineChart data={rows} series={[{ key: "down", name: "Sent by the port", color: "var(--viz-1)" }, { key: "up", name: "Received", color: "var(--viz-2)" }]} height={200} unit=" Mbit/s" endLabels={false}
+            xLabel={(r) => hhmm(String(r.at))} xTip={(r) => whenShort(new Date(String(r.at)))} fmt={(v) => v.toLocaleString("en-GB", { maximumFractionDigits: 1 })} ariaLabel={`${device.name} port ${port.name}: traffic in Mbit/s, last ${hours} hours`} />}
+    </ChartCard>
+  );
+}
+/** One device's graphs: health, and the traffic of the port picked (an uplink first). */
+function DeviceGraphs({ device, startPort }: { device: NetDevice; startPort?: number | null }) {
+  const first = device.ports.find((p) => p.ifIndex === startPort) || device.ports.find((p) => p.uplink && p.up) || device.ports.find((p) => p.up) || device.ports[0];
+  const [ifIndex, setIfIndex] = useState<number | null>(first ? first.ifIndex : null);
+  useEffect(() => { if (startPort != null) setIfIndex(startPort); }, [startPort]);
+  const port = device.ports.find((p) => p.ifIndex === ifIndex);
+  return (
+    <div className="net-device-graphs grid gap-4">
+      <HealthChart device={device} />
+      {device.ports.length > 0 && (
+        <div className="grid gap-2">
+          <label className="flex flex-wrap items-center gap-2 text-[13px] text-mute">Port
+            <Select aria-label="Port to graph" className="net-port-pick h-8 w-auto py-0 text-[13px]" value={ifIndex == null ? "" : String(ifIndex)} onChange={(e) => setIfIndex(Number(e.target.value))}>
+              {device.ports.map((p) => <option key={p.ifIndex} value={p.ifIndex}>{p.name}{p.alias ? ` (${p.alias})` : p.neighbor ? ` (to ${p.neighbor})` : ""}{p.up ? "" : " · down"}</option>)}
+            </Select>
+          </label>
+          {port && <PortTrafficChart device={device} port={port} />}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ the live map
+const NODE_ICON: Record<NetNode["kind"], typeof Router> = { router: Router, firewall: ShieldAlert, switch: Server, ap: Wifi, other: Cable, internet: Globe, unknown: CircleHelp };
+const NODE_KIND: Record<NetNode["kind"], string> = { router: "Router", firewall: "Firewall", switch: "Switch", ap: "Access point", other: "Equipment", internet: "Internet", unknown: "Not read by the collector" };
+const linkTone = (l: NetLink) => (!l.up ? "down" : l.util == null ? "idle" : l.util >= 80 ? "full" : l.util >= 50 ? "busy" : "ok");
+const speedWord = (m: number | null) => (m == null ? "" : m >= 1000 ? `${m / 1000} Gbit/s` : `${m} Mbit/s`);
+interface Placed { n: NetNode; x: number; y: number; w: number; row: number; depth: number; loose: boolean }
+/**
+ * Lays the map out top-down: the internet (or the routers) at the top, then each step away from it on the next row,
+ * ordered under what feeds them so the cables cross as little as possible. Equipment with no known cable goes on the
+ * last row. When a row would not fit (a phone, or many access points), it becomes an indented tree instead, one piece of
+ * equipment per line under what feeds it, so nothing ever looks as if it hangs from the wrong box.
+ */
+function layoutMap(nodes: NetNode[], links: NetLink[], width: number, W: number, H: number) {
+  const adj = new Map<string, string[]>(nodes.map((n) => [n.id, []]));
+  for (const l of links) { adj.get(l.a.node)?.push(l.b.node); adj.get(l.b.node)?.push(l.a.node); }
+  const roots = nodes.some((n) => n.kind === "internet") ? nodes.filter((n) => n.kind === "internet")
+    : nodes.filter((n) => n.kind === "router" || n.kind === "firewall").length ? nodes.filter((n) => n.kind === "router" || n.kind === "firewall")
+    : [...nodes].sort((a, b) => (adj.get(b.id)?.length || 0) - (adj.get(a.id)?.length || 0)).slice(0, 1);
+  const depth = new Map<string, number>(roots.map((r) => [r.id, 0]));
+  const parent = new Map<string, string>();
+  const queue = roots.map((r) => r.id);
+  while (queue.length) { const id = queue.shift()!; for (const m of adj.get(id) || []) if (!depth.has(m)) { depth.set(m, depth.get(id)! + 1); parent.set(m, id); queue.push(m); } }
+  const maxD = Math.max(0, ...depth.values());
+  const layers: NetNode[][] = [];
+  for (const n of nodes) { const d = depth.has(n.id) ? depth.get(n.id)! : maxD + 1; (layers[d] ||= []).push(n); }
+  const gapX = 18, rowGap = 70, pad = 16;
+  const perRow = Math.max(1, Math.floor((width - pad * 2 + gapX) / (W + gapX)));
+  const placed: Placed[] = [];
+  if (layers.some((l) => l && l.length > perRow)) {
+    // the tree: depth-first under each piece of equipment's feeder, children by name; then the unlinked ones
+    const kids = new Map<string, NetNode[]>();
+    for (const n of nodes) { const p = parent.get(n.id); if (p) kids.set(p, [...(kids.get(p) || []), n]); }
+    const indent = 22, gap = 12;
+    const put = (n: NetNode, d: number, loose: boolean) => {
+      const x = pad + d * indent;
+      placed.push({ n, x, y: pad + placed.length * (H + gap), w: Math.min(360, width - x - pad), row: placed.length, depth: d, loose });
+      for (const c of [...(kids.get(n.id) || [])].sort((a, b) => a.name.localeCompare(b.name))) put(c, d + 1, loose);
+    };
+    for (const r of roots) put(r, 0, false);
+    for (const n of nodes) if (!depth.has(n.id)) put(n, 0, true);
+    return { placed, tree: true, height: pad * 2 + placed.length * (H + gap) - gap, looseRow: placed.find((p) => p.loose)?.row ?? null, rowGap: gap };
+  }
+  const order = new Map<string, number>();
+  let row = 0;
+  layers.forEach((layer, d) => {
+    if (!layer) return;
+    const bary = (n: NetNode) => { const ps = (adj.get(n.id) || []).map((m) => order.get(m)).filter((v): v is number => v != null); return ps.length ? ps.reduce((a, b) => a + b, 0) / ps.length : 1e9; };
+    const sorted = d === 0 ? layer : [...layer].sort((a, b) => bary(a) - bary(b) || a.name.localeCompare(b.name));
+    const total = sorted.length * W + (sorted.length - 1) * gapX, x0 = Math.max(pad, (width - total) / 2);
+    sorted.forEach((n, k) => { placed.push({ n, x: x0 + k * (W + gapX), y: pad + row * (H + rowGap), w: W, row, depth: d, loose: !depth.has(n.id) }); order.set(n.id, placed.length); });
+    row++;
+  });
+  return { placed, tree: false, height: pad * 2 + Math.max(1, row) * H + Math.max(0, row - 1) * rowGap, looseRow: placed.find((p) => p.loose)?.row ?? null, rowGap };
+}
+function MapTab({ vlans }: { vlans: NetVlan[] }) {
+  const { pid } = usePortal();
+  const t = useAsync(() => get<NetTopology>(`/v1/properties/${pid}/network/topology`), [pid], { live: (e) => e.type === "network" && e.propertyId === pid });
+  const e = useAsync(() => get<{ devices: NetDevice[] }>(`/v1/properties/${pid}/network/devices`), [pid], { live: (x) => x.type === "network" && x.propertyId === pid });
+  // live: a new report redraws at once (live events); this also re-reads every 15 s, the collector's fastest pace
+  useEffect(() => { const a = window.setInterval(() => { void t.reload(); void e.reload(); }, 15000); return () => window.clearInterval(a); }, [t.reload, e.reload]);
+  const top = t.data;
+  if (!top) return t.error != null ? <LoadError error={t.error} /> : <Loading label="Drawing the network…" />;
+  if (!top.nodes.length) return <Empty icon={<Network className="size-6 text-aqua" />}>No equipment reported yet: the map appears with the collector's first report.</Empty>;
+  return <MapView top={top} devices={e.data?.devices ?? []} vlans={vlans} />;
+}
+function MapView({ top, devices, vlans }: { top: NetTopology; devices: NetDevice[]; vlans: NetVlan[] }) {
+  const [, tick] = useState(0);
+  useEffect(() => { const a = window.setInterval(() => tick((n) => n + 1), 5000); return () => window.clearInterval(a); }, []);
+  const [sel, setSel] = useState<{ node?: string; link?: string } | null>(null);
+  const [ref, width] = useWidth<HTMLDivElement>();
+  const W = !width ? 168 : width < 560 ? 136 : width < 1000 ? 168 : 196, H = 60;
+  const lay = useMemo(() => (width ? layoutMap(top.nodes, top.links, width, W, H) : null), [top, width, W]);
+  const at = new Map((lay?.placed || []).map((p) => [p.n.id, p]));
+  const selNode = sel?.node ? top.nodes.find((n) => n.id === sel.node) : null;
+  const selLink = sel?.link ? top.links.find((l) => l.id === sel.link) : null;
+  const selDevice = selNode ? devices.find((d) => d.id === selNode.id) : null;
+  const age = top.reportedAt ? Math.max(0, Math.round((Date.now() - Date.parse(top.reportedAt)) / 1000)) : null;
+  const pick = (v: { node?: string; link?: string }) => setSel((s) => (s && s.node === v.node && s.link === v.link ? null : v));
+  const keyPick = (v: { node?: string; link?: string }) => (ev: KeyboardEvent) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); pick(v); } };
+  const nameOf = (id: string) => top.nodes.find((n) => n.id === id)?.name || id;
+  return (
+    <div className="grid gap-4">
+      <Card className="net-map p-3 sm:p-4">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2 px-1">
+          <p className="text-[13px] text-mute"><span className="net-live mr-1.5 inline-block size-2 rounded-full bg-green align-middle" aria-hidden />
+            {top.simulated ? "Simulated network · redrawn every minute" : `Live · ${age == null ? "no report yet" : age < 90 ? `last report ${age} s ago` : `last report ${ago(top.reportedAt)}`}`} · {top.nodes.filter((n) => !n.external).length} pieces of equipment, {top.links.length} links</p>
+          <ul className="net-map-legend flex flex-wrap gap-3 text-[12px] text-mute" aria-label="Link colours">
+            {[["ok", "under 50% full"], ["busy", "50–80%"], ["full", "over 80%"], ["down", "down"], ["idle", "no reading"]].map(([k, l]) => (
+              <li key={k} className="flex items-center gap-1.5"><svg width="18" height="6" aria-hidden><line x1="1" y1="3" x2="17" y2="3" className={`net-link net-link--${k}`} strokeWidth="3" /></svg>{l}</li>
+            ))}
+          </ul>
+        </div>
+        <div ref={ref} className="viz w-full overflow-x-auto">
+          {lay && (
+            <svg width={width} height={lay.height} viewBox={`0 0 ${width} ${lay.height}`} role="group" aria-label="Network map: equipment and the cables between them" className="net-map-svg block">
+              {lay.looseRow != null && !lay.tree && <text x={16} y={16 + lay.looseRow * (H + lay.rowGap) - 10} className="fill-current text-[11px] text-mute">Not linked yet (no neighbour seen on any cable)</text>}
+              {top.links.map((l) => {
+                const a = at.get(l.a.node), b = at.get(l.b.node);
+                if (!a || !b) return null;
+                const [u, v] = a.y <= b.y ? [a, b] : [b, a];
+                let d: string, lx: number, ly: number;
+                const same = !lay.tree && u.row === v.row;
+                if (lay.tree && v.x > u.x + 14) { // tree: down from the feeder's left edge, then across to the box
+                  const x = u.x + 14, y = v.y + H / 2;
+                  d = `M ${x} ${u.y + H} L ${x} ${y - 8} Q ${x} ${y} ${x + 8} ${y} L ${v.x} ${y}`; lx = v.x - 44; ly = y - 6;
+                } else if (lay.tree) { // tree, a cable between two that aren't feeder and fed: an arc on the right
+                  const xr = Math.max(u.x + u.w, v.x + v.w);
+                  d = `M ${u.x + u.w} ${u.y + H / 2} C ${xr + 30} ${u.y + H / 2}, ${xr + 30} ${v.y + H / 2}, ${v.x + v.w} ${v.y + H / 2}`; lx = xr + 6; ly = (u.y + v.y) / 2 + H / 2;
+                } else if (same) {
+                  const xa = u.x < v.x ? u.x + u.w : u.x, xb = u.x < v.x ? v.x : v.x + v.w;
+                  d = `M ${xa} ${u.y + H / 2} L ${xb} ${v.y + H / 2}`; lx = (xa + xb) / 2 - 10; ly = u.y + H / 2 - 6;
+                } else {
+                  const xa = u.x + u.w / 2, xb = v.x + v.w / 2, y1 = u.y + H, y2 = v.y;
+                  d = `M ${xa} ${y1} C ${xa} ${(y1 + y2) / 2}, ${xb} ${(y1 + y2) / 2}, ${xb} ${y2}`; lx = (xa + xb) / 2 + 6; ly = (y1 + y2) / 2 + 4;
+                }
+                const tone = linkTone(l), sw = (l.speedMbps || 0) >= 10000 ? 5 : (l.speedMbps || 0) >= 1000 ? 3.5 : (l.speedMbps || 0) >= 100 ? 2.2 : 1.6;
+                const m = l.a.inBps != null || l.a.outBps != null ? l.a : l.b;
+                const busy = l.up && ((m.inBps || 0) + (m.outBps || 0)) > 0;
+                const chosen = sel?.link === l.id;
+                const label = `${nameOf(l.a.node)}${l.a.port ? " " + l.a.port : ""} to ${nameOf(l.b.node)}${l.b.port ? " " + l.b.port : ""}: ${l.up ? "up" : "down"}${l.speedMbps ? ", " + speedWord(l.speedMbps) : ""}${l.util != null ? `, ${l.util}% full` : ""}${m.inBps != null ? `, ${rate(m.outBps)} out, ${rate(m.inBps)} in` : ""}`;
+                return (
+                  <g key={l.id} className="net-map-link" data-link={l.id} data-tone={tone} tabIndex={0} role="button" aria-label={label} aria-pressed={chosen} onClick={() => pick({ link: l.id })} onKeyDown={keyPick({ link: l.id })}>
+                    <title>{label}</title>
+                    <path d={d} fill="none" stroke="transparent" strokeWidth={16} />
+                    <path d={d} fill="none" className={cx("net-link", `net-link--${tone}`, chosen && "net-link--chosen")} strokeWidth={chosen ? sw + 1.5 : sw} strokeLinecap="round" />
+                    {busy && <path d={d} fill="none" className="net-flow flow-dots" strokeWidth={sw + 2} strokeLinecap="round" style={{ animationDuration: `${Math.max(0.45, 2.6 - (l.util || 0) / 40).toFixed(2)}s` }} />}
+                    {l.util != null && l.up && <text x={lx} y={ly} className="net-link-util fill-current text-[11px] text-mute">{l.util}%</text>}
+                  </g>
+                );
+              })}
+              {(lay.placed).map(({ n, x, y, w: W }) => {
+                const Icon = NODE_ICON[n.kind];
+                const chosen = sel?.node === n.id;
+                const line2 = n.kind === "internet" ? n.address || "the internet links" : n.external ? "not read by the collector" : n.status === "down" ? "not answering"
+                  : [n.clients ? `${n.clients} device${n.clients === 1 ? "" : "s"}${n.wireless === n.clients ? " on Wi-Fi" : n.wireless ? ` (${n.wireless} Wi-Fi)` : ""}` : "", n.cpuPct != null ? `CPU ${n.cpuPct}%` : ""].filter(Boolean).join(" · ") || `${n.portsUp}/${n.portsTotal} ports up`;
+                const max = Math.floor((W - 44) / 6.6);
+                const cut = (s: string, k: number) => (s.length > k ? s.slice(0, k - 1) + "…" : s);
+                const label = `${n.name}: ${NODE_KIND[n.kind]}${n.vendor ? ", " + n.vendor : ""}${n.address && n.kind !== "internet" ? ", " + n.address : ""}, ${n.status === "up" ? "answering" : n.status === "down" ? "not answering" : n.status}${healthText(n) ? ", " + healthText(n) : ""}${n.clients ? `, ${n.clients} devices` : ""}`;
+                return (
+                  <g key={n.id} className="net-node" data-node={n.id} data-kind={n.kind} data-status={n.status} transform={`translate(${x} ${y})`} tabIndex={0} role="button" aria-label={label} aria-pressed={chosen}
+                    onClick={() => pick({ node: n.id })} onKeyDown={keyPick({ node: n.id })}>
+                    <title>{label}</title>
+                    <rect width={W} height={H} rx={12} className={cx("net-node-box", `net-node-box--${n.status}`, n.external && "net-node-box--ext", chosen && "net-node-box--chosen")} />
+                    <Icon x={10} y={11} width={18} height={18} className={cx(n.status === "up" ? "text-aqua" : n.status === "down" ? "text-red" : n.status === "degraded" ? "text-amber" : "text-mute")} aria-hidden />
+                    <text x={36} y={25} className="fill-current text-[12.5px] font-semibold">{cut(n.name, max)}</text>
+                    <text x={12} y={47} className="fill-current text-[11px] text-mute">{cut(line2, Math.floor((W - 20) / 6))}</text>
+                    {n.status === "down" && <circle cx={W - 12} cy={12} r={5} className="fill-current text-red" />}
+                  </g>
+                );
+              })}
+            </svg>
+          )}
+        </div>
+        <p className="mt-2 px-1 text-[12px] text-mute">Pick a piece of equipment or a cable for its graphs. Cables come from what each port says is behind it (LLDP, CDP, MikroTik's neighbour list, or the collector's settings).</p>
+      </Card>
+      {selNode && (
+        <Card className="net-map-detail p-4 sm:p-5" data-node={selNode.id}>
+          <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+            <div><h2 className="text-base font-semibold">{selNode.name}</h2>
+              <p className="text-[13px] text-mute">{selNode.vendor && <b className="text-fg">{selNode.vendor} </b>}{NODE_KIND[selNode.kind]}{selNode.address ? ` · ${selNode.address}` : ""}</p></div>
+            <Button size="sm" variant="ghost" onClick={() => setSel(null)}>Close</Button>
+          </div>
+          {selDevice ? (
+            <>
+              <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <Stat label="CPU" value={selDevice.cpuPct == null ? "–" : `${selDevice.cpuPct}%`} />
+                <Stat label="Memory" value={selDevice.memPct == null ? "–" : `${selDevice.memPct}%`} />
+                <Stat label="Temperature" value={selDevice.tempC == null ? "–" : `${selDevice.tempC} °C`} />
+                <Stat label="Up for" value={selDevice.status === "up" ? uptime(selDevice.uptimeS) : "not answering"} />
+              </div>
+              {selDevice.ports.length > 0 && <div className="port-strip mb-4 flex flex-wrap gap-1.5">{selDevice.ports.map((p) => <PortChip key={p.ifIndex} p={p} vlans={vlans} />)}</div>}
+              <DeviceGraphs device={selDevice} />
+            </>
+          ) : <Note>{selNode.kind === "internet" ? "The internet links: their health and failover are on the Internet tab." : "Equipment the collector doesn't read: one of the equipment you list saw it on a cable. Add it to the collector's settings to see its ports and traffic."}</Note>}
+        </Card>
+      )}
+      {selLink && (() => {
+        const ends = [selLink.a, selLink.b];
+        const withPort = ends.find((x) => x.ifIndex != null && devices.some((d) => d.id === x.node));
+        const dev = withPort ? devices.find((d) => d.id === withPort.node) : null;
+        return (
+          <Card className="net-map-detail p-4 sm:p-5" data-link={selLink.id}>
+            <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+              <div><h2 className="text-base font-semibold">{nameOf(selLink.a.node)}{selLink.a.port && ` · ${selLink.a.port}`} ↔ {nameOf(selLink.b.node)}{selLink.b.port && ` · ${selLink.b.port}`}</h2>
+                <p className="text-[13px] text-mute">{selLink.up ? "Up" : "Down"}{selLink.speedMbps ? ` · ${speedWord(selLink.speedMbps)}` : ""}{selLink.util != null ? ` · ${selLink.util}% full at its busiest direction` : ""}</p></div>
+              <Button size="sm" variant="ghost" onClick={() => setSel(null)}>Close</Button>
+            </div>
+            {dev && withPort && withPort.ifIndex != null ? <PortTrafficChart device={dev} port={{ ifIndex: withPort.ifIndex, name: withPort.port }} />
+              : <Note>Neither end of this link is a port the collector reads, so it has no traffic graph.</Note>}
+          </Card>
+        );
+      })()}
+    </div>
+  );
+}
+
 // ------------------------------------------------------------------ equipment
 function EquipmentTab({ vlans }: { vlans: NetVlan[] }) {
   const { pid } = usePortal();
   const e = useAsync(() => get<{ devices: NetDevice[] }>(`/v1/properties/${pid}/network/devices`), [pid], { live: (x) => x.type === "network" && x.propertyId === pid });
   const [open, setOpen] = useState<string | null>(null);
+  const [graphs, setGraphs] = useState<string | null>(null);
   if (!e.data) return e.error != null ? <LoadError error={e.error} /> : <Loading label="Reading the equipment…" />;
   if (!e.data.devices.length) return <Empty icon={<Server className="size-6 text-aqua" />}>No equipment reported yet.</Empty>;
   return (
@@ -179,7 +456,7 @@ function EquipmentTab({ vlans }: { vlans: NetVlan[] }) {
                 <span className={cx("grid size-10 shrink-0 place-items-center rounded-xl border", d.status === "up" ? "border-aqua/30 text-aqua" : "border-red/40 text-red")}><Icon className="size-5" /></span>
                 <div className="min-w-0">
                   <h2 className="truncate text-base font-semibold">{d.name}</h2>
-                  <p className="text-[13px] text-mute">{d.vendor && <span className="net-vendor font-medium text-ink">{d.vendor} </span>}{kindName}{d.address ? ` · ${d.address}` : ""}{d.description ? ` · ${d.description}` : ""}</p>
+                  <p className="text-[13px] text-mute">{d.vendor && <span className="net-vendor font-medium text-fg">{d.vendor} </span>}{kindName}{d.address ? ` · ${d.address}` : ""}{d.description ? ` · ${d.description}` : ""}</p>
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -199,10 +476,14 @@ function EquipmentTab({ vlans }: { vlans: NetVlan[] }) {
                   {d.ports.map((p) => <PortChip key={p.ifIndex} p={p} vlans={vlans} />)}
                 </div>
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[13px] text-mute">
-                  <span>{d.portsUp} of {d.portsTotal} ports up · {d.ports.filter((p) => p.uplink).length} uplinks · {d.ports.reduce((n, p) => n + p.clients, 0)} devices behind it</span>
-                  <Button size="sm" variant="ghost" className="ports-toggle" aria-expanded={shown} onClick={() => setOpen(shown ? null : d.id)}>{shown ? "Hide ports" : "All ports"}</Button>
+                  <span>{d.portsUp} of {d.portsTotal} ports up · {d.ports.filter((p) => p.uplink).length} uplinks · {d.ports.reduce((n, p) => n + p.clients, 0)} devices behind it{healthText(d) && <span className="net-health"> · {healthText(d)}</span>}</span>
+                  <span className="flex gap-1">
+                    <Button size="sm" variant="ghost" className="graphs-toggle" aria-expanded={graphs === d.id} onClick={() => setGraphs(graphs === d.id ? null : d.id)}>{graphs === d.id ? "Hide graphs" : "Graphs"}</Button>
+                    <Button size="sm" variant="ghost" className="ports-toggle" aria-expanded={shown} onClick={() => setOpen(shown ? null : d.id)}>{shown ? "Hide ports" : "All ports"}</Button>
+                  </span>
                 </div>
                 {shown && <div className="mt-2 overflow-x-auto"><PortsTable ports={d.ports} vlans={vlans} /></div>}
+                {graphs === d.id && <div className="mt-4"><DeviceGraphs device={d} /></div>}
               </>
             )}
           </Card>
@@ -285,7 +566,9 @@ function DevicesTab({ vlans, vlan, setVlan }: { vlans: NetVlan[]; vlan: number |
                     <td className="px-2 py-2.5 font-mono whitespace-nowrap">{x.ip || "–"}</td>
                     <td className="px-2 py-2.5 font-mono whitespace-nowrap">{x.mac}</td>
                     <td className="px-2 py-2.5 whitespace-nowrap">{vlanName(vlans, x.vlan)}</td>
-                    <td className="px-2 py-2.5">{x.deviceName ? <>{x.deviceName}{x.portName && <span className="text-mute"> · {x.portName}</span>}</> : <span className="text-mute">not placed yet</span>}</td>
+                    <td className="px-2 py-2.5">{x.deviceName ? <>{x.deviceName}{x.portName && <span className="text-mute"> · {x.portName}</span>}</> : <span className="text-mute">not placed yet</span>}
+                      {x.wireless && <span className="client-wifi ml-1.5 inline-flex items-center gap-1 text-[12px] text-mute" data-signal={x.signalDbm ?? ""} title={x.signalDbm != null ? `Wi-Fi signal ${x.signalDbm} dBm (${signalWord(x.signalDbm)})` : "On Wi-Fi"}>
+                        <Wifi className={cx("size-3.5", x.signalDbm == null ? "" : x.signalDbm >= -60 ? "text-green" : x.signalDbm >= -72 ? "text-amber" : "text-red")} aria-hidden />{x.signalDbm != null ? `${x.signalDbm} dBm · ${signalWord(x.signalDbm)}` : "Wi-Fi"}</span>}</td>
                     <td className="px-2 py-2.5 whitespace-nowrap tabular-nums">{x.sharedPort ? <span className="text-mute" title="Shares the port with other devices (e.g. on Wi-Fi): only the port's total is measured">shared</span> : rate(x.downBps)}</td>
                     <td className="px-2 py-2.5 whitespace-nowrap tabular-nums">{x.sharedPort ? <span className="text-mute">shared</span> : rate(x.upBps)}</td>
                     <td className="px-2 py-2.5 whitespace-nowrap text-mute">{x.active ? "now" : ago(x.lastSeenAt)}</td>
@@ -294,7 +577,7 @@ function DevicesTab({ vlans, vlan, setVlan }: { vlans: NetVlan[]; vlan: number |
               </tbody>
             </table>
           </div>
-          <p className="mt-3 text-[12px] text-mute">A device's own traffic is shown when it has a switch port to itself. Devices on Wi-Fi share the access point's port, so only the access point's total is measured.</p>
+          <p className="mt-3 text-[12px] text-mute">A device's own traffic is shown when it has a switch port to itself, or when its access point measures each Wi-Fi device (MikroTik does). Otherwise devices on Wi-Fi share the access point's port, so only the access point's total is measured.</p>
         </>
       )}
     </Card>

@@ -474,16 +474,18 @@ export interface IspLink {
 // ---- network platform (switches, router, access points, VLANs, devices on the network)
 export interface NetCollector { configured: boolean; simulated: boolean; status: "online" | "offline" | "unknown"; reportedAt: string | null; version: string; lastError: string; updatedAt?: string }
 export type NetKind = "router" | "firewall" | "switch" | "ap" | "other";
-export interface NetPort { ifIndex: number; name: string; alias: string; up: boolean; speedMbps: number | null; vlan: number | null; uplink: boolean; neighbor: string;
+export interface NetPort { ifIndex: number; name: string; alias: string; up: boolean; speedMbps: number | null; vlan: number | null; uplink: boolean; neighbor: string; neighborAddr: string;
   /** the switch's own counters: in = received from the device */
   inBps: number | null; outBps: number | null; inErrors: number | null; outErrors: number | null; clients: number }
 /** What a device did not share over SNMP (the collector's --check says how to turn each on). */
 export type NetGap = "ports" | "counters32" | "macs" | "vlans" | "port_vlans" | "neighbours" | "arp";
-export interface NetDevice { id: string; key: string; name: string; kind: NetKind; address: string; description: string; vendor: string; gaps: NetGap[]; uptimeS: number | null; status: "up" | "down"; lastError: string;
+export interface NetDevice { id: string; key: string; name: string; kind: NetKind; address: string; description: string; vendor: string; gaps: NetGap[]; sysName: string;
+  /** health, where the device shares it (HOST-RESOURCES-MIB; MikroTik's gauges for temperature) */
+  cpuPct: number | null; memPct: number | null; tempC: number | null; uptimeS: number | null; status: "up" | "down"; lastError: string;
   portsUp: number; portsTotal: number; firstSeenAt: string; lastSeenAt: string | null; downSince: string | null; ticketId: string | null; ports: NetPort[] }
 export interface NetVlan { id: number; name: string; clients: number; ports: number; downBps: number | null; upBps: number | null }
 export interface NetClient { mac: string; ip: string; hostname: string; vendor: string; randomised: boolean; vlan: number | null; deviceId: string | null; deviceName: string; deviceKind: NetKind | "";
-  ifIndex: number | null; portName: string; sharedPort: boolean; downBps: number | null; upBps: number | null; firstSeenAt: string; lastSeenAt: string; active: boolean }
+  ifIndex: number | null; portName: string; sharedPort: boolean; downBps: number | null; upBps: number | null; wireless: boolean; signalDbm: number | null; firstSeenAt: string; lastSeenAt: string; active: boolean }
 export interface NetOverview {
   collector: NetCollector;
   equipment: { total: number; up: number; down: number; byKind: Record<NetKind, number> };
@@ -491,6 +493,13 @@ export interface NetOverview {
   activeDevices: number; vlans: NetVlan[]; traffic: { downBps: number; upBps: number };
 }
 export interface NetPoint { at: string; downBps: number; upBps: number }
+export interface NetHealthPoint { at: string; cpuPct: number | null; memPct: number | null; tempC: number | null }
+/** The live map: equipment (and the unknown or internet ends of its cables) and the cables between them. */
+export interface NetNode { id: string; name: string; kind: NetKind | "internet" | "unknown"; vendor: string; address: string; status: "up" | "down" | "degraded" | "unknown";
+  cpuPct: number | null; memPct: number | null; tempC: number | null; portsUp: number; portsTotal: number; clients: number; wireless: number; external: boolean }
+export interface NetLinkEnd { node: string; port: string; ifIndex: number | null; up: boolean | null; speedMbps: number | null; inBps: number | null; outBps: number | null }
+export interface NetLink { id: string; a: NetLinkEnd; b: NetLinkEnd; speedMbps: number | null; up: boolean; util: number | null }
+export interface NetTopology { nodes: NetNode[]; links: NetLink[]; reportedAt: string | null; simulated: boolean }
 
 /** Stored reading rows (snake_case, as the database returns them). */
 export interface LinkReadingRow {

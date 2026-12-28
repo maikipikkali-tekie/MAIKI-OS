@@ -7,6 +7,8 @@
 //   vtp, vmVlan, trunks, cdp   Cisco's VLAN list, access VLANs, trunks and CDP neighbours
 //   perVlan { [vlan]: { bridge, fdb } }   Cisco's per-VLAN MAC tables, read as community@VLAN or v3 context vlan-N
 //   noBulk        drops GETBULK requests (answers GET and GETNEXT only)
+//   hr { cpu: [load %...], storage: [{ index, type, size, used }] }   HOST-RESOURCES-MIB (CPU load, memory)
+//   mt { neighbors, wl, cm, gauges, temp10 }   MikroTik: neighbour table, Wi-Fi clients (local radio, CAPsMAN), gauges, old temperature
 //   const dev = await standin(16161, { name, descr, community, user?, ifs: [...], bridge, pvid, vlans, fdb, arp, lldpLoc, lldp })
 //   dev.addOctets(ifIndex, inBytes, outBytes); dev.close()
 const snmp = require("net-snmp");
@@ -90,6 +92,30 @@ function standin(port, d) {
     table("lldpRemTable", "1.0.8802.1.1.2.1.4.1.1",
       [col(1, "lldpRemTimeMark", T.TimeTicks, NA), col(2, "lldpRemLocalPortNum", T.Integer, NA), col(3, "lldpRemIndex", T.Integer, NA), col(9, "lldpRemSysName", T.OctetString)],
       [{ columnName: "lldpRemTimeMark" }, { columnName: "lldpRemLocalPortNum" }, { columnName: "lldpRemIndex" }], (d.lldp || []).map((l) => [0, l.local, l.rem || 1, l.name]));
+    // HOST-RESOURCES-MIB
+    if (d.hr) {
+      table("hrProcessorTable", "1.3.6.1.2.1.25.3.3.1", [col(2, "hrProcessorLoad", T.Integer), col(99, "hrDeviceIndex", T.Integer, NA)], [{ columnName: "hrDeviceIndex" }],
+        (d.hr.cpu || []).map((l, i) => [l, 196608 + i]));
+      table("hrStorageTable", "1.3.6.1.2.1.25.2.3.1", [col(1, "hrStorageIndex", T.Integer, NA), col(2, "hrStorageType", T.OID), col(4, "hrStorageAllocationUnits", T.Integer),
+        col(5, "hrStorageSize", T.Integer), col(6, "hrStorageUsed", T.Integer)], [{ columnName: "hrStorageIndex" }],
+        (d.hr.storage || []).map((x) => [x.index, x.type, x.units || 1024, x.size, x.used]));
+    }
+    // MikroTik RouterOS (MIKROTIK-MIB)
+    const mt = d.mt || null;
+    if (mt) {
+      table("mtxrWlRtabTable", "1.3.6.1.4.1.14988.1.1.1.2.1", [col(1, "mtxrWlRtabAddr", T.OctetString, NA), col(2, "mtxrWlRtabIface", T.Integer, NA), col(3, "mtxrWlRtabStrength", T.Integer),
+        col(4, "mtxrWlRtabTxBytes", T.Counter), col(5, "mtxrWlRtabRxBytes", T.Counter)], [{ columnName: "mtxrWlRtabAddr", length: 6 }, { columnName: "mtxrWlRtabIface" }],
+        (mt.wl || []).map((w) => [macBuf(w.mac), w.ifIndex, w.signal, u32(w.tx || 0), u32(w.rx || 0)]));
+      table("mtxrWlCMRtabTable", "1.3.6.1.4.1.14988.1.1.1.5.1", [col(1, "mtxrWlCMRtabAddr", T.OctetString, NA), col(2, "mtxrWlCMRtabIface", T.Integer, NA),
+        col(4, "mtxrWlCMRtabTxBytes", T.Counter64), col(5, "mtxrWlCMRtabRxBytes", T.Counter64), col(11, "mtxrWlCMRtabRxStrength", T.Integer)],
+        [{ columnName: "mtxrWlCMRtabAddr", length: 6 }, { columnName: "mtxrWlCMRtabIface" }], (mt.cm || []).map((w) => [macBuf(w.mac), w.ifIndex, c64(w.tx || 0), c64(w.rx || 0), w.signal]));
+      if (mt.temp10 != null) scalar("mtxrHlTemperature", "1.3.6.1.4.1.14988.1.1.3.10", T.Integer, mt.temp10);
+      table("mtxrGaugeTable", "1.3.6.1.4.1.14988.1.1.3.100.1", [col(1, "mtxrGaugeIndex", T.Integer, NA), col(2, "mtxrGaugeName", T.OctetString), col(3, "mtxrGaugeValue", T.Integer),
+        col(4, "mtxrGaugeUnit", T.Integer)], [{ columnName: "mtxrGaugeIndex" }], (mt.gauges || []).map((g, i) => [i + 1, g.name, g.value, g.unit ?? 1]));
+      table("mtxrNeighborTable", "1.3.6.1.4.1.14988.1.1.11.1.1", [col(1, "mtxrNeighborIndex", T.Integer, NA), col(2, "mtxrNeighborIpAddress", T.IpAddress), col(3, "mtxrNeighborMacAddress", T.OctetString),
+        col(6, "mtxrNeighborIdentity", T.OctetString), col(8, "mtxrNeighborInterfaceID", T.Integer)], [{ columnName: "mtxrNeighborIndex" }],
+        (mt.neighbors || []).map((n, i) => [i + 1, n.ip || "0.0.0.0", macBuf(n.mac || "00:00:00:00:00:00"), n.identity, n.ifIndex]));
+    }
     // Cisco's per-VLAN MAC tables: each its own MIB, picked by the community (name@VLAN) or the v3 context (vlan-N)
     const views = new Map();
     for (const [vlan, v] of Object.entries(d.perVlan || {})) {
@@ -122,6 +148,14 @@ function standin(port, d) {
         mib.setTableSingleCell("ifTable", 10, [ifIndex], u32(c.in)); mib.setTableSingleCell("ifTable", 16, [ifIndex], u32(c.out));
       },
       setUp(ifIndex, up) { mib.setTableSingleCell("ifTable", 8, [ifIndex], up ? 1 : 2); },
+      /** Moves a MikroTik Wi-Fi client's byte counters on (local radio table, or CAPsMAN with cm = true). */
+      addWifi(mac, ifIndex, txBytes, rxBytes, cm = false) {
+        const list = cm ? mt.cm : mt.wl, w = list.find((x) => x.mac === mac && x.ifIndex === ifIndex);
+        w.tx = (w.tx || 0) + txBytes; w.rx = (w.rx || 0) + rxBytes;
+        const idx = [macBuf(mac), ifIndex];
+        if (cm) { mib.setTableSingleCell("mtxrWlCMRtabTable", 4, idx, c64(w.tx)); mib.setTableSingleCell("mtxrWlCMRtabTable", 5, idx, c64(w.rx)); }
+        else { mib.setTableSingleCell("mtxrWlRtabTable", 4, idx, u32(w.tx)); mib.setTableSingleCell("mtxrWlRtabTable", 5, idx, u32(w.rx)); }
+      },
       close: () => new Promise((r) => { try { agent.close(r); } catch { r(); } setTimeout(r, 500); }),
     });
     void reject;

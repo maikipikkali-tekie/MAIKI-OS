@@ -254,6 +254,8 @@ never makes network figures up, and automatic failover waits for real readings.
    `/etc/maiki/network-password`, list the equipment in `/etc/maiki/network.json`, run `--check`, then start `maiki-network`.
    `--check` says for each device whether it answered, its brand, and what to change on it where something is missing.
    Cisco, Huawei, TP-Link, Ubiquiti and other brands are handled, including Cisco's per-VLAN MAC tables and SNMP v1 equipment.
+   For a MikroTik, `node collector.js --discover` finds it on the network and `--mikrotik-setup <address> --save` prints the
+   RouterOS commands for a read-only SNMP v3 user (keys made on the box, never sent to Maiki) and adds it to the settings.
 3. Within two minutes the Collector tab shows "Collector reporting". Equipment that stops answering gets a ticket after 5 minutes;
    a collector quiet for 15 minutes gets one too (`journalctl -u maiki-network` on the box shows why).
 

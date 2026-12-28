@@ -106,4 +106,35 @@ async function report(req, res, { propertyId: pid }, b, rawBody) {
   json(res, 200, { ok: true, ...out });
 }
 
-module.exports = { overview, devices, vlans, clients, traffic, collectorGet, collectorSave, report };
+// GET /v1/properties/:propertyId/network/topology   the live map: equipment, the cables between them, how full each one is
+async function topology(req, res, { propertyId: pid }) {
+  if (!allowed(req, res, pid, "network.devices")) return;
+  await NP.catchUp(pid);
+  json(res, 200, await NP.topology(pid));
+}
+async function deviceOf(pid, deviceId) {
+  if (!/^netdev_[0-9a-f]{16}$/.test(String(deviceId))) throw new HttpError(404, "not_found");
+  const d = await db.get("SELECT id FROM net_devices WHERE id = ? AND property_id = ?", [deviceId, pid]);
+  if (!d) throw new HttpError(404, "not_found");
+  return d.id;
+}
+// GET /v1/properties/:propertyId/network/devices/:deviceId/health?hours=24   CPU, memory, temperature over time
+async function deviceHealth(req, res, { propertyId: pid, deviceId }) {
+  if (!allowed(req, res, pid, "network.devices")) return;
+  const id = await deviceOf(pid, deviceId);
+  const hours = Math.min(168, Math.max(1, Math.floor(Number(qs(req).get("hours")) || 24)));
+  await NP.catchUp(pid);
+  json(res, 200, { deviceId: id, hours, points: await NP.health(pid, id, hours) });
+}
+// GET /v1/properties/:propertyId/network/devices/:deviceId/ports/:ifIndex/traffic?hours=6   one port's traffic (5-minute averages)
+async function portTraffic(req, res, { propertyId: pid, deviceId, ifIndex }) {
+  if (!allowed(req, res, pid, "network.devices")) return;
+  const id = await deviceOf(pid, deviceId);
+  const i = Number(ifIndex);
+  if (!Number.isInteger(i) || i < 0 || i > 2 ** 31 - 1) throw new HttpError(404, "not_found");
+  const hours = Math.min(NP.portDays() * 24, Math.max(1, Math.floor(Number(qs(req).get("hours")) || 6)));
+  await NP.catchUp(pid);
+  json(res, 200, { deviceId: id, ifIndex: i, hours, points: await NP.portTraffic(pid, id, i, hours) });
+}
+
+module.exports = { overview, devices, vlans, clients, traffic, topology, deviceHealth, portTraffic, collectorGet, collectorSave, report };

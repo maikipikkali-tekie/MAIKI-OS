@@ -66,6 +66,7 @@ const untilQueued = async (page, owner, n, ms = 15000) => { const t0 = Date.now(
   await fd.waitForSelector("h1:has-text('Good')");
   T("front desk lands on the Overview after changing password", await fd.locator(".nav a.on").innerText() === "Overview");
   T("the animated water surface is on the portal", (await fd.locator(".surface .surface-layer").count()) === 3 && (await fd.locator(".uw").count()) === 1);
+  T("the interface font is served and in use (not a fallback)", await fd.evaluate(async () => { await document.fonts.ready; return [...document.fonts].some((f) => /inter/i.test(f.family) && f.status === "loaded"); }));
   await fd.click(".nav a:has-text('Support')"); await fd.waitForSelector("text=Support tickets");
   T("the Support page opens from the sidebar", await fd.locator(".nav a.on").innerText() === "Support");
 
@@ -358,9 +359,21 @@ const untilQueued = async (page, owner, n, ms = 15000) => { const t0 = Date.now(
   // ---------- the network platform (admin): equipment, devices with their VLANs, traffic, the collector
   await ad.goto(BASE + "/#/network"); await ad.reload(); await ad.waitForSelector(".net-kpis");
   const adTabs = await ad.locator(".netplat [role=tab]").allInnerTexts();
-  T("an admin gets every network tab", adTabs.join(",") === "Overview,Equipment,Devices,VLANs,Internet,Collector", adTabs.join(","));
+  T("an admin gets every network tab", adTabs.join(",") === "Overview,Map,Equipment,Devices,VLANs,Internet,Collector", adTabs.join(","));
   await ad.waitForSelector(".net-traffic-total svg[role=img]");
   T("the overview draws the network's traffic", (await ad.locator(".net-traffic-total svg[role=img]").count()) === 1);
+  await ad.click(".netplat [role=tab][data-tab=map]"); await ad.waitForSelector(".net-map-svg .net-node");
+  const mapNodes = await ad.locator(".net-map-svg .net-node").count();
+  T("the live map draws the internet, router, switch and access points, joined by cables", (await ad.locator(".net-node[data-kind=internet]").count()) === 1 &&
+    (await ad.locator(".net-node[data-kind=router]").count()) >= 1 && (await ad.locator(".net-node[data-kind=switch]").count()) >= 1 && (await ad.locator(".net-node[data-kind=ap]").count()) >= 1 &&
+    (await ad.locator(".net-map-svg .net-map-link").count()) >= mapNodes - 1, `${mapNodes}`);
+  T("each cable is coloured by how full it is, with a legend to read it", (await ad.locator(".net-map-link[data-tone]").count()) >= 1 && (await ad.locator(".net-map-legend li").count()) === 5);
+  await ad.locator(".net-node[data-kind=switch]").first().click(); await ad.waitForSelector(".net-map-detail .net-health-chart svg[role=img]");
+  await ad.waitForSelector(".net-map-detail .net-port-chart svg[role=img]");
+  T("picking the switch on the map opens its CPU, memory and port traffic graphs", (await ad.locator(".net-map-detail .net-health-chart svg[role=img]").count()) === 1 &&
+    (await ad.locator(".net-map-detail .net-port-chart svg[role=img]").count()) === 1);
+  await ad.locator(".net-node[data-kind=switch]").first().focus(); await ad.keyboard.press("Enter");
+  T("and the keyboard works: Enter on it closes them again", (await ad.locator(".net-map-detail").count()) === 0);
   await ad.click(".netplat [role=tab][data-tab=equipment]"); await ad.waitForSelector(".net-device");
   T("equipment lists the router, switch and access points with their ports", (await ad.locator(".net-device[data-kind=router]").count()) >= 1 && (await ad.locator(".net-device[data-kind=switch]").count()) >= 1 && (await ad.locator(".net-device[data-kind=ap]").count()) >= 1 && (await ad.locator(".port-strip .port").count()) >= 24);
   T("each piece of equipment shows its brand", (await ad.locator(".net-device[data-kind=router] .net-vendor").first().textContent())?.trim() === "Huawei" &&
@@ -368,8 +381,12 @@ const untilQueued = async (page, owner, n, ms = 15000) => { const t0 = Date.now(
   T("and no 'not shared' note where the equipment shares everything", (await ad.locator(".net-gaps").count()) === 0);
   await ad.locator(".net-device[data-kind=switch] .ports-toggle").first().click(); await ad.waitForSelector(".ports-table");
   T("a switch's ports show their VLAN and traffic", (await ad.locator(".ports-table tbody tr").count()) >= 24 && (await ad.locator(".ports-table tbody tr:has-text('uplink')").count()) >= 1);
+  T("each equipment card says its CPU, memory and temperature", /CPU \d+% · memory \d+% · [\d.]+ °C/.test((await ad.locator(".net-device[data-kind=router] .net-health").first().textContent()) || ""));
+  await ad.locator(".net-device[data-kind=router] .graphs-toggle").first().click(); await ad.waitForSelector(".net-device-graphs .net-temp-chart svg[role=img]");
+  T("its Graphs button draws its health over time, temperature included", (await ad.locator(".net-device-graphs .net-health-chart svg[role=img]").count()) === 1 && (await ad.locator(".net-device-graphs .net-temp-chart svg[role=img]").count()) === 1);
   await ad.click(".netplat [role=tab][data-tab=devices]"); await ad.waitForSelector(".clients-table .client");
   const allClients = await ad.locator(".clients-table .client").count();
+  T("Wi-Fi devices show their signal strength", (await ad.locator(".clients-table .client-wifi[data-signal]").count()) >= 1 && /-\d+ dBm · (strong|fair|weak)/.test((await ad.locator(".clients-table .client-wifi").first().textContent()) || ""));
   await ad.selectOption(".client-vlan select", "40"); await ad.waitForFunction(() => { const r = [...document.querySelectorAll(".clients-table .client")]; return r.length > 0 && r.every((x) => x.getAttribute("data-vlan") === "40"); });
   const cams = await ad.locator(".clients-table .client").count();
   T("every active device is listed and the VLAN filter narrows it", allClients > 10 && cams > 0 && cams < allClients, `${allClients} / ${cams}`);

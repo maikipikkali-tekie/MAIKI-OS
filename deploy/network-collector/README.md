@@ -15,6 +15,20 @@ It works with any brand that speaks standard SNMP: Huawei, MikroTik, TP-Link, Ci
 | Each device's IP address | IP-MIB on the router (its ARP table) |
 | Which ports lead to other equipment (uplinks) | LLDP-MIB |
 
+Where a brand does it differently, the collector falls back by itself:
+
+| Brand or kind | What is different | What the collector does |
+|---|---|---|
+| Cisco IOS / IOS-XE (Catalyst) | No Q-BRIDGE-MIB. One MAC table per VLAN. CDP rather than LLDP | VLANs from CISCO-VTP-MIB, access VLANs from CISCO-VLAN-MEMBERSHIP-MIB, a trunk's native VLAN, neighbours from CDP, and each VLAN's MAC table read on its own (`community@VLAN` on v2c, context `vlan-N` on v3) |
+| Older TP-Link, and anything on SNMP v1 | No 64-bit counters, sometimes no ifXTable | 32-bit counters, with a wrap-around counted, and speed from `ifSpeed` |
+| Switches with one MAC table for all VLANs (shared learning) | The table's number is not the VLAN | Each device gets its port's VLAN |
+| Ubiquiti UniFi and EdgeSwitch | Standard MIBs. Access points don't share their Wi-Fi clients | Wireless devices show behind the switch port the access point is plugged into |
+| Huawei VRP | Standard MIBs, but the default view can hide tables | `--check` says which, and the command to open the view |
+| Equipment that drops bulk requests | No answer to GETBULK | Reads one row at a time |
+
+Each device's brand is worked out from its description and the maker's number in `sysObjectID`. Maiki shows it on the
+Equipment tab, with a note on any device that does not share something the platform uses.
+
 Traffic per second is worked out on the box from two readings a minute apart. The first report after a start
 carries no rates. Rates appear from the second report.
 
@@ -38,9 +52,11 @@ carries no rates. Rates appear from the second report.
    sudo chown maiki-net /etc/maiki/network-password /etc/maiki/network.json
    sudo chmod 600 /etc/maiki/network-password /etc/maiki/network.json
    ```
-4. **Try one round** without sending anything:
-   `sudo -u maiki-net MAIKI_NETWORK_CONFIG=/etc/maiki/network.json node collector.js --once --print`.
-   Check that every piece of equipment shows `"up": true`.
+4. **Check each device** without sending anything:
+   `sudo -u maiki-net MAIKI_NETWORK_CONFIG=/etc/maiki/network.json node collector.js --check`.
+   For each piece of equipment it says whether it answered, its brand, how many ports, VLANs, devices and neighbours
+   it shared, and, for anything missing, what to change on that device (for example the Cisco or Huawei command).
+   Fix what it lists and run it again. `--once --print` shows the full report that would be sent.
 5. **Start it**: `sudo cp maiki-network.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now maiki-network`.
    Within two minutes the portal shows "Collector reporting". Logs: `journalctl -u maiki-network -f`.
 
@@ -55,6 +71,10 @@ carries no rates. Rates appear from the second report.
 | `devices[]` | One entry per piece of equipment: `key` (short, unique, never change it), `name`, `kind` (`router`, `switch`, `ap`, `firewall`, `other`), `address`, `snmp` |
 | `snmp` | v3: `version: "3"`, `user`, `authProtocol` (`sha`, `sha256`, `md5`), `authKey`, `privProtocol` (`aes`, `aes256b`, `des`), `privKey`. v2c: `version: "2c"`, `community`. Optional `port`, `timeoutMs` |
 | `devices[].arp` | `true` to also read the IP address table of a switch that routes (layer-3 switches) |
+| `devices[].uplinks` | Port names that lead to other equipment, for switches without LLDP or CDP, e.g. `["Gi1/0/48"]` |
+| `devices[].vendor` | Set the brand by hand if it is not recognised |
+| `devices[].perVlanFdb` | `false` to stop reading a Cisco's MAC table per VLAN; `true` to do it on another brand that needs it |
+| `snmp.bulk` | `false` for equipment that drops bulk requests (found by itself too) |
 | `links[]` | One entry per internet line: `linkId` (the Collector tab's example settings list each line's id), `target` (host:port to time, default `1.1.1.1:443`), `localAddress` (the box's address on that line, so each line is timed on its own), `device` and `port` (the router port that line plugs into, for its traffic) |
 | `names` | Names for devices by IP address, e.g. `{ "192.168.1.20": "Reception PC" }` |
 | `reverseDns` | `false` to skip looking up device names in the local DNS |
@@ -65,5 +85,7 @@ Equipment passwords stay in this file on the box. They are never sent to Maiki.
 
 - A device plugged straight into a switch port gets its own download and upload figures.
 - Devices on Wi-Fi share their access point's port, so only the access point's total is measured. The device is still listed, with its VLAN and access point.
+- A device's VLAN comes from the switch's MAC table where the switch keeps one per VLAN, otherwise from the port's VLAN. On a trunk port without per-VLAN tables, that is the trunk's native VLAN.
+- 32-bit counters (SNMP v1, older switches) wrap every 34 seconds at a full gigabit. On a port busier than about 500 Mbit/s a minute's traffic can be missed. The Equipment tab says so on that device.
 - Phones and laptops often use a private (random) MAC address. They are listed, marked "private address", and the maker is unknown.
 - If a piece of equipment stops answering, Maiki shows it as "not answering" at once and raises a ticket after 5 minutes. If the collector itself goes quiet for 15 minutes, Maiki raises a ticket too.

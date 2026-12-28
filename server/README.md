@@ -8,9 +8,9 @@ Run commands from the repository root (see the root README). From this folder:
 ```
 npm start          # API on http://localhost:4000 (and the built web apps, if client/dist exists)
 npm run dev        # API in demo mode with sample tickets
-npm test           # 1933 API checks on throwaway databases (SQLite)
+npm test           # 1985 API checks on throwaway databases (SQLite)
 npm run test:pg    # the same checks on a real PostgreSQL server
-npm run test:ui    # 285 browser checks (build the client first; needs Playwright + Chromium)
+npm run test:ui    # 287 browser checks (build the client first; needs Playwright + Chromium)
 npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (build the client first)
 ```
 `MAIKI_DEV_LOGIN=1` lets anyone sign in with just a user ID. Demos and tests only, never on a real server.
@@ -109,6 +109,10 @@ npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (b
   failover waits (it only acts on stored readings under 5 minutes old). Only a development machine simulates readings.
 - **Network platform** (`lib/netplatform.js`, `routes/netplatform.js`): the on-site collector (`deploy/network-collector`) reads every
   switch, router and access point over SNMP (any brand) and reports once a minute to `POST /v1/network/collector/:propertyId/report`.
+  Where a brand differs from the standard MIBs it falls back by itself (Cisco: VTP VLANs, access/trunk VLANs, CDP, per-VLAN MAC
+  tables; SNMP v1 and older switches: 32-bit counters with wrap-around; shared-learning MAC tables; equipment that drops GETBULK).
+  Each device carries its brand (`vendor`) and what it did not share (`gaps`: ports, counters32, macs, vlans, port_vlans,
+  neighbours, arp), shown on the Equipment tab; `node collector.js --check` on the box says what to change on each device.
   `GET …/network/overview` (equipment answering, devices on the network, traffic now, VLANs), `…/devices` (equipment with every port:
   state, speed, VLAN, rates, errors, uplinks), `…/vlans`, `…/clients?vlan=&q=&all=1` (each device: IP, MAC, maker, VLAN, the switch
   port or access point it is on, its own rates when it has a port to itself), `…/traffic?scope=total|vlan|link&key=&hours=` (up to 7

@@ -89,6 +89,8 @@ function mac(v) {
 // A locally administered address (second-lowest bit of the first byte): phones and laptops make these up per network.
 const randomised = (m) => (parseInt(m.slice(0, 2), 16) & 2) === 2;
 const vlanId = (v) => { const n = int(v, 0, 5000); return n && n >= 1 && n <= 4094 ? n : null; };
+// what a device did not share over SNMP (deploy/network-collector: readDevice)
+const GAPS = ["ports", "counters32", "macs", "vlans", "port_vlans", "neighbours", "arp"];
 
 function parse(b) {
   if (!b || typeof b !== "object") bad("expected a JSON report");
@@ -99,7 +101,8 @@ function parse(b) {
     if (!key || keys.has(key)) bad("every device needs its own key");
     keys.add(key);
     devices.push({ key, name: str(d.name, 80) || key, kind: KINDS.includes(d.kind) ? d.kind : "other", address: str(d.address, 80),
-      description: str(d.description, 200), uptimeS: int(d.uptimeS, 0, 1e11), up: d.up !== false, error: str(d.error, 200) });
+      description: str(d.description, 200), vendor: str(d.vendor, 40), gaps: Array.isArray(d.gaps) ? GAPS.filter((g) => d.gaps.includes(g)) : [],
+      uptimeS: int(d.uptimeS, 0, 1e11), up: d.up !== false, error: str(d.error, 200) });
   }
   const ports = [];
   for (const p of arr("ports", 20000)) {
@@ -149,12 +152,12 @@ async function ingest(pid, body, at = Date.now(), { traffic = true } = {}) {
       const myPorts = r.ports.filter((p) => p.device === d.key);
       const up = myPorts.filter((p) => p.up).length;
       if (!old) {
-        await db.run(`INSERT INTO net_devices (id, property_id, dkey, name, kind, address, description, uptime_s, status, last_error, ports_up, ports_total, first_seen_at, last_seen_at, down_since, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [id, pid, d.key, d.name, d.kind, d.address, d.description, d.uptimeS, d.up ? "up" : "down", d.error, up, myPorts.length, t, d.up ? t : null, d.up ? null : t, t]);
+        await db.run(`INSERT INTO net_devices (id, property_id, dkey, name, kind, address, description, vendor, gaps, uptime_s, status, last_error, ports_up, ports_total, first_seen_at, last_seen_at, down_since, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [id, pid, d.key, d.name, d.kind, d.address, d.description, d.vendor, d.gaps.join(","), d.uptimeS, d.up ? "up" : "down", d.error, up, myPorts.length, t, d.up ? t : null, d.up ? null : t, t]);
       } else if (d.up) {
-        await db.run(`UPDATE net_devices SET name = ?, kind = ?, address = ?, description = ?, uptime_s = ?, status = 'up', last_error = '', ports_up = ?, ports_total = ?,
-          last_seen_at = ?, down_since = NULL, ticket_id = NULL, updated_at = ? WHERE id = ?`, [d.name, d.kind, d.address, d.description, d.uptimeS, up, myPorts.length, t, t, id]);
+        await db.run(`UPDATE net_devices SET name = ?, kind = ?, address = ?, description = ?, vendor = ?, gaps = ?, uptime_s = ?, status = 'up', last_error = '', ports_up = ?, ports_total = ?,
+          last_seen_at = ?, down_since = NULL, ticket_id = NULL, updated_at = ? WHERE id = ?`, [d.name, d.kind, d.address, d.description, d.vendor, d.gaps.join(","), d.uptimeS, up, myPorts.length, t, t, id]);
       } else {
         await db.run("UPDATE net_devices SET name = ?, kind = ?, address = ?, status = 'down', last_error = ?, down_since = COALESCE(down_since, ?), updated_at = ? WHERE id = ?",
           [d.name, d.kind, d.address, d.error || "not answering", t, t, id]);
@@ -311,19 +314,19 @@ async function simReport(pid, t) {
   if (!floors.length) floors.push(1);
   const b = busy(t), slot = Math.floor(t / MIN);
   const jitter = (k) => 0.7 + 0.6 * rnd(pid, k, slot);
-  const devices = [{ key: "core-router", name: "Core router", kind: "router", address: "10.99.0.1", description: "Simulated router", uptimeS: 86400 * 41 + Math.floor(t / 1000) % 86400 }];
+  const devices = [{ key: "core-router", name: "Core router", kind: "router", address: "10.99.0.1", description: "Simulated router", vendor: "Huawei", uptimeS: 86400 * 41 + Math.floor(t / 1000) % 86400 }];
   const ports = [], clients = [];
   // router: WAN and the trunk to the core switch
   ports.push({ device: "core-router", ifIndex: 1, name: "ether1", alias: "Internet", up: true, speedMbps: 1000, uplink: true, neighbor: "ISP", inBps: 0, outBps: 0 });
   ports.push({ device: "core-router", ifIndex: 2, name: "ether2", alias: "To core switch", up: true, speedMbps: 1000, uplink: true, neighbor: "Core switch", inBps: 0, outBps: 0 });
-  devices.push({ key: "core-switch", name: "Core switch", kind: "switch", address: "10.99.0.2", description: "Simulated 24-port switch", uptimeS: 86400 * 41 });
+  devices.push({ key: "core-switch", name: "Core switch", kind: "switch", address: "10.99.0.2", description: "Simulated 24-port switch", vendor: "TP-Link", uptimeS: 86400 * 41 });
   ports.push({ device: "core-switch", ifIndex: 1, name: "GE0/0/1", alias: "To router", up: true, speedMbps: 1000, uplink: true, neighbor: "Core router" });
   let cport = 2;
   // one access point per floor, each on its own core switch port (guests and TVs reach it wirelessly)
   floors.forEach((f, i) => {
     const key = `ap-floor-${f}`;
     const down = rnd(pid, key, Math.floor(t / (6 * 3600000))) < 0.04; // now and then an access point drops off for a while
-    devices.push({ key, name: `Floor ${f} access point`, kind: "ap", address: `10.99.0.${20 + i}`, description: "Simulated Wi-Fi 6 access point", uptimeS: 86400 * 9, up: !down, error: down ? "No reply (timeout)" : "" });
+    devices.push({ key, name: `Floor ${f} access point`, kind: "ap", address: `10.99.0.${20 + i}`, description: "Simulated Wi-Fi 6 access point", vendor: "Ubiquiti", uptimeS: 86400 * 9, up: !down, error: down ? "No reply (timeout)" : "" });
     if (!down) ports.push({ device: key, ifIndex: 1, name: "eth0", alias: "Uplink", up: true, speedMbps: 1000, uplink: true, neighbor: "Core switch" });
     ports.push({ device: "core-switch", ifIndex: cport, name: `GE0/0/${cport}`, alias: `AP floor ${f}`, up: !down, speedMbps: 1000, vlan: 20, uplink: false, _ap: key, _floor: f });
     cport++;
@@ -424,7 +427,8 @@ async function catchUp(pid) {
 // ------------------------------------------------------------------ reading
 const n0 = (v) => (v == null ? null : Number(v));
 function shapeDevice(d, ports) {
-  return { id: d.id, key: d.dkey, name: d.name, kind: d.kind, address: d.address, description: d.description, uptimeS: n0(d.uptime_s), status: d.status,
+  return { id: d.id, key: d.dkey, name: d.name, kind: d.kind, address: d.address, description: d.description, vendor: d.vendor || "",
+    gaps: String(d.gaps || "").split(",").filter(Boolean), uptimeS: n0(d.uptime_s), status: d.status,
     lastError: d.last_error, portsUp: Number(d.ports_up), portsTotal: Number(d.ports_total), firstSeenAt: iso(d.first_seen_at), lastSeenAt: iso(d.last_seen_at),
     downSince: iso(d.down_since), ticketId: d.ticket_id || null,
     ports: ports.map((p) => ({ ifIndex: Number(p.if_index), name: p.name, alias: p.alias, up: !!Number(p.up), speedMbps: n0(p.speed_mbps), vlan: n0(p.vlan_id),

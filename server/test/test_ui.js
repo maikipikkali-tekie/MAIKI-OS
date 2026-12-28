@@ -363,6 +363,9 @@ const untilQueued = async (page, owner, n, ms = 15000) => { const t0 = Date.now(
   T("the overview draws the network's traffic", (await ad.locator(".net-traffic-total svg[role=img]").count()) === 1);
   await ad.click(".netplat [role=tab][data-tab=equipment]"); await ad.waitForSelector(".net-device");
   T("equipment lists the router, switch and access points with their ports", (await ad.locator(".net-device[data-kind=router]").count()) >= 1 && (await ad.locator(".net-device[data-kind=switch]").count()) >= 1 && (await ad.locator(".net-device[data-kind=ap]").count()) >= 1 && (await ad.locator(".port-strip .port").count()) >= 24);
+  T("each piece of equipment shows its brand", (await ad.locator(".net-device[data-kind=router] .net-vendor").first().textContent())?.trim() === "Huawei" &&
+    (await ad.locator(".net-device[data-kind=ap] .net-vendor").first().textContent())?.trim() === "Ubiquiti");
+  T("and no 'not shared' note where the equipment shares everything", (await ad.locator(".net-gaps").count()) === 0);
   await ad.locator(".net-device[data-kind=switch] .ports-toggle").first().click(); await ad.waitForSelector(".ports-table");
   T("a switch's ports show their VLAN and traffic", (await ad.locator(".ports-table tbody tr").count()) >= 24 && (await ad.locator(".ports-table tbody tr:has-text('uplink')").count()) >= 1);
   await ad.click(".netplat [role=tab][data-tab=devices]"); await ad.waitForSelector(".clients-table .client");

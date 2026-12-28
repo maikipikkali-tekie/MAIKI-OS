@@ -251,7 +251,9 @@ never makes network figures up, and automatic failover waits for real readings.
 1. In the portal as Platform Admin: **Network → Collector → Set up the collector**. Copy the password (shown once).
 2. On the property's box, follow [deploy/network-collector/README.md](deploy/network-collector/README.md): switch on SNMP read-only
    (v3 where the equipment has it) for the box's address only, install the collector, put the password in
-   `/etc/maiki/network-password`, list the equipment in `/etc/maiki/network.json`, try `--once --print`, then start `maiki-network`.
+   `/etc/maiki/network-password`, list the equipment in `/etc/maiki/network.json`, run `--check`, then start `maiki-network`.
+   `--check` says for each device whether it answered, its brand, and what to change on it where something is missing.
+   Cisco, Huawei, TP-Link, Ubiquiti and other brands are handled, including Cisco's per-VLAN MAC tables and SNMP v1 equipment.
 3. Within two minutes the Collector tab shows "Collector reporting". Equipment that stops answering gets a ticket after 5 minutes;
    a collector quiet for 15 minutes gets one too (`journalctl -u maiki-network` on the box shows why).
 

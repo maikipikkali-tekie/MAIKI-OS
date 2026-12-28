@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { ArrowDownUp, ArrowRight, Cable, Copy, KeyRound, Laptop, Network, Router, Search, Server, ShieldAlert, Wifi } from "lucide-react";
 import { errText, get, post } from "../../api/client";
-import type { FailoverEvent, IspLink, LinkHealth, LinkReadingRow, NetClient, NetCollector, NetDevice, NetKind, NetOverview, NetPoint, NetPort, NetVlan } from "../../api/types";
+import type { FailoverEvent, IspLink, LinkHealth, LinkReadingRow, NetClient, NetCollector, NetDevice, NetGap, NetKind, NetOverview, NetPoint, NetPort, NetVlan } from "../../api/types";
 import { ChartCard, LineChart, SimpleTable, Stat, download } from "../../components/charts";
 import { Sparkline } from "../../components/Sparkline";
 import { useToast } from "../../components/toast";
@@ -27,6 +27,8 @@ export function rate(bps: number | null | undefined): string {
 }
 const mbps = (bps: number) => +(bps / 1e6).toFixed(2);
 const KIND: Record<NetKind, [string, typeof Router]> = { router: ["Router", Router], firewall: ["Firewall", ShieldAlert], switch: ["Switch", Server], ap: ["Access point", Wifi], other: ["Equipment", Cable] };
+const GAP: Record<NetGap, string> = { ports: "its ports", counters32: "64-bit traffic counters (busy ports can read low)", macs: "its device list (MAC table)", vlans: "its VLAN list",
+  port_vlans: "port VLANs", neighbours: "which ports lead to other equipment (LLDP/CDP)", arp: "IP addresses (ARP table)" };
 function uptime(s: number | null) {
   if (s == null) return "–";
   const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
@@ -177,7 +179,7 @@ function EquipmentTab({ vlans }: { vlans: NetVlan[] }) {
                 <span className={cx("grid size-10 shrink-0 place-items-center rounded-xl border", d.status === "up" ? "border-aqua/30 text-aqua" : "border-red/40 text-red")}><Icon className="size-5" /></span>
                 <div className="min-w-0">
                   <h2 className="truncate text-base font-semibold">{d.name}</h2>
-                  <p className="text-[13px] text-mute">{kindName}{d.address ? ` · ${d.address}` : ""}{d.description ? ` · ${d.description}` : ""}</p>
+                  <p className="text-[13px] text-mute">{d.vendor && <span className="net-vendor font-medium text-ink">{d.vendor} </span>}{kindName}{d.address ? ` · ${d.address}` : ""}{d.description ? ` · ${d.description}` : ""}</p>
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -186,6 +188,11 @@ function EquipmentTab({ vlans }: { vlans: NetVlan[] }) {
                 {d.ticketId && <a className="text-[13px] text-aqua underline" href={`#/ticket/${d.ticketId}`}>Ticket</a>}
               </div>
             </div>
+            {d.status === "up" && d.gaps.length > 0 && (
+              <p className="net-gaps mt-3 rounded-lg border border-amber/30 bg-amber/5 px-3 py-2 text-[13px] text-amber" data-gaps={d.gaps.join(",")}>
+                Not shared by this {kindName.toLowerCase()}: {d.gaps.map((g) => GAP[g]).join(" · ")}. Run <code>node collector.js --check</code> on the property's box to see how to turn it on.
+              </p>
+            )}
             {d.ports.length > 0 && (
               <>
                 <div className="port-strip mt-4 flex flex-wrap gap-1.5" aria-label={`${d.name}: ${d.portsUp} of ${d.portsTotal} ports up`}>

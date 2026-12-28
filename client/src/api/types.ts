@@ -477,7 +477,9 @@ export type NetKind = "router" | "firewall" | "switch" | "ap" | "other";
 export interface NetPort { ifIndex: number; name: string; alias: string; up: boolean; speedMbps: number | null; vlan: number | null; uplink: boolean; neighbor: string;
   /** the switch's own counters: in = received from the device */
   inBps: number | null; outBps: number | null; inErrors: number | null; outErrors: number | null; clients: number }
-export interface NetDevice { id: string; key: string; name: string; kind: NetKind; address: string; description: string; uptimeS: number | null; status: "up" | "down"; lastError: string;
+/** What a device did not share over SNMP (the collector's --check says how to turn each on). */
+export type NetGap = "ports" | "counters32" | "macs" | "vlans" | "port_vlans" | "neighbours" | "arp";
+export interface NetDevice { id: string; key: string; name: string; kind: NetKind; address: string; description: string; vendor: string; gaps: NetGap[]; uptimeS: number | null; status: "up" | "down"; lastError: string;
   portsUp: number; portsTotal: number; firstSeenAt: string; lastSeenAt: string | null; downSince: string | null; ticketId: string | null; ports: NetPort[] }
 export interface NetVlan { id: number; name: string; clients: number; ports: number; downBps: number | null; upBps: number | null }
 export interface NetClient { mac: string; ip: string; hostname: string; vendor: string; randomised: boolean; vlan: number | null; deviceId: string | null; deviceName: string; deviceKind: NetKind | "";

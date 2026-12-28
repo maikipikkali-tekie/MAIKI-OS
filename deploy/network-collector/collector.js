@@ -10,6 +10,13 @@
 //   BRIDGE-MIB / Q-BRIDGE-MIB   VLAN names, each port's VLAN, and which device address (MAC) sits behind which port
 //   IP-MIB       the router's address table: which IP address each MAC has
 //   LLDP-MIB     neighbouring equipment, so ports that lead to other switches and access points count as uplinks
+// Where a brand does it differently, it falls back by itself:
+//   Cisco IOS    VLANs from CISCO-VTP-MIB, port VLANs from CISCO-VLAN-MEMBERSHIP-MIB (access) and the trunk's native VLAN,
+//                the MAC table per VLAN (community@VLAN on v2c, context vlan-N on v3), neighbours from CDP
+//   no 64-bit counters (SNMP v1, older TP-Link and others): the 32-bit ones, with wrap-around counted
+//   one MAC table shared by all VLANs: each device gets its port's VLAN, not the table's number
+//   equipment that drops bulk requests: reads one row at a time
+// node collector.js --check  lists, per device, what it shares and how to turn on what it doesn't.
 // Traffic per second is worked out here from two readings of the counters a minute apart.
 //
 // Settings: a JSON file (default /etc/maiki/network.json, or MAIKI_NETWORK_CONFIG). See network.example.json.
@@ -17,6 +24,7 @@
 //
 // Run: npm install --omit=dev && node collector.js           (Node 18 or newer)
 //      node collector.js --once --print                       one round, print the report instead of sending it
+//      node collector.js --check                              read every device once and explain what each one shares
 "use strict";
 const fs = require("fs");
 const net = require("net");
@@ -25,19 +33,36 @@ const crypto = require("crypto");
 const http = require("http");
 const https = require("https");
 
-const VERSION = "1.0.0";
+const VERSION = "1.1.0";
 const O = {
-  sysDescr: "1.3.6.1.2.1.1.1.0", sysUpTime: "1.3.6.1.2.1.1.3.0", sysName: "1.3.6.1.2.1.1.5.0",
+  sysDescr: "1.3.6.1.2.1.1.1.0", sysObjectID: "1.3.6.1.2.1.1.2.0", sysUpTime: "1.3.6.1.2.1.1.3.0", sysName: "1.3.6.1.2.1.1.5.0",
   ifDescr: "1.3.6.1.2.1.2.2.1.2", ifType: "1.3.6.1.2.1.2.2.1.3", ifOperStatus: "1.3.6.1.2.1.2.2.1.8",
+  ifSpeed: "1.3.6.1.2.1.2.2.1.5", ifInOctets: "1.3.6.1.2.1.2.2.1.10", ifOutOctets: "1.3.6.1.2.1.2.2.1.16",
   ifInErrors: "1.3.6.1.2.1.2.2.1.14", ifOutErrors: "1.3.6.1.2.1.2.2.1.20",
   ifName: "1.3.6.1.2.1.31.1.1.1.1", ifHCInOctets: "1.3.6.1.2.1.31.1.1.1.6", ifHCOutOctets: "1.3.6.1.2.1.31.1.1.1.10",
   ifHighSpeed: "1.3.6.1.2.1.31.1.1.1.15", ifAlias: "1.3.6.1.2.1.31.1.1.1.18",
   dot1dBasePortIfIndex: "1.3.6.1.2.1.17.1.4.1.2", dot1dTpFdbPort: "1.3.6.1.2.1.17.4.3.1.2", dot1dTpFdbStatus: "1.3.6.1.2.1.17.4.3.1.3",
   dot1qTpFdbPort: "1.3.6.1.2.1.17.7.1.2.2.1.2", dot1qTpFdbStatus: "1.3.6.1.2.1.17.7.1.2.2.1.3",
-  dot1qVlanStaticName: "1.3.6.1.2.1.17.7.1.4.3.1.1", dot1qPvid: "1.3.6.1.2.1.17.7.1.4.5.1.1",
-  ipNetToMediaPhysAddress: "1.3.6.1.2.1.4.22.1.2", ipNetToPhysicalPhysAddress: "1.3.6.1.2.1.4.35.1.4",
+  dot1qVlanStaticName: "1.3.6.1.2.1.17.7.1.4.3.1.1", dot1qPvid: "1.3.6.1.2.1.17.7.1.4.5.1.1", dot1qVlanFdbId: "1.3.6.1.2.1.17.7.1.4.2.1.3",
+  ipNetToMediaPhysAddress: "1.3.6.1.2.1.4.22.1.2", ipNetToMediaType: "1.3.6.1.2.1.4.22.1.4", ipNetToPhysicalPhysAddress: "1.3.6.1.2.1.4.35.1.4",
   lldpLocPortId: "1.0.8802.1.1.2.1.3.7.1.3", lldpLocPortDesc: "1.0.8802.1.1.2.1.3.7.1.4", lldpRemSysName: "1.0.8802.1.1.2.1.4.1.1.9",
+  // Cisco IOS / IOS-XE, which mostly do not publish Q-BRIDGE-MIB
+  vtpVlanState: "1.3.6.1.4.1.9.9.46.1.3.1.1.2", vtpVlanName: "1.3.6.1.4.1.9.9.46.1.3.1.1.4", vmVlan: "1.3.6.1.4.1.9.9.68.1.2.2.1.2",
+  vlanTrunkPortNativeVlan: "1.3.6.1.4.1.9.9.46.1.6.1.1.5", vlanTrunkPortDynamicStatus: "1.3.6.1.4.1.9.9.46.1.6.1.1.14", cdpCacheDeviceId: "1.3.6.1.4.1.9.9.23.1.2.1.1.6",
 };
+const CISCO_RESERVED = (v) => v >= 1002 && v <= 1005; // the old FDDI / Token Ring VLANs every Cisco lists
+
+// ------------------------------------------------------------------ which brand: the description first, then the maker's number in sysObjectID
+const ENTERPRISES = { 9: "Cisco", 11: "HPE", 171: "D-Link", 890: "Zyxel", 1916: "Extreme", 2011: "Huawei", 2636: "Juniper", 4526: "Netgear",
+  6486: "Alcatel-Lucent", 11863: "TP-Link", 12356: "Fortinet", 14823: "Aruba", 14988: "MikroTik", 25506: "H3C", 41112: "Ubiquiti" };
+const DESCR_BRANDS = [[/ubiquiti|unifi|edgeswitch|edgeos|edgerouter|\bus[wgx]-|\buap\b|\budm\b/i, "Ubiquiti"], [/tp-?link|jetstream|omada/i, "TP-Link"],
+  [/cisco|catalyst|ios-xe|nx-os/i, "Cisco"], [/huawei|\bvrp\b/i, "Huawei"], [/mikrotik|routeros/i, "MikroTik"], [/aruba/i, "Aruba"], [/juniper|junos/i, "Juniper"],
+  [/fortigate|fortios/i, "Fortinet"], [/netgear/i, "Netgear"], [/d-link/i, "D-Link"], [/zyxel/i, "Zyxel"], [/ruijie/i, "Ruijie"], [/h3c|comware/i, "H3C"]];
+function vendorOf(objectId, descr) {
+  for (const [re, name] of DESCR_BRANDS) if (re.test(descr || "")) return name;
+  const m = /^\.?1\.3\.6\.1\.4\.1\.(\d+)(\.|$)/.exec(String(objectId || ""));
+  return m ? ENTERPRISES[m[1]] || "" : "";
+}
 // Ports worth showing: Ethernet and Wi-Fi radios, not loopbacks, tunnels or the switch's own VLAN interfaces.
 const PORT_TYPES = new Set([6, 7, 26, 62, 69, 71, 117, 161]); // ethernet kinds, 802.11, LAG (161)
 const FDB_LEARNED = 3;
@@ -52,6 +77,8 @@ const macOf = (v) => {
   return h.length === 12 ? h.match(/../g).join(":") : null;
 };
 const macFromOidParts = (parts) => (parts.length === 6 && parts.every((x) => x >= 0 && x <= 255) ? parts.map((b) => b.toString(16).padStart(2, "0")).join(":") : null);
+/** A real device's address: not empty, not multicast or broadcast (the lowest bit of the first byte). */
+const unicast = (mac) => !!mac && mac !== "00:00:00:00:00:00" && (parseInt(mac.slice(0, 2), 16) & 1) === 0;
 /** 64-bit counters as BigInt, so a busy 10 Gbit/s port never loses precision. */
 const big = (v) => {
   if (v == null) return null;
@@ -62,17 +89,28 @@ const big = (v) => {
 
 // ------------------------------------------------------------------ turning tables into a report (no SNMP here: tested on its own)
 /**
- * One device's tables (each a Map of index -> value) into ports, VLANs and address sightings.
- * prev: the counters from the previous round (Map key -> { at, in, out }), updated in place.
+ * One device's tables (each a Map of index -> value) into ports, VLANs, address sightings and what it did not share.
+ * prev: the counters from the previous round (Map key -> { at, in, out, bits }), updated in place.
  */
 function readDevice(dev, t, at, prev) {
   const ports = [];
   const types = t.ifType || new Map();
+  const get = (k, i) => (t[k] ? t[k].get(String(i)) ?? t[k].get(i) : undefined);
   const bridge = new Map(); // bridge port -> ifIndex
   for (const [bp, ifi] of t.dot1dBasePortIfIndex || []) bridge.set(Number(bp), Number(asNum(ifi)));
+  const ifOfBp = (bp) => bridge.get(Number(bp)) ?? Number(bp); // a few switches number bridge ports as their ifIndex and leave the table out
+  // each port's VLAN: Q-BRIDGE (by bridge port); on Cisco the access VLAN, or a trunk's native VLAN
   const pvidByIf = new Map();
-  for (const [bp, v] of t.dot1qPvid || []) { const ifi = bridge.get(Number(bp)) ?? Number(bp); pvidByIf.set(ifi, Number(asNum(v))); }
-  // LLDP: which local ports have a neighbour (local port number -> its description/id -> our port)
+  for (const [bp, v] of t.dot1qPvid || []) pvidByIf.set(ifOfBp(bp), Number(asNum(v)));
+  if (!pvidByIf.size) {
+    for (const [ifi, v] of t.vmVlan || []) { const n = Number(asNum(v)); if (n >= 1 && n <= 4094) pvidByIf.set(Number(ifi), n); }
+    for (const [ifi, st] of t.vlanTrunkPortDynamicStatus || []) {
+      if (Number(asNum(st)) !== 1) continue; // 1 = trunking
+      const n = Number(asNum(get("vlanTrunkPortNativeVlan", ifi)));
+      if (n >= 1 && n <= 4094) pvidByIf.set(Number(ifi), n);
+    }
+  }
+  // neighbours (LLDP, and CDP on Cisco): the ports that lead to other equipment
   const neighbours = new Map();
   const locDesc = new Map([...(t.lldpLocPortDesc || [])].map(([k, v]) => [Number(k), asText(v)]));
   const locId = new Map([...(t.lldpLocPortId || [])].map(([k, v]) => [Number(k), asText(v)]));
@@ -92,59 +130,122 @@ function readDevice(dev, t, at, prev) {
     if (ifi == null && bridge.has(local)) ifi = bridge.get(local);
     if (ifi != null) lldpIf.set(ifi, who);
   }
+  for (const [idx, v] of t.cdpCacheDeviceId || []) { // index: ifIndex.deviceIndex
+    const ifi = Number(String(idx).split(".")[0]);
+    if (Number.isFinite(ifi) && !lldpIf.has(ifi)) lldpIf.set(ifi, asText(v) || "neighbour");
+  }
+  let counters32 = false;
   const indexes = new Set([...(t.ifOperStatus || new Map()).keys()].map(Number));
   for (const ifi of indexes) {
     const type = Number(asNum(types.get(String(ifi)) ?? types.get(ifi) ?? 6));
     if (!PORT_TYPES.has(type)) continue;
-    const get = (k) => (t[k] ? t[k].get(String(ifi)) ?? t[k].get(ifi) : undefined);
-    const inC = big(get("ifHCInOctets")), outC = big(get("ifHCOutOctets"));
+    let inC = big(get("ifHCInOctets", ifi)), outC = big(get("ifHCOutOctets", ifi)), bits = 64;
+    const in32 = big(get("ifInOctets", ifi)), out32 = big(get("ifOutOctets", ifi));
+    // no 64-bit counters (SNMP v1, older switches), or ones that always read zero: the 32-bit counters instead
+    if ((inC == null || outC == null || (inC === 0n && outC === 0n && (in32 || out32))) && in32 != null && out32 != null) { inC = in32; outC = out32; bits = 32; counters32 = true; }
+    const hi = get("ifHighSpeed", ifi), lo = get("ifSpeed", ifi);
+    const speedMbps = hi != null && Number(asNum(hi)) > 0 ? Number(asNum(hi)) : lo != null && Number(asNum(lo)) > 0 && Number(asNum(lo)) < 4294967295 ? Math.round(Number(asNum(lo)) / 1e6) || null : null;
     const key = dev.key + "#" + ifi, p = prev.get(key);
     let inBps = null, outBps = null;
-    if (p && inC != null && outC != null && at > p.at) {
+    if (p && inC != null && outC != null && at > p.at && p.bits === bits) {
       const secs = (at - p.at) / 1000;
-      // counters only go up; a smaller value means the device restarted (or the counter wrapped): skip one round
-      if (inC >= p.in && outC >= p.out) { inBps = Math.round(Number((inC - p.in) * 8n) / secs); outBps = Math.round(Number((outC - p.out) * 8n) / secs); }
+      // counters only go up; a 32-bit one wraps at 2^32, a 64-bit one going down means the device restarted: skip one round
+      const delta = (cur, old) => (cur >= old ? cur - old : bits === 32 ? cur + 2n ** 32n - old : null);
+      const di = delta(inC, p.in), dout = delta(outC, p.out);
+      if (di != null && dout != null) {
+        const ri = Math.round(Number(di * 8n) / secs), ro = Math.round(Number(dout * 8n) / secs);
+        // faster than the port can go is a counter that was reset, not traffic
+        const cap = speedMbps ? speedMbps * 1e6 * 1.05 : Infinity;
+        if (ri <= cap && ro <= cap) { inBps = ri; outBps = ro; }
+      }
     }
-    if (inC != null && outC != null) prev.set(key, { at, in: inC, out: outC });
-    const speed = get("ifHighSpeed");
-    ports.push({ device: dev.key, ifIndex: ifi, name: asText(get("ifName")) || asText(get("ifDescr")) || `port ${ifi}`, alias: asText(get("ifAlias")),
-      up: Number(asNum(get("ifOperStatus"))) === 1, speedMbps: speed == null ? null : Number(asNum(speed)) || null, vlan: pvidByIf.get(ifi) || null,
-      uplink: lldpIf.has(ifi) || (dev.uplinks || []).includes(asText(get("ifName"))), neighbor: lldpIf.get(ifi) || "",
-      inBps, outBps, inErrors: get("ifInErrors") == null ? null : Number(asNum(get("ifInErrors"))), outErrors: get("ifOutErrors") == null ? null : Number(asNum(get("ifOutErrors"))) });
+    if (inC != null && outC != null) prev.set(key, { at, in: inC, out: outC, bits });
+    ports.push({ device: dev.key, ifIndex: ifi, name: asText(get("ifName", ifi)) || asText(get("ifDescr", ifi)) || `port ${ifi}`, alias: asText(get("ifAlias", ifi)),
+      up: Number(asNum(get("ifOperStatus", ifi))) === 1, speedMbps, vlan: pvidByIf.get(ifi) || null,
+      uplink: lldpIf.has(ifi) || (dev.uplinks || []).includes(asText(get("ifName", ifi))), neighbor: lldpIf.get(ifi) || "",
+      inBps, outBps, inErrors: get("ifInErrors", ifi) == null ? null : Number(asNum(get("ifInErrors", ifi))), outErrors: get("ifOutErrors", ifi) == null ? null : Number(asNum(get("ifOutErrors", ifi))) });
   }
-  // VLAN names
-  const vlans = [];
-  for (const [id, name] of t.dot1qVlanStaticName || []) vlans.push({ id: Number(id), name: asText(name) });
-  // MAC sightings: (mac, vlan, ifIndex). Q-BRIDGE first (it knows the VLAN), plain BRIDGE as a fallback.
+  const portByIf = new Map(ports.map((p) => [p.ifIndex, p]));
+  // VLANs: their names (Q-BRIDGE), the VLANs in use (Q-BRIDGE current table), and on Cisco the VTP list
+  const vlanNames = new Map();
+  for (const [id, name] of t.dot1qVlanStaticName || []) vlanNames.set(Number(id), asText(name));
+  const fdbVlans = new Map(); // FDB number -> the VLANs that learn into it
+  for (const [idx, f] of t.dot1qVlanFdbId || []) { // index: timeMark.vlan
+    const vlan = Number(String(idx).split(".").pop());
+    if (!(vlan >= 1 && vlan <= 4094)) continue;
+    if (!vlanNames.has(vlan)) vlanNames.set(vlan, "");
+    const fid = Number(asNum(f));
+    fdbVlans.set(fid, [...(fdbVlans.get(fid) || []), vlan]);
+  }
+  for (const [idx, st] of t.vtpVlanState || []) { // index: domain.vlan; 1 = operational
+    const vlan = Number(String(idx).split(".").pop());
+    if (Number(asNum(st)) !== 1 || !(vlan >= 1 && vlan <= 4094) || CISCO_RESERVED(vlan)) continue;
+    if (!vlanNames.get(vlan)) vlanNames.set(vlan, asText(get("vtpVlanName", idx)));
+  }
+  const vlans = [...vlanNames].map(([id, name]) => ({ id, name }));
+  // MAC sightings: (mac, vlan, ifIndex). Q-BRIDGE first (it knows the VLAN), Cisco's per-VLAN tables, plain BRIDGE as a fallback.
   const sightings = [];
   const learned = (status, idx) => status == null || Number(asNum(status.get(idx))) === FDB_LEARNED || status.get(idx) == null;
+  const qRows = [];
   for (const [idx, bp] of t.dot1qTpFdbPort || []) {
     const parts = String(idx).split(".").map(Number);
     const mac = macFromOidParts(parts.slice(1));
-    if (!mac || !learned(t.dot1qTpFdbStatus, idx)) continue;
-    const ifi = bridge.get(Number(asNum(bp))) ?? Number(asNum(bp));
-    sightings.push({ mac, vlan: parts[0] >= 1 && parts[0] <= 4094 ? parts[0] : pvidByIf.get(ifi) || null, device: dev.key, ifIndex: ifi });
+    if (!unicast(mac) || !learned(t.dot1qTpFdbStatus, idx)) continue;
+    qRows.push({ fid: parts[0], mac, ifi: ifOfBp(asNum(bp)) });
+  }
+  // Q-BRIDGE numbers its tables by FDB, not by VLAN. Most switches keep one FDB per VLAN with the same number; some share one
+  // FDB across all VLANs, and then the number says nothing about the VLAN: an address on an access port in VLAN 20 learnt in
+  // "FDB 1" shows it. Then each device gets its port's VLAN.
+  const fids = new Set(qRows.map((r) => r.fid));
+  const shared = !fdbVlans.size && fids.size === 1 && qRows.some((r) => { const p = portByIf.get(r.ifi); return p && !p.uplink && p.vlan && p.vlan !== r.fid; });
+  const vlanOf = (fid, ifi) => {
+    const v = fdbVlans.get(fid);
+    if (v) return v.length === 1 ? v[0] : pvidByIf.get(ifi) || null;
+    if (shared) return pvidByIf.get(ifi) || null;
+    return fid >= 1 && fid <= 4094 ? fid : pvidByIf.get(ifi) || null;
+  };
+  for (const r of qRows) sightings.push({ mac: r.mac, vlan: vlanOf(r.fid, r.ifi), device: dev.key, ifIndex: r.ifi });
+  for (const pv of t.perVlanFdb || []) { // Cisco: one BRIDGE-MIB table per VLAN
+    const base = new Map();
+    for (const [bp, ifi] of pv.base || []) base.set(Number(bp), Number(asNum(ifi)));
+    for (const [idx, bp] of pv.port || []) {
+      const mac = macFromOidParts(String(idx).split(".").map(Number));
+      if (!unicast(mac) || !learned(pv.status, idx)) continue;
+      sightings.push({ mac, vlan: pv.vlan, device: dev.key, ifIndex: base.get(Number(asNum(bp))) ?? ifOfBp(asNum(bp)) });
+    }
   }
   if (!sightings.length) for (const [idx, bp] of t.dot1dTpFdbPort || []) {
     const mac = macFromOidParts(String(idx).split(".").map(Number));
-    if (!mac || !learned(t.dot1dTpFdbStatus, idx)) continue;
-    const ifi = bridge.get(Number(asNum(bp))) ?? Number(asNum(bp));
+    if (!unicast(mac) || !learned(t.dot1dTpFdbStatus, idx)) continue;
+    const ifi = ifOfBp(asNum(bp));
     sightings.push({ mac, vlan: pvidByIf.get(ifi) || null, device: dev.key, ifIndex: ifi });
   }
-  // ARP: MAC -> IP (IPv4 table; the newer table as well where the router has it)
+  // ARP: MAC -> IP (IPv4 table; the newer table as well where the router has it). Entries marked invalid are left out.
   const arp = [];
   for (const [idx, v] of t.ipNetToMediaPhysAddress || []) {
+    if (t.ipNetToMediaType && Number(asNum(t.ipNetToMediaType.get(idx))) === 2) continue;
     const parts = String(idx).split(".");
     const ip = parts.slice(1).join("."), mac = macOf(v);
-    if (mac && net.isIPv4(ip)) arp.push({ mac, ip });
+    if (unicast(mac) && net.isIPv4(ip)) arp.push({ mac, ip });
   }
   for (const [idx, v] of t.ipNetToPhysicalPhysAddress || []) {
     const parts = String(idx).split(".").map(Number); // ifIndex.addrType.len.addr...
     if (parts[1] !== 1 || parts[2] !== 4) continue; // IPv4 only here
     const ip = parts.slice(3, 7).join("."), mac = macOf(v);
-    if (mac && net.isIPv4(ip)) arp.push({ mac, ip });
+    if (unicast(mac) && net.isIPv4(ip)) arp.push({ mac, ip });
   }
-  return { ports, vlans, sightings, arp };
+  // what this device did not share, so the portal can say where the picture is incomplete
+  const kind = dev.kind || "other", gaps = [];
+  if (!ports.length) gaps.push("ports");
+  else if (counters32) gaps.push("counters32");
+  if (kind === "switch") {
+    if (!sightings.length) gaps.push("macs");
+    if (!vlans.length) gaps.push("vlans");
+    if (ports.length && !ports.some((p) => p.vlan)) gaps.push("port_vlans");
+    if (ports.length && !lldpIf.size && !(dev.uplinks || []).length) gaps.push("neighbours");
+  }
+  if ((kind === "router" || kind === "firewall" || dev.arp) && !arp.length) gaps.push("arp");
+  return { ports, vlans, sightings, arp, gaps };
 }
 
 /**
@@ -183,38 +284,93 @@ function loadOui(file) {
 }
 
 // ------------------------------------------------------------------ SNMP
-function session(snmp, dev) {
+/** A session to the device. vlan: Cisco's per-VLAN view of the MAC table (community@VLAN on v1/v2c, context vlan-N on v3). */
+function session(snmp, dev, vlan = null) {
   const s = dev.snmp || {};
-  const opts = { port: s.port || 161, retries: 1, timeout: s.timeoutMs || 3000, version: s.version === "1" ? snmp.Version1 : snmp.Version2c, idBitsSize: 32 };
+  const opts = { port: s.port || 161, retries: 1, timeout: s.timeoutMs || 3000, version: String(s.version) === "1" ? snmp.Version1 : snmp.Version2c, idBitsSize: 32 };
   if (String(s.version) === "3") {
     const level = s.privKey ? snmp.SecurityLevel.authPriv : s.authKey ? snmp.SecurityLevel.authNoPriv : snmp.SecurityLevel.noAuthNoPriv;
     const user = { name: s.user, level, authProtocol: snmp.AuthProtocols[String(s.authProtocol || "sha").toLowerCase()] || snmp.AuthProtocols.sha,
       authKey: s.authKey, privProtocol: snmp.PrivProtocols[String(s.privProtocol || "aes").toLowerCase()] || snmp.PrivProtocols.aes, privKey: s.privKey };
-    return snmp.createV3Session(dev.address, user, { ...opts, version: snmp.Version3 });
+    return snmp.createV3Session(dev.address, user, { ...opts, version: snmp.Version3, ...(vlan ? { context: `vlan-${vlan}` } : {}) });
   }
-  return snmp.createSession(dev.address, s.community || "public", opts);
+  return snmp.createSession(dev.address, (s.community || "public") + (vlan ? `@${vlan}` : ""), opts);
 }
 const getScalars = (sess, oids) => new Promise((res, rej) => sess.get(oids, (e, vbs) => (e ? rej(e) : res(vbs))));
-function walk(snmp, sess, base, max = 20000) {
+/**
+ * Every row under base, as a Map of index -> value. GETBULK on v2c/v3; one row at a time (GETNEXT) on v1, or when the device
+ * drops bulk requests (ctx.bulk = false). A table the device does not have is just empty; out.error says why it stopped early.
+ */
+function walk(snmp, sess, base, ctx = {}, max = 20000) {
   return new Promise((res) => {
     const out = new Map();
-    const feed = (vbs) => { for (const vb of vbs) { if (snmp.isVarbindError(vb)) continue; const k = oidTail(vb.oid, base); if (k != null && out.size < max) out.set(k, vb.value); } };
-    // GETBULK where the device speaks v2c/v3, plain walk on v1
-    const fn = sess.version === snmp.Version1 ? sess.walk.bind(sess) : sess.subtree.bind(sess);
-    fn(base, 20, feed, () => res(out)); // a table the device does not have is just empty
+    const take = (vb) => { if (snmp.isVarbindError(vb)) return false; const k = oidTail(vb.oid, base); if (k == null) return true; if (out.size < max) out.set(k, vb.value); return out.size >= max; };
+    if (sess.version !== snmp.Version1 && ctx.bulk !== false) {
+      sess.subtree(base, 20, (vbs) => { for (const vb of vbs) take(vb); }, (e) => { if (e) out.error = String(e.message || e); res(out); });
+      return;
+    }
+    const next = (oid) => sess.getNext([oid], (e, vbs) => {
+      if (e) { if (!/NoSuchName/i.test(String(e.message || e))) out.error = String(e.message || e); return res(out); }
+      const vb = vbs && vbs[0];
+      if (!vb || snmp.isVarbindError(vb) || vb.oid === oid || take(vb)) return res(out); // the end of the table (or the MIB)
+      next(vb.oid);
+    });
+    next(base);
   });
 }
+const STANDARD = ["ifDescr", "ifType", "ifInErrors", "ifOutErrors", "ifName", "ifHCInOctets", "ifHCOutOctets", "ifHighSpeed", "ifAlias",
+  "dot1dBasePortIfIndex", "dot1qPvid", "dot1qVlanStaticName", "dot1qVlanFdbId", "dot1qTpFdbPort", "dot1qTpFdbStatus", "lldpLocPortId", "lldpLocPortDesc", "lldpRemSysName"];
 async function pollDevice(snmp, dev) {
   const sess = session(snmp, dev);
+  const ctx = { bulk: (dev.snmp || {}).bulk !== false };
   try {
-    const vbs = await getScalars(sess, [O.sysName, O.sysDescr, O.sysUpTime]);
+    const vbs = await getScalars(sess, [O.sysName, O.sysDescr, O.sysUpTime, O.sysObjectID]);
     const val = (i) => (snmp.isVarbindError(vbs[i]) ? null : vbs[i].value);
+    const description = asText(val(1)).slice(0, 200);
+    const vendor = String(dev.vendor || vendorOf(asText(val(3)), description)).slice(0, 40);
+    const W = (k, s = sess) => walk(snmp, s, O[k], ctx);
     const t = {};
-    for (const k of ["ifDescr", "ifType", "ifOperStatus", "ifInErrors", "ifOutErrors", "ifName", "ifHCInOctets", "ifHCOutOctets", "ifHighSpeed", "ifAlias",
-      "dot1dBasePortIfIndex", "dot1qPvid", "dot1qVlanStaticName", "dot1qTpFdbPort", "dot1qTpFdbStatus", "lldpLocPortId", "lldpLocPortDesc", "lldpRemSysName"]) t[k] = await walk(snmp, sess, O[k]);
-    if (!t.dot1qTpFdbPort.size) { t.dot1dTpFdbPort = await walk(snmp, sess, O.dot1dTpFdbPort); t.dot1dTpFdbStatus = await walk(snmp, sess, O.dot1dTpFdbStatus); }
-    if (dev.kind === "router" || dev.kind === "firewall" || dev.arp) { t.ipNetToMediaPhysAddress = await walk(snmp, sess, O.ipNetToMediaPhysAddress); t.ipNetToPhysicalPhysAddress = await walk(snmp, sess, O.ipNetToPhysicalPhysAddress); }
-    return { up: true, name: asText(val(0)), description: asText(val(1)).slice(0, 200), uptimeS: val(2) == null ? null : Math.floor(Number(val(2)) / 100), tables: t };
+    t.ifOperStatus = await W("ifOperStatus");
+    // it answered the scalars but the bulk read of the port table timed out: some switches drop GETBULK. One row at a time instead.
+    if (!t.ifOperStatus.size && t.ifOperStatus.error && ctx.bulk && sess.version !== snmp.Version1) { ctx.bulk = false; t.ifOperStatus = await W("ifOperStatus"); }
+    for (const k of STANDARD) t[k] = await W(k);
+    // the extra tables only where the standard ones came back empty, so a round stays short
+    if (t.ifHCInOctets.size < t.ifOperStatus.size || [...t.ifHCInOctets.values()].every((v) => big(v) === 0n)) { t.ifInOctets = await W("ifInOctets"); t.ifOutOctets = await W("ifOutOctets"); }
+    if (!t.ifHighSpeed.size) t.ifSpeed = await W("ifSpeed");
+    if (!t.dot1qPvid.size) { t.vmVlan = await W("vmVlan"); t.vlanTrunkPortDynamicStatus = await W("vlanTrunkPortDynamicStatus"); if (t.vlanTrunkPortDynamicStatus.size) t.vlanTrunkPortNativeVlan = await W("vlanTrunkPortNativeVlan"); }
+    if (!t.dot1qVlanStaticName.size) { t.vtpVlanState = await W("vtpVlanState"); if (t.vtpVlanState.size) t.vtpVlanName = await W("vtpVlanName"); }
+    if (!t.lldpRemSysName.size) t.cdpCacheDeviceId = await W("cdpCacheDeviceId");
+    if (!t.dot1qTpFdbPort.size) {
+      t.dot1dTpFdbPort = await W("dot1dTpFdbPort"); t.dot1dTpFdbStatus = await W("dot1dTpFdbStatus");
+      // Cisco IOS: the plain table only covers VLAN 1 (or nothing); each VLAN's MAC table is read on its own
+      const vtp = [...(t.vtpVlanState || [])].filter(([, st]) => Number(asNum(st)) === 1).map(([idx]) => Number(String(idx).split(".").pop()))
+        .filter((v) => v >= 1 && v <= 4094 && !CISCO_RESERVED(v));
+      if (vtp.length && dev.perVlanFdb !== false && (vendor === "Cisco" || dev.perVlanFdb === true)) {
+        t.perVlanFdb = [];
+        let worked = 0, refusedInRow = 0;
+        for (const vlan of vtp.slice(0, 64)) {
+          const vs = session(snmp, dev, vlan);
+          try {
+            const port = await walk(snmp, vs, O.dot1dTpFdbPort, ctx);
+            if (port.error && !port.size) {
+              // refused: if no VLAN has answered yet the device doesn't do per-VLAN reads at all, so stop at once rather than
+              // wait on every VLAN; after some did, skip this one, and stop after two refusals in a row
+              t.perVlanError = `VLAN ${vlan}: ${port.error}`;
+              if (!worked || ++refusedInRow >= 2) break;
+              continue;
+            }
+            worked++; refusedInRow = 0;
+            if (!port.size) continue;
+            t.perVlanFdb.push({ vlan, port, status: await walk(snmp, vs, O.dot1dTpFdbStatus, ctx), base: await walk(snmp, vs, O.dot1dBasePortIfIndex, ctx) });
+          } finally { try { vs.close(); } catch { /* closed */ } }
+        }
+      }
+    }
+    if (dev.kind === "router" || dev.kind === "firewall" || dev.arp) {
+      t.ipNetToMediaPhysAddress = await W("ipNetToMediaPhysAddress"); if (t.ipNetToMediaPhysAddress.size) t.ipNetToMediaType = await W("ipNetToMediaType");
+      t.ipNetToPhysicalPhysAddress = await W("ipNetToPhysicalPhysAddress");
+    }
+    return { up: true, name: asText(val(0)), description, vendor, uptimeS: val(2) == null ? null : Math.floor(Number(val(2)) / 100), bulk: ctx.bulk, tables: t };
   } catch (e) {
     return { up: false, error: String((e && e.message) || e).slice(0, 200) };
   } finally {
@@ -242,15 +398,17 @@ async function probeLink(l) {
 }
 
 // ------------------------------------------------------------------ one round
-async function round(cfg, snmp, prev, oui) {
+/** detail (optional array): gets each device's poll and reading, for --check. */
+async function round(cfg, snmp, prev, oui, detail = null) {
   const at = Date.now();
   const devices = [], ports = [], vlans = new Map(), sightings = [], arp = [];
   for (const dev of cfg.devices || []) {
     const r = await pollDevice(snmp, dev);
+    const d = r.up ? readDevice({ ...dev, key: dev.key || dev.address }, r.tables, at, prev) : null;
+    if (detail) detail.push({ dev, r, d });
     devices.push({ key: dev.key || dev.address, name: dev.name || r.name || dev.address, kind: dev.kind || "other", address: dev.address,
-      description: r.description || "", uptimeS: r.uptimeS ?? null, up: r.up, error: r.error || "" });
-    if (!r.up) continue;
-    const d = readDevice({ ...dev, key: dev.key || dev.address }, r.tables, at, prev);
+      description: r.description || "", vendor: r.vendor || "", uptimeS: r.uptimeS ?? null, up: r.up, error: r.error || "", gaps: d ? d.gaps : [] });
+    if (!d) continue;
     ports.push(...d.ports); sightings.push(...d.sightings); arp.push(...d.arp);
     for (const v of d.vlans) if (!vlans.has(v.id) || (!vlans.get(v.id) && v.name)) vlans.set(v.id, v.name);
   }
@@ -286,6 +444,47 @@ function send(cfg, password, body) {
   });
 }
 
+// ------------------------------------------------------------------ --check: what each device shares, and how to turn on the rest
+const ADVICE = {
+  ports: { "": "It answered but listed no ports. Let this community or user read IF-MIB (1.3.6.1.2.1.2 and 1.3.6.1.2.1.31).",
+    Huawei: "Huawei: give the community the whole tree: snmp-agent mib-view included iso-view iso, then snmp-agent community read <name> mib-view iso-view." },
+  counters32: { "": "Only 32-bit traffic counters (SNMP v1, or no 64-bit support). On ports busier than about 500 Mbit/s a minute's traffic can wrap the counter and be missed: use SNMP v2c or v3 if the device has it." },
+  macs: { "": "No MAC address table (BRIDGE-MIB / Q-BRIDGE-MIB), so the devices behind this switch can't be placed on a port. Let the community read 1.3.6.1.2.1.17.",
+    Cisco: "Cisco IOS keeps one MAC table per VLAN. On v2c the collector reads them as <community>@<VLAN> by itself. On v3 add: snmp-server group <group> v3 priv context vlan- match prefix.",
+    "TP-Link": "TP-Link: Easy Smart switches (TL-SG1xxE and similar) have no SNMP at all. On JetStream / Omada switches turn SNMP on and give the community the default view of the whole tree.",
+    Ubiquiti: "Ubiquiti: turn SNMP on in the UniFi Network app's settings (or the EdgeSwitch's SNMP page). UniFi access points do not share their wireless clients over SNMP: those show behind the switch port the access point is plugged into.",
+    Huawei: "Huawei: give the community the whole tree: snmp-agent mib-view included iso-view iso, then snmp-agent community read <name> mib-view iso-view.",
+    MikroTik: "MikroTik RouterOS shares little of its bridge table over SNMP. Put the MikroTik in as the router (for addresses) and read the MAC table from the switches behind it." },
+  vlans: { "": "No VLAN list (Q-BRIDGE-MIB 1.3.6.1.2.1.17.7). Devices still show, with the VLAN of their port where the switch shares that.",
+    Cisco: "Cisco: the VLAN list comes from CISCO-VTP-MIB (1.3.6.1.4.1.9.9.46). Let the community read it, or use a view that includes iso." },
+  port_vlans: { "": "No port VLANs (dot1qPvid). Ports show without a VLAN.",
+    Cisco: "Cisco: port VLANs come from CISCO-VLAN-MEMBERSHIP-MIB (1.3.6.1.4.1.9.9.68) and the trunk table in CISCO-VTP-MIB. Let the community read them." },
+  neighbours: { "": "No LLDP or CDP neighbours, so the collector can't tell which ports lead to other switches. Turn LLDP on (Cisco: lldp run; Huawei: lldp enable; most TP-Link and UniFi switches have it on), or list those ports under \"uplinks\" for this device in the settings." },
+  arp: { "": "No address table (ARP), so devices show without IP addresses. Let the community read IP-MIB (1.3.6.1.2.1.4) on the router that serves the property's networks." },
+};
+const advice = (gap, vendor) => (ADVICE[gap] && (ADVICE[gap][vendor] || ADVICE[gap][""])) || "";
+/** Plain text, one block per device: what answered, what it shares, and what to change on the device where something is missing. */
+function explain(detail) {
+  const lines = [];
+  for (const { dev, r, d } of detail) {
+    const name = dev.name || dev.key || dev.address;
+    if (!r.up) { lines.push(`${name} (${dev.address}): NOT ANSWERING: ${r.error}`, "  Check the address, that SNMP is on, the community or v3 user, and that UDP 161 is open from this box.", ""); continue; }
+    const t = r.tables;
+    lines.push(`${name} (${dev.address}): answering. ${r.vendor || "brand not recognised"}. ${r.description.split(/\r?\n/)[0].slice(0, 90)}`);
+    const n = (m) => (m && m.size) || 0;
+    const macRows = d.sightings.length, perVlan = (t.perVlanFdb || []).length;
+    lines.push(`  ports ${d.ports.length} (${d.ports.filter((p) => p.up).length} up), counters ${d.gaps.includes("counters32") ? "32-bit" : "64-bit"}, VLANs ${d.vlans.length}, ` +
+      `ports with a VLAN ${d.ports.filter((p) => p.vlan).length}, MAC table ${macRows}${perVlan ? ` (read per VLAN: ${perVlan})` : ""}, neighbours ${d.ports.filter((p) => p.neighbor).length}` +
+      `${dev.kind === "router" || dev.kind === "firewall" || dev.arp ? `, addresses (ARP) ${d.arp.length}` : ""}${r.bulk === false ? ", read one row at a time (bulk requests dropped)" : ""}`);
+    if (t.perVlanError) lines.push(`  per-VLAN MAC table refused at ${t.perVlanError}`);
+    if (!n(t.dot1qTpFdbPort) && !perVlan && n(t.dot1dTpFdbPort) && t.vtpVlanState && t.vtpVlanState.size > 1 && dev.perVlanFdb === false) lines.push("  perVlanFdb is off: only VLAN 1's MAC table is read");
+    for (const g of d.gaps) lines.push(`  ! ${advice(g, r.vendor)}`);
+    if (!d.gaps.length) lines.push("  everything the platform uses is there");
+    lines.push("");
+  }
+  return lines.join("\n");
+}
+
 function loadConfig(file) {
   const cfg = JSON.parse(fs.readFileSync(file, "utf8"));
   if (!/^https?:\/\//.test(cfg.maikiUrl || "") || !/^[A-Za-z0-9_-]+$/.test(cfg.property || "")) throw new Error("set maikiUrl and property in " + file);
@@ -297,23 +496,29 @@ async function main() {
   const args = process.argv.slice(2);
   const file = process.env.MAIKI_NETWORK_CONFIG || "/etc/maiki/network.json";
   const cfg = loadConfig(file);
-  const password = args.includes("--print") ? "" : fs.readFileSync(cfg.passwordFile || "/etc/maiki/network-password", "utf8").trim();
-  if (!args.includes("--print") && password.length < 16) throw new Error("the collector password file is empty or too short");
   const snmp = require("net-snmp");
+  if (args.includes("--check")) { const detail = []; await round({ ...cfg, links: [], reverseDns: false }, snmp, new Map(), null, detail); console.log(explain(detail)); return; }
+  const local = args.includes("--print");
+  const password = local ? "" : fs.readFileSync(cfg.passwordFile || "/etc/maiki/network-password", "utf8").trim();
+  if (!local && password.length < 16) throw new Error("the collector password file is empty or too short");
   const oui = loadOui(cfg.ouiFile || "/usr/share/ieee-data/oui.txt");
   const prev = new Map();
   const every = Math.max(30, Number(cfg.intervalSec) || 60) * 1000;
   // the first round only takes the counters (traffic needs two readings), the next one a minute later sends rates too
   const once = async () => {
     const report = await round(cfg, snmp, prev, oui);
-    if (args.includes("--print")) { console.log(JSON.stringify(report, null, 2)); return; }
+    if (local) { console.log(JSON.stringify(report, null, 2)); return; }
     try { await send(cfg, password, report); console.log(`${report.at} sent: ${report.devices.length} devices (${report.devices.filter((d) => !d.up).length} not answering), ${report.ports.length} ports, ${report.clients.length} on the network`); }
     catch (e) { console.error(`${report.at} not sent: ${e.message}`); }
   };
-  await once();
-  if (args.includes("--once")) return;
-  setInterval(() => once().catch((e) => console.error("round failed:", e.message)), every);
+  // the next round starts once this one is done, so a slow switch can't make rounds pile up
+  const loop = async () => {
+    const t0 = Date.now();
+    try { await once(); } catch (e) { console.error("round failed:", e.message); }
+    if (!args.includes("--once")) setTimeout(loop, Math.max(1000, every - (Date.now() - t0)));
+  };
+  await loop();
 }
 
-module.exports = { readDevice, placeClients, loadOui, round, send, probeLink, O, VERSION };
+module.exports = { readDevice, placeClients, loadOui, round, send, probeLink, pollDevice, vendorOf, explain, advice, ADVICE, O, VERSION };
 if (require.main === module) main().catch((e) => { console.error(e.message); process.exit(1); });

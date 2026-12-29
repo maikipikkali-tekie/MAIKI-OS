@@ -8,7 +8,7 @@ Run commands from the repository root (see the root README). From this folder:
 ```
 npm start          # API on http://localhost:4000 (and the built web apps, if client/dist exists)
 npm run dev        # API in demo mode with sample tickets
-npm test           # 2047 API checks on throwaway databases (SQLite)
+npm test           # 2077 API checks on throwaway databases (SQLite)
 npm run test:pg    # the same checks on a real PostgreSQL server
 npm run test:ui    # 295 browser checks (build the client first; needs Playwright + Chromium)
 npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (build the client first)
@@ -67,6 +67,9 @@ npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (b
 | `MAIKI_ENERGY_SIM_GRID` | `up` or `down` forces the simulated mains (tests and demos) | simulated |
 | `MAIKI_MEDIA_DIR` | the media root: each property's films, shows and adverts are in `<root>/<property id>` (or the folder chosen in TV settings) | `server/media` |
 | `MAIKI_MEDIA_MAX_MB` / `MAIKI_MEDIA_UPLOAD_RATE` | largest upload (sent in 8 MB chunks) / uploads started per person per minute | 2048 / 20 |
+| `MAIKI_PROPERTY_MEDIA_GB` | total space for uploaded videos and pictures per property, uploads under way included (409 `upload_quota_full`, audited `media.quota_full`); files found by scanning the media folder don't count | 100 |
+| `MAIKI_ISP_READING_DAYS` | how long internet readings are kept (at least 31; a report covers up to a year) | 400 |
+| `MAIKI_NET_BOX_WINDOW_S` | a second network box reporting with the same password within this many seconds of the known one is refused | 900 |
 | `MAIKI_MEDIA_RATE` | requests per minute per address for video files, upload chunks, camera pictures and the TV player (kept apart from the API limit) | 6000 |
 | `MAIKI_MEDIA_INTERVAL_MS` | how often room TVs that stopped checking in are marked offline | 60000 |
 | `MAIKI_MEDIA_DEMO` / `MAIKI_VISION_DEMO` | `0` skips the demo TV channels / the 8 simulated demo cameras for Kilimani | on |
@@ -249,7 +252,8 @@ npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (b
 - **Threat detection** (`lib/threats.js`): every audit entry and every refused request (401/403/429) goes through detectors mapped to MITRE ATT&CK:
   password guessing on one account (T1110.001), password spraying (T1110.003), guest-code guessing, sign-in right after failures (T1078, critical),
   privileged sign-in from a new device and address, admin sign-in 00:00-05:00 EAT, probing bursts (T1595), opening tickets without access (T1213),
-  permission changes and admin promotion (T1098), new admin accounts (T1136), forged payment callbacks (T1190), repeated manual failovers (T1489).
+  permission changes and admin promotion (T1098), new admin accounts (T1136), forged payment callbacks (T1190), repeated manual failovers (T1489),
+  a second box reporting with a property's network collector password (T1552.001).
   Alerts are stored in `security_alerts` (repeats raise a count). Alerts per source are linked into an **attack path** along the kill chain
   (reconnaissance → credential access → initial access → discovery → privilege escalation → persistence → collection → impact) with a 0-100 risk score,
   the stage reached, the usual next stage and advice. Spraying and guest-code guessing block the address for 30 minutes (`blocked_ips`, checked before
@@ -311,9 +315,17 @@ npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (b
   unknown (null), never as an error. References and programmes stay plain (they are how records are matched).
 - **Network collector reports signed** (`routes/netplatform.js`): each report carries an HMAC-SHA256 of `timestamp.body` with the
   collector's own password (24 random bytes, stored sealed with `MAIKI_MASTER_KEY`, shown once), a 5-minute freshness window and a
-  replay refusal; at most 30 a minute, 4 MB. Every field is checked and bounded (MACs, IPs, VLAN 1–4094, rates up to 400 Gbit/s);
+  replay refusal; 4 MB. Limits: 60 a minute per sender before the signature is checked (forged reports can't use up the box's
+  allowance), then 30 a minute per property for signed ones (the CCTV relay's reports work the same way: 240 / 120). Every field is
+  checked and bounded (MACs, IPs, VLAN 1–4094, rates up to 400 Gbit/s);
   refused reports are audited as `network.report_refused` with the reason. Equipment SNMP passwords stay on the property's box and
   never reach Maiki. Rotating or removing the password stops the old one at once.
+- **One box per collector password**: the collector (1.3.0) sends an id worked out from its machine (`/etc/machine-id`). A second
+  machine reporting with the same password while the known one still reports (within `MAIKI_NET_BOX_WINDOW_S`, 15 minutes) is refused
+  (409 `box_conflict`), raises `collector_clone` (T1552.001, high) and is audited with both addresses. A box quiet longer may be
+  replaced (audited `network.collector_box_changed`); a new password lets the next box in. Older collectors that send no id still work.
+- **Internet readings bounded**: at most one a minute per link (a change of state is stored at once) and pruned after
+  `MAIKI_ISP_READING_DAYS` (400); they used to grow without end.
 - **security.txt** (RFC 9116) at `/.well-known/security.txt` and `/security.txt`: contact from `MAIKI_SECURITY_CONTACT` (or `security@` +
   `MAIKI_DOMAIN`), a 180-day expiry, languages and its canonical address. Not published at all without a real contact.
 - **Payment callback log**: indexed by payload hash and time, and pruned hourly after `MAIKI_WEBHOOK_LOG_DAYS` (30) days, far beyond the

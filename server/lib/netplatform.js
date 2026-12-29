@@ -23,6 +23,9 @@ const DOWN_TICKET_MS = () => Math.max(1, Number(process.env.MAIKI_NET_DOWN_TICKE
 const SILENT_MS = () => Math.max(2, Number(process.env.MAIKI_NET_SILENT_MIN) || 15) * MIN;           // collector silent this long: ticket
 const TRAFFIC_DAYS = () => Math.max(1, Number(process.env.MAIKI_NET_TRAFFIC_DAYS) || 7);
 const PORT_DAYS = () => Math.max(1, Number(process.env.MAIKI_NET_PORT_DAYS) || 2);                     // per-port traffic history
+const ISP_DAYS = () => Math.max(31, Number(process.env.MAIKI_ISP_READING_DAYS) || 400);                // internet readings (a year of reports)
+// another box reporting within this long of the last one = two boxes with one password
+const BOX_WINDOW = () => Math.max(5, Number(process.env.MAIKI_NET_BOX_WINDOW_S) || 900) * 1000;
 const PORT_BUCKET = 5 * 60000;                                                                       // per-port history: 5-minute averages
 const CLIENT_DAYS = 30;                                                                             // devices not seen for this long are forgotten
 const iso = (v) => (v == null ? null : v instanceof Date ? v.toISOString() : new Date(v).toISOString());
@@ -36,7 +39,8 @@ const simulated = async (pid) => process.env.NODE_ENV !== "production" && proces
 async function createPassword(pid, by) {
   const token = crypto.randomBytes(24).toString("base64url");
   const t = nowIso();
-  if (await row(pid)) await db.run("UPDATE net_collectors SET token_sealed = ?, updated_at = ?, updated_by = ? WHERE property_id = ?", [seal(token), t, by, pid]);
+  // a new password: whichever box gets it next is the property's box
+  if (await row(pid)) await db.run("UPDATE net_collectors SET token_sealed = ?, updated_at = ?, updated_by = ?, box_id = '', box_ip = '', box_seen_at = NULL WHERE property_id = ?", [seal(token), t, by, pid]);
   else {
     // the collector row first (the simulator stops for this property), then let a simulator run already under way finish
     await db.run("INSERT INTO net_collectors (property_id, token_sealed, status, updated_at, updated_by) VALUES (?, ?, 'unknown', ?, ?)", [pid, seal(token), t, by]);
@@ -72,6 +76,21 @@ async function checkReport(pid, ts, signature, rawBody) {
   if (seen.has(want)) return "already received";
   seen.set(want, Date.now());
   return null;
+}
+
+// Which box sent it. Each collector sends an id worked out from its own machine (older ones send none and are not
+// tracked). A different box reporting while the known one still is means the password was copied to a second
+// machine: that report is refused (Clash) and the caller raises the alert. A box quiet for BOX_WINDOW may be replaced.
+class Clash extends Error { constructor(firstIp) { super("another box is already reporting with this password"); this.firstIp = firstIp; } }
+async function checkBox(pid, box, ip) {
+  if (!/^[0-9a-f]{32}$/.test(String(box || ""))) return null;
+  const c = await row(pid);
+  if (!c) return null;
+  const fresh = c.box_seen_at && Date.now() - Date.parse(iso(c.box_seen_at)) < BOX_WINDOW();
+  if (c.box_id && c.box_id !== box && fresh) throw new Clash(c.box_ip || "");
+  const changed = !!c.box_id && c.box_id !== box;
+  await db.run("UPDATE net_collectors SET box_id = ?, box_ip = ?, box_seen_at = ? WHERE property_id = ?", [box, str(ip, 64), nowIso(), pid]);
+  return changed ? { from: c.box_ip || "" } : null;
 }
 
 // ------------------------------------------------------------------ checking what the box sent
@@ -234,11 +253,16 @@ async function ingest(pid, body, at = Date.now(), { traffic = true } = {}) {
     // internet links: real readings for the links the box measures
     const links = await db.all("SELECT id FROM isp_links WHERE property_id = ?", [pid]);
     const known = new Set(links.map((l) => l.id));
+    // One reading a minute per link, unless its state changed: a box polling every 15 s would otherwise write two
+    // million rows a year per link. (Stored times are the database's "now"; "a minute" is measured the same way.)
+    const lastMinute = new Date(Date.now() - 55000).toISOString().replace("T", " ").slice(0, 19);
     for (const l of r.links) {
       if (!known.has(l.id)) continue;
-      // (time left to the database default: the readings table has always been "now", in its own format)
+      const status = linkStatus(l.latencyMs, l.lossPct);
+      const recent = await db.get("SELECT status FROM isp_readings WHERE isp_link_id = ? AND timestamp > ? ORDER BY timestamp DESC LIMIT 1", [l.id, lastMinute]);
+      if (recent && recent.status === status) continue;
       await db.run("INSERT INTO isp_readings (isp_link_id, latency_ms, packet_loss_pct, throughput_down_mbps, throughput_up_mbps, status) VALUES (?, ?, ?, ?, ?, ?)",
-        [l.id, l.latencyMs ?? 0, l.lossPct ?? 100, l.downMbps ?? 0, l.upMbps ?? 0, linkStatus(l.latencyMs, l.lossPct)]);
+        [l.id, l.latencyMs ?? 0, l.lossPct ?? 100, l.downMbps ?? 0, l.upMbps ?? 0, status]);
     }
     // history: total, each VLAN, each link (one point a minute at most)
     if (traffic) {
@@ -314,6 +338,8 @@ async function prune(now = Date.now()) {
   await db.run("DELETE FROM net_health WHERE at < ?", [new Date(now - TRAFFIC_DAYS() * 86400000).toISOString()]);
   await db.run("DELETE FROM net_port_traffic WHERE at < ?", [new Date(now - PORT_DAYS() * 86400000).toISOString()]);
   await db.run("DELETE FROM net_clients WHERE last_seen_at < ?", [new Date(now - CLIENT_DAYS * 86400000).toISOString()]);
+  // internet readings: kept long enough for a year's report (they were never pruned before)
+  await db.run("DELETE FROM isp_readings WHERE timestamp < ?", [new Date(now - ISP_DAYS() * 86400000).toISOString().replace("T", " ").slice(0, 19)]);
 }
 let lastPrune = 0;
 async function sweepAll() {
@@ -622,5 +648,5 @@ async function overview(pid) {
   };
 }
 
-module.exports = { row, simulated, createPassword, remove, shape, checkReport, parse, ingest, report, sweepProperty, sweepAll, prune, simReport, catchUp,
+module.exports = { row, simulated, createPassword, remove, shape, checkReport, checkBox, Clash, parse, ingest, report, sweepProperty, sweepAll, prune, simReport, catchUp,
   devices, vlans, clients, traffic, overview, health, portTraffic, portDays, topology, Bad, linkStatus, mac, randomised };

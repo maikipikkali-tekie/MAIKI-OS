@@ -37,8 +37,17 @@ const dns = require("dns").promises;
 const crypto = require("crypto");
 const http = require("http");
 const https = require("https");
+const os = require("os");
 
-const VERSION = "1.2.0";
+const VERSION = "1.3.0";
+// This machine's id, sent with every report: Maiki refuses a second machine reporting with the same password while
+// this one still does (a copied password). From the system's machine id, else the host name and network card.
+function boxId() {
+  let seed = "";
+  for (const f of ["/etc/machine-id", "/var/lib/dbus/machine-id"]) { try { seed = fs.readFileSync(f, "utf8").trim(); } catch { /* not Linux */ } if (seed) break; }
+  if (!seed) seed = os.hostname() + "|" + (Object.values(os.networkInterfaces()).flat().filter((i) => i && !i.internal && i.mac && !/^(00:){5}00$/.test(i.mac)).map((i) => i.mac).sort()[0] || "");
+  return crypto.createHash("sha256").update("maiki-box|" + seed).digest("hex").slice(0, 32);
+}
 const O = {
   sysDescr: "1.3.6.1.2.1.1.1.0", sysObjectID: "1.3.6.1.2.1.1.2.0", sysUpTime: "1.3.6.1.2.1.1.3.0", sysName: "1.3.6.1.2.1.1.5.0",
   ifDescr: "1.3.6.1.2.1.2.2.1.2", ifType: "1.3.6.1.2.1.2.2.1.3", ifOperStatus: "1.3.6.1.2.1.2.2.1.8",
@@ -516,7 +525,7 @@ async function round(cfg, snmp, prev, oui, detail = null) {
     const port = ports.find((x) => x.device === l.device && (x.name === l.port || String(x.ifIndex) === String(l.port)));
     links.push({ linkId: l.linkId, ...p, downMbps: port && port.inBps != null ? Math.round(port.inBps / 1e5) / 10 : null, upMbps: port && port.outBps != null ? Math.round(port.outBps / 1e5) / 10 : null });
   }
-  return { version: VERSION, at: new Date(at).toISOString(), devices, ports, vlans: [...vlans].map(([id, name]) => ({ id, name })), clients, links };
+  return { version: VERSION, box: /^[0-9a-f]{32}$/.test(cfg.boxId || "") ? cfg.boxId : boxId(), at: new Date(at).toISOString(), devices, ports, vlans: [...vlans].map(([id, name]) => ({ id, name })), clients, links };
 }
 
 // ------------------------------------------------------------------ sending
@@ -705,5 +714,5 @@ async function main() {
   await loop();
 }
 
-module.exports = { readDevice, placeClients, loadOui, round, send, probeLink, pollDevice, vendorOf, explain, advice, ADVICE, O, VERSION, parseMndp, discover, mikrotikScript, localAddressFor };
+module.exports = { boxId, readDevice, placeClients, loadOui, round, send, probeLink, pollDevice, vendorOf, explain, advice, ADVICE, O, VERSION, parseMndp, discover, mikrotikScript, localAddressFor };
 if (require.main === module) main().catch((e) => { console.error(e.message); process.exit(1); });

@@ -7,6 +7,8 @@ const perms = require("../lib/permissions");
 const stepup = require("../lib/stepup");
 const tenant = require("../lib/tenant");
 const rl = require("../lib/ratelimit");
+const threats = require("../lib/threats");
+const { clientIp } = require("../lib/reqctx");
 const { requireAuth } = require("../lib/auth");
 const { HttpError } = require("../lib/errors");
 const V = require("../lib/validate");
@@ -88,13 +90,26 @@ async function collectorSave(req, res, { propertyId: pid }, b) {
 // POST /v1/network/collector/:propertyId/report   signed by the property's collector (x-maiki-timestamp, x-maiki-signature)
 async function report(req, res, { propertyId: pid }, b, rawBody) {
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(pid)) throw new HttpError(404, "not_found");
-  const hit = rl.hit(`network-report:${pid}`, 30, 60000);
-  if (!hit.allowed) throw new HttpError(429, "rate_limited", "too many reports");
+  // Limits: per sender before the signature is checked (so forged reports from elsewhere can't use up the box's
+  // allowance and silence it), and per property only for reports that are really signed.
+  const ip = clientIp(req);
+  if (!rl.hit(`network-report-from:${pid}:${ip}`, 60, 60000).allowed) throw new HttpError(429, "rate_limited", "too many reports");
   const out = await tenant.system(async () => {
     const why = await NP.checkReport(pid, req.headers["x-maiki-timestamp"], req.headers["x-maiki-signature"], rawBody || "");
     if (why) {
       await repo.audit("system", "network.report_refused", { propertyId: pid, reason: why });
       throw new HttpError(401, "unauthorized", "report not accepted");
+    }
+    if (!rl.hit(`network-report:${pid}`, 30, 60000).allowed) throw new HttpError(429, "rate_limited", "too many reports");
+    // the box itself: a second machine sending with the same password is refused while the first one still reports
+    try {
+      const moved = await NP.checkBox(pid, b && b.box, ip);
+      if (moved) await repo.audit("system", "network.collector_box_changed", { propertyId: pid, from: moved.from, to: ip });
+    } catch (e) {
+      if (!(e instanceof NP.Clash)) throw e;
+      await repo.audit("system", "network.report_refused", { propertyId: pid, reason: "second box", firstBox: e.firstIp, otherBox: ip });
+      await threats.raise("collector_clone", { ip, detail: { propertyId: pid, reportingBox: e.firstIp } });
+      throw new HttpError(409, "box_conflict", "another box is already reporting with this password; make a new collector password in the portal");
     }
     try { return await NP.report(pid, b || {}, (b && b.version) || ""); } catch (e) {
       if (!(e instanceof NP.Bad)) throw e;

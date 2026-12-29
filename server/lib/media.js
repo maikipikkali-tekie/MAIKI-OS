@@ -231,6 +231,10 @@ const CHUNK_MAX = 8 * 1024 * 1024;
 const UPLOAD_IDLE_MS = 30 * MIN;
 const uploads = new Map(); // upload id -> session
 function maxUploadBytes() { return Number(process.env.MAIKI_MEDIA_MAX_MB || 2048) * 1024 * 1024; }
+// Each property's space for uploaded videos and pictures (files found by scanning the media folder don't count).
+function quotaBytes() { return (Number(process.env.MAIKI_PROPERTY_MEDIA_GB) > 0 ? Number(process.env.MAIKI_PROPERTY_MEDIA_GB) : 100) * 1024 ** 3; }
+/** Bytes promised to uploads of this property still under way. */
+function pendingBytes(pid) { pruneUploads(); let n = 0; for (const u of uploads.values()) if (u.pid === pid) n += u.size; return n; }
 function pruneUploads(now = Date.now()) {
   for (const [k, u] of uploads) if (u.touched + UPLOAD_IDLE_MS < now) { uploads.delete(k); fs.rm(u.tmp, { force: true }, () => {}); }
 }
@@ -537,7 +541,7 @@ async function seedIfEmpty(pid) {
 
 module.exports = {
   parseIds,
-  mediaRoot, propertyFolder, validFolder, filePath, durationOf, sniff, guess, settings, ensureSettings, scan, startUpload, uploadOf, appendChunk, finishUpload, cancelUpload, maxUploadBytes, CHUNK_MAX,
+  mediaRoot, propertyFolder, validFolder, filePath, durationOf, sniff, guess, settings, ensureSettings, scan, startUpload, uploadOf, appendChunk, finishUpload, cancelUpload, maxUploadBytes, quotaBytes, pendingBytes, CHUNK_MAX,
   signedUrl, checkSignature, context, buildDay, scheduleFor, onNow, localDay, dayStart, lengthMs, isSchedulable, isImage,
   startPairing, pollPairing, findPairing, pairs, newScreenKey, screenByKey, messagesFor, channelsFor, markRoomTv, tick, seedIfEmpty, iso,
   PLAYABLE, DEMO_CHANNELS,

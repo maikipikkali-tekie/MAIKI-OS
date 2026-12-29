@@ -365,14 +365,17 @@ async function relayTest(req, res, { propertyId: pid }, b) {
 //   body     { events: [{ id, camera: "<stream path>", kind: motion|person|vehicle|line|tamper, at, detail? }], diskPct? }
 async function relayReport(req, res, { propertyId: pid }, b, rawBody) {
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(pid)) throw new HttpError(404, "not_found");
-  const hit = rl.hit(`relay-report:${pid}`, 120, 60000);
-  if (!hit.allowed) throw new HttpError(429, "rate_limited", "too many reports");
+  // Per sender before the signature check (forged reports from elsewhere can't use up the box's allowance), and per
+  // property only for reports that are really signed.
+  const ip = require("../lib/reqctx").clientIp(req);
+  if (!rl.hit(`relay-report-from:${pid}:${ip}`, 240, 60000).allowed) throw new HttpError(429, "rate_limited", "too many reports");
   const out = await tenant.system(async () => {
     const why = await relay.checkReport(pid, req.headers["x-maiki-timestamp"], req.headers["x-maiki-signature"], rawBody || "");
     if (why) {
       await repo.audit("system", "vision.relay_report_refused", { propertyId: pid, reason: why });
       throw new HttpError(401, "unauthorized", "report not accepted");
     }
+    if (!rl.hit(`relay-report:${pid}`, 120, 60000).allowed) throw new HttpError(429, "rate_limited", "too many reports");
     const r = await VI.ingestReport(pid, b || {});
     await db.run("UPDATE site_relays SET reported_at = ?, status = 'online' WHERE property_id = ?", [nowIso(), pid]);
     return r;

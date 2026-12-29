@@ -180,6 +180,17 @@ async function uploadStart(req, res, { propertyId: pid }, b) {
   if (!hit.allowed) throw new HttpError(429, "rate_limited", "too many uploads; wait a minute");
   const name = V.text(String(b.name || "").replace(/\.[^.]+$/, ""), { field: "name", min: 1, max: 120, required: true });
   const kind = b.kind === undefined || b.kind === null ? null : V.oneOf(b.kind, KINDS, { field: "kind" });
+  // the property's space: what is stored, plus uploads under way, plus this one
+  const size = Number(b.size);
+  if (Number.isInteger(size) && size > 0 && size <= M.maxUploadBytes()) {
+    const used = Number((await db.get("SELECT COALESCE(SUM(size_bytes), 0) AS n FROM media_items WHERE property_id = ? AND source = 'upload'", [pid])).n);
+    const quota = M.quotaBytes();
+    if (used + M.pendingBytes(pid) + size > quota) {
+      const space = quota >= 1024 ** 3 ? `${Math.round(quota / 1024 ** 3)} GB` : `${Math.max(1, Math.round(quota / 1024 ** 2))} MB`;
+      await repo.audit(auth.sub, "media.quota_full", { propertyId: pid, usedBytes: used, quotaBytes: quota });
+      throw new HttpError(409, "upload_quota_full", `this property's media space (${space}) is full; remove old videos first`);
+    }
+  }
   try {
     const u = M.startUpload({ pid, userId: auth.sub, name, kind, size: Number(b.size) });
     json(res, 201, { uploadId: u.id, chunkBytes: u.chunkBytes });

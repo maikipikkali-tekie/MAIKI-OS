@@ -102,8 +102,14 @@ the MikroTik gives the addresses, neighbours and Wi-Fi clients, and the switches
 | `links[]` | One entry per internet line: `linkId` (the Collector tab's example settings list each line's id), `target` (host:port to time, default `1.1.1.1:443`), `localAddress` (the box's address on that line, so each line is timed on its own), `device` and `port` (the router port that line plugs into, for its traffic) |
 | `names` | Names for devices by IP address, e.g. `{ "192.168.1.20": "Reception PC" }` |
 | `reverseDns` | `false` to skip looking up device names in the local DNS |
+| `boxId` | Rarely needed: 32 hex characters to use as this box's id instead of the one worked out from the machine (see below) |
 
 Equipment passwords stay in this file on the box. They are never sent to Maiki.
+
+**One box per password.** Each report carries an id worked out from the box's machine (`/etc/machine-id`). If a second machine
+reports with the same password while this one still does, Maiki refuses it (`409 box_conflict`) and raises a security alert: the
+password was copied. Replacing the box is fine: once the old one has been quiet for 15 minutes the new one is accepted, or make a
+new password on the Collector tab and the next box to use it becomes the property's box.
 
 ## What it can and cannot see
 

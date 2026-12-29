@@ -48,6 +48,7 @@ const KINDS = {
   honeypot: { tactic: "reconnaissance", technique: "T1595.003", techniqueName: "Active scanning: wordlist scanning", severity: "high", title: "Touched a trap path (scanner or attacker)" },
   canary_account: { tactic: "credential_access", technique: "T1078", techniqueName: "Valid accounts", severity: "critical", title: "Tried to sign in to a decoy account" },
   mass_failover: { tactic: "impact", technique: "T1489", techniqueName: "Service stop", severity: "medium", title: "Repeated manual internet failovers" },
+  collector_clone: { tactic: "credential_access", technique: "T1552.001", techniqueName: "Unsecured credentials: credentials in files", severity: "high", title: "A second box is reporting with a property's network collector password" },
   cctv_blackout: { tactic: "defense_evasion", technique: "T1562", techniqueName: "Impair defenses", severity: "high", title: "Several CCTV cameras went offline together" },
 };
 

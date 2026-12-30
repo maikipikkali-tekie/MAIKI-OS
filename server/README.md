@@ -8,9 +8,9 @@ Run commands from the repository root (see the root README). From this folder:
 ```
 npm start          # API on http://localhost:4000 (and the built web apps, if client/dist exists)
 npm run dev        # API in demo mode with sample tickets
-npm test           # 2256 API checks on throwaway databases (SQLite)
+npm test           # 2343 API checks on throwaway databases (SQLite)
 npm run test:pg    # the same checks on a real PostgreSQL server
-npm run test:ui    # 309 browser checks (build the client first; needs Playwright + Chromium)
+npm run test:ui    # 317 browser checks (build the client first; needs Playwright + Chromium)
 npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (build the client first)
 ```
 `MAIKI_DEV_LOGIN=1` lets anyone sign in with just a user ID. Demos and tests only, never on a real server.
@@ -70,6 +70,10 @@ npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (b
 | `MAIKI_PROPERTY_MEDIA_GB` | total space for uploaded videos and pictures per property, uploads under way included (409 `upload_quota_full`, audited `media.quota_full`); files found by scanning the media folder don't count | 100 |
 | `MAIKI_DISK_RESERVE_MB` | space that must stay free on the server's disk for the database: an upload that would eat into it is refused (507 `insufficient_storage`, audited `media.disk_full`), checked at the start and for every piece (`lib/diskguard.js`) | 2048 |
 | `MAIKI_DISK_ALERTS` / `MAIKI_DISK_SWEEP_MS` | inbox alert to the super admins when the disk is nearly full (90%, or under 1.5 times the reserve free) or full, at most once a day: on in production, `1` anywhere, `0` off / how often it is checked | production / 600000 |
+| `MAIKI_INTEGRATIONS_INTERVAL_MS` / `MAIKI_WEBHOOK_INTERVAL_MS` | how often connected apps are checked for a due fetch / queued webhooks are sent | 60000 / 10000 |
+| `MAIKI_WEBHOOK_PAUSE_AFTER` | a webhook is paused (audited `webhook.paused`, managers told) after this many failed deliveries in a row | 20 |
+| `MAIKI_WEATHER_URL` / `MAIKI_FX_URL` | other weather (Open-Meteo-shaped) and exchange-rate (open.er-api-shaped) services | Open-Meteo / open.er-api.com |
+| `MAIKI_INTEGRATIONS_ALLOW_PRIVATE` | `1` lets connected apps and webhooks reach private and local addresses: **tests and local development only**, never on a real server | off |
 | `MAIKI_ISP_READING_DAYS` | how long internet readings are kept (at least 31; a report covers up to a year) | 400 |
 | `MAIKI_NET_BOX_WINDOW_S` | a second network box reporting with the same password within this many seconds of the known one is refused | 900 |
 | `MAIKI_MEDIA_RATE` | requests per minute per address for video files, upload chunks, camera pictures and the TV player (kept apart from the API limit) | 6000 |
@@ -292,6 +296,29 @@ npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (b
   every sign-in (password, demo, authenticator code, set-up, recovery) except a super admin's answers **503** `lockdown`, decided before the
   password is checked; refused attempts are audited `auth.lockdown_refused` and never count as failed passwords, so they cannot be used to lock
   accounts or get addresses blocked. This machine (loopback) is never locked out; guests' room pages keep working. It ends by itself.
+- **Integrations** (`lib/integrations.js`, `lib/apikeys.js`, `lib/webhooks.js`, `routes/integrations.js`, migration 059; portal page
+  **Integrations**; permissions `integrations.view` (managers) and `integrations.manage` (admins, with a fresh sign-in)). Both ways:
+  - *In*, on a schedule per app (5 min to 24 h, longer gaps after failures): weather now and for three days with sunshine for the solar
+    forecast (Open-Meteo, no account), exchange rates (open.er-api.com, no account), any iCal (.ics) calendar (Booking.com, Airbnb, Expedia,
+    Vrbo, Google/Outlook): bookings tied to a room, cancelled ones removed, guest names never stored (each is `reserved` or `blocked`), and a
+    channel booking that overlaps a Maiki stay in the same room is raised at once (inbox to admin, manager and front desk; audited
+    `integration.booking_clash`; webhook `booking.clash`); and any app with a JSON address (and token), keeping only the fields named.
+    Three failures in a row tell the managers (audited `integration.failed`). Every run is kept 30 days (`GET /v1/integrations/:id/runs`).
+  - *The outward guard* (`lib/outbound.js`): the name is resolved once and the connection goes to that address; only public internet
+    addresses (no loopback, private, carrier-NAT, link-local/cloud metadata, multicast or IPv6 local); no redirects; answers capped (2 MB,
+    4 MB for calendars) and 15 s; https only on a real server; no user name or password inside an address. Addresses and tokens are sealed
+    with the master key and never sent back.
+  - *Out, read-only*: API keys `mk_…` (shown once, SHA-256 stored, 20 per property, step-up and audited `apikey.created` / `apikey.revoked`)
+    with scopes `rooms.read`, `bookings.read`, `tickets.read`, `invoices.read`, `calendar.read`, for `GET /v1/open/rooms`, `/occupancy`,
+    `/bookings`, `/tickets`, `/invoices` and `/calendar.ics` (the only one that takes `?key=`, for calendar apps; `&room=` gives a one-room
+    "Not available" feed for booking channels to import). One property, no guest names, phones or written text. 120 calls a minute per key,
+    20 wrong keys per address per 10 minutes then 429, refusals audited `api.key_refused` at most once a minute per address.
+  - *Out, as it happens*: webhooks for ticket opened / changed / closed, booking made / cancelled, check-in and check-out, guest request,
+    invoice made, payments checked, energy alert, double booking and integration failure. Format `maiki` is JSON signed
+    `X-Maiki-Signature: v1=HMAC-SHA256(secret, "<X-Maiki-Timestamp>.<body>")` (secret shown once), for Zapier, Make, n8n and accounting
+    links; `slack`, `teams`, `google_chat` and `discord` post one readable line and must use the chat service's own address. Only ids,
+    room numbers, amounts and states travel. Queued from the audit trail (the action never waits), retried at 1/5/15/60/240 min (6 tries; a
+    4xx other than 408/425/429 is not retried), paused after `MAIKI_WEBHOOK_PAUSE_AFTER` failures in a row; delivery log kept 14 days.
 - **Disk guard** (`lib/diskguard.js`): a full disk stops PostgreSQL and every sign-in fails. Uploads keep `MAIKI_DISK_RESERVE_MB` free, the super
   admins are warned before it fills, and half-finished upload files left by a restart are deleted after 2 minutes.
 - **Password storage** (`lib/secrets.js`): scrypt N=2^15, r=8, p=3 (OWASP), at most three at a time. Hashes made with weaker settings still
@@ -452,4 +479,5 @@ The pg driver path (`pg` package, TLS, SCRAM) is the one thing I could not run h
 - A property that loses internet cannot reach the central service desk until the link returns (local work continues). Edge-to-cloud sync is not built.
 - CCTV events from the box need something on site to raise them (the cameras' or NVR's alarms, or a detector) posting to the reporter; Maiki does not analyse video itself. Live video, recordings and clips are tested against a stand-in relay and were checked against a real MediaMTX 1.23 with a test picture on the pilot server; camera connections against stand-in Hikvision/Dahua/Reolink/UniFi cameras and MediaMTX's own RTSP server, not yet against each make's real hardware or an IPTV provider.
 - Energy readings are simulated; no inverter or meter protocol (Modbus, SunSpec, vendor clouds) is connected yet, and load and room switching changes Maiki's records only, not real relays.
+- Integrations: accounting apps (QuickBooks, Xero, Zoho, Sage) are reached through the API keys and webhooks with Zapier, Make or similar; there is no direct sign-in (OAuth) link to them yet, and booking channels are calendar (iCal) sync, not a channel manager (no rates or availability pushed, and a channel imports Maiki's feed only as often as it chooses, often every few hours).
 - Not built: on-call rotations and business-hours deadlines, per-tenant encryption keys, data-retention purge, payment webhook source verification beyond the HMAC already there, listing/inviting users (accounts are seeded).

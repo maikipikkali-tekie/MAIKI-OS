@@ -80,6 +80,8 @@ async function audit(actorId, action, details) {
   try {
     await require("../lib/threats").observe({ actorId, action, details: details || {}, actorRole: who.role, ip: ctx.ip || null, device: ctx.device || null, deviceId: ctx.deviceId || null });
   } catch (e) { console.error("[threats]", e); }
+  // Other apps that asked to hear about this kind of action get it queued (lib/webhooks.js); never breaks the action.
+  await require("../lib/webhooks").fromAudit(action, details || {});
   return entry;
 }
 

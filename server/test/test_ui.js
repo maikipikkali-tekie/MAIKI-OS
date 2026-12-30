@@ -440,6 +440,35 @@ const untilQueued = async (page, owner, n, ms = 15000) => { const t0 = Date.now(
   T("housekeeping's menu has Rooms but not Network, Admin or Audit", hkNav.includes("Rooms") && !hkNav.includes("Network") && !hkNav.some((x) => /Admin|Audit|Roles/.test(x)), hkNav.join(","));
   await hk.goto(BASE + "/#/network"); await hk.waitForSelector(".no-access");
   T("opening a page outside the role explains why instead of failing", (await hk.locator(".no-access:has-text('See internet links')").count()) === 1);
+  // ================= integrations: other apps, both ways
+  await ad.goto(BASE + "/#/integrations"); await ad.waitForSelector(".intg-page [data-tab=hooks]"); // the admin tabs come with the data
+  T("Integrations opens from the side menu with its four tabs", (await ad.locator("a[href='#/integrations']").count()) >= 1 && (await ad.locator(".intg-page [role=tab]").count()) === 4);
+  await ad.click(".intg-page [data-tab=add]"); await ad.waitForSelector(".intg-catalogue");
+  const catText = await ad.locator(".intg-catalogue").innerText();
+  T("the catalogue groups outside data, calendars and team chat, accounting, booking channels and any other app",
+    ["OUTSIDE DATA", "CALENDAR AND TEAM CHAT", "ACCOUNTING", "BOOKING CHANNELS", "ANY OTHER APP"].every((c) => catText.toUpperCase().includes(c)) && /QuickBooks/.test(catText) && /Slack/.test(catText));
+  await ad.click(".intg-entry[data-kind=json] .intg-connect"); await ad.waitForSelector(".intg-add-form[data-kind=json]");
+  await ad.fill(".intg-add-form .intg-url", "http://127.0.0.1:4800/v1/health");
+  await ad.fill(".intg-add-form .intg-field-label", "Status"); await ad.fill(".intg-add-form .intg-field-path", "status");
+  await ad.click(".intg-add-form .intg-save"); await ad.waitForSelector(".intg-form-error", { timeout: 10000 });
+  T("an app address on the server's own machine is refused, with the reason, before anything is saved", /public internet/.test(await ad.locator(".intg-form-error").innerText()));
+  await ad.click(".intg-page [data-tab=keys]"); await ad.waitForSelector(".apikey-new .apikey-make");
+  await ad.fill(".apikey-name", "UI calendar"); await ad.check(".apikey-scope[data-scope='calendar.read']");
+  await ad.click(".apikey-make"); await ad.waitForSelector(".apikey-secret", { timeout: 10000 });
+  const uiKey = (await ad.locator(".apikey-secret code").first().innerText()).trim();
+  const calLink = (await ad.locator(".apikey-calendar").innerText()).trim();
+  T("a new API key is shown once, with a calendar link to subscribe to", /^mk_[A-Za-z0-9_-]{40}$/.test(uiKey) && calLink.endsWith("/v1/open/calendar.ics?key=" + uiKey), calLink);
+  const cal = await new Promise((res) => http.get(calLink.replace(/^https?:\/\/[^/]+/, "http://localhost:4800"), (x) => { let b = ""; x.on("data", (c) => (b += c)); x.on("end", () => res({ s: x.statusCode, t: x.headers["content-type"], b })); }));
+  T("...and the link gives a calendar that calendar apps can read", cal.s === 200 && /text\/calendar/.test(cal.t) && cal.b.startsWith("BEGIN:VCALENDAR"));
+  await ad.click(".apikey-secret button:has-text('I have saved it')"); await ad.waitForSelector(".apikey-row");
+  T("...after that only its first characters show", (await ad.locator(".apikey-row").count()) === 1 && !(await ad.locator(".intg-page").innerText()).includes(uiKey));
+  await ad.click(".apikey-row .apikey-revoke"); await ad.waitForSelector(".apikey-row", { state: "detached", timeout: 10000 });
+  T("revoking it removes it from the list", true);
+  await ad.click(".intg-page [data-tab=hooks]"); await ad.waitForSelector(".webhook-new .webhook-make");
+  await ad.fill(".webhook-name", "Front office"); await ad.selectOption(".webhook-format select", "slack"); await ad.fill(".webhook-url", "https://evil.example.com/services/x");
+  await ad.click(".webhook-make"); await ad.waitForSelector(".webhook-error", { timeout: 10000 });
+  T("a Slack webhook that does not point at Slack is refused", /hooks\.slack\.com/.test(await ad.locator(".webhook-error").innerText()));
+
   await ad.goto(BASE + "/#/access"); await ad.waitForSelector(".access-grid");
   T("admins see every role and the permission grid", (await ad.locator(".role-card").count()) === 6 && (await ad.locator(".perm-row").count()) >= 23);
   await ad.click("[data-cell='housekeeping|network.view']");

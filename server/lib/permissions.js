@@ -58,6 +58,9 @@ const CATALOG = [
   ["payments.invoice", "Payments", "Create invoices and take payments", "Bill a room and start an M-Pesa or Airtel Money payment.", [M, F]],
   // ---- Reports
   ["reports.view", "Reports", "See reports", "Tickets raised and fixed, time to fix, repeat problems, guest ratings and internet uptime, with CSV and PDF downloads.", [M]],
+  // ---- Integrations (other apps)
+  ["integrations.view", "Integrations", "See connected apps", "Weather, exchange rates, booking-channel calendars and other connected apps, their last update and any problem.", [M]],
+  ["integrations.manage", "Integrations", "Connect apps, API keys and webhooks", "Connect and remove apps, make and revoke API keys, and set up webhooks to team chat and accounting apps. Needs a fresh sign-in.", []],
   // ---- Prices & setup (admins by default; can be given to managers)
   ["property.setup", "Prices & setup", "Change prices and set up facilities", "Room rates per room type, facility prices, and adding, editing or removing facilities.", []],
   // ---- Platform (admin only, fixed)

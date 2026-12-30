@@ -4,7 +4,7 @@ import { lazy, Suspense } from "react";
 // Maiki OS staff portal: overview, support, rooms, network, facilities, settings, admin.
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
-  BedDouble, BrushCleaning, Building2, Command, KeySquare, LayoutDashboard, LifeBuoy, LogOut, MoreHorizontal, Network, ScrollText, Search, ShieldCheck, Tags, UserCog, X, ChartColumn, Zap, Tv, Cctv,
+  BedDouble, BrushCleaning, Building2, Command, KeySquare, LayoutDashboard, LifeBuoy, LogOut, MoreHorizontal, Network, ScrollText, Search, ShieldCheck, Tags, UserCog, X, ChartColumn, Zap, Tv, Cctv, Plug,
 } from "lucide-react";
 import { get, setToken } from "../../api/client";
 import type { Facility, Me, Permission, PropertiesList, PropertySummary, SignInResult } from "../../api/types";
@@ -27,6 +27,7 @@ const ReportsPage = lazy(() => import("./ReportsPage").then(m => ({default:m.Rep
 const EnergyPage = lazy(() => import("./EnergyPage").then(m => ({default:m.EnergyPage})));
 const MediaPage = lazy(() => import("./MediaPage").then(m => ({default:m.MediaPage})));
 const VisionPage = lazy(() => import("./VisionPage").then(m => ({default:m.VisionPage})));
+const IntegrationsPage = lazy(() => import("./IntegrationsPage").then(m => ({default:m.IntegrationsPage})));
 import { StatusCard } from "./StatusCard";
 import { OverviewPage } from "./OverviewPage";
 const SupportPage = lazy(() => import("./SupportPage").then(m => ({default:m.SupportPage})));
@@ -162,6 +163,7 @@ function Portal({ me, isSupport, pid, properties, setPid, reloadProperties, fac,
     { href: "#/media", label: "Media", icon: <Tv className="size-[18px]" /> },
     { href: "#/vision", label: "Vision", icon: <Cctv className="size-[18px]" /> },
     { href: "#/reports", label: "Reports", icon: <ChartColumn className="size-[18px]" /> },
+    { href: "#/integrations", label: "Integrations", icon: <Plug className="size-[18px]" /> },
   ].filter((n) => n.href === "#/cleaning" ? canClean : (() => { const p = pageNeeds(n.href); return !p || can(p); })());
   const account: NavItem[] = [
     { href: "#/settings", label: "My account", icon: <UserCog className="size-[18px]" /> },
@@ -335,6 +337,7 @@ function pageNeeds(path: string): Permission | null {
   if (path === "#/energy") return "energy.view";
   if (path === "#/media") return "media.view";
   if (path === "#/vision") return "vision.view";
+  if (path === "#/integrations") return "integrations.view";
   return null;
 }
 
@@ -357,5 +360,6 @@ function route(path: string, q: URLSearchParams): ReactNode {
   if (path === "#/energy") return <EnergyPage />;
   if (path === "#/media") return <MediaPage />;
   if (path === "#/vision") return <VisionPage />;
+  if (path === "#/integrations") return <IntegrationsPage />;
   return <p>Page not found.</p>;
 }

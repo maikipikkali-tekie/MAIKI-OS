@@ -77,6 +77,7 @@ export type Permission =
   | "network.view" | "network.failover" | "network.devices" | "network.setup" | "payments.view" | "payments.invoice"
   | "property.setup" | "reports.view" | "energy.view" | "energy.control" | "energy.setup"
   | "media.view" | "media.manage" | "media.setup" | "vision.view" | "vision.events" | "vision.setup"
+  | "integrations.view" | "integrations.manage"
   | "audit.view" | "access.manage" | "users.manage" | "users.help" | "alerts.manage";
 
 /** Roles & access page: GET /v1/admin/access */
@@ -741,3 +742,23 @@ export interface SupportTeam {
   members: TeamMember[]; hasLead: boolean;
   eligible: { userId: string; name: string; role: Role }[];
 }
+
+// ------------------------------------------------------------------ Integrations (GET /v1/properties/:id/integrations)
+export type IntegrationKind = "weather" | "fx" | "ical" | "json";
+export interface CatalogueEntry { kind?: IntegrationKind; connect?: "webhook" | "calendar" | "apikey"; category: string; label: string; about: string; preset?: Record<string, string> }
+export interface WeatherData { current: { temperatureC: number; humidity: number | null; rainMm: number | null; windKmh: number | null; words: string; at: string | null }; days: { day: string; maxC: number | null; minC: number | null; rainMm: number | null; words: string; sunHours: number | null; solarMj: number | null }[]; place?: string }
+export interface FxData { base: string; rates: Record<string, { per1Base: number; base1: number }>; updated: string | null }
+export interface Integration {
+  id: string; propertyId: string; kind: IntegrationKind; name: string; config: Record<string, unknown>; hasSecret: boolean; enabled: boolean; everyMin: number;
+  status: "never" | "ok" | "error"; fails: number; lastRunAt: string | null; lastOkAt: string | null; lastError: string; lastNote: string; createdAt: string;
+  latest: (Partial<WeatherData> & Partial<FxData> & { values?: Record<string, string | number | boolean | null>; clashes?: number }) | null; latestAt: string | null;
+}
+export interface ChannelBooking { id: string; integrationId: string; roomId: string | null; roomNumber: string | null; startsOn: string; endsOn: string; summary: "reserved" | "blocked" }
+export interface ApiKeyRow { id: string; name: string; prefix: string; scopes: string[]; createdAt: string; lastUsedAt: string | null; lastIp: string | null; uses: number; revokedAt: string | null }
+export type WebhookFormat = "maiki" | "slack" | "teams" | "google_chat" | "discord";
+export interface WebhookRow { id: string; propertyId: string; name: string; format: WebhookFormat; host: string; events: string[]; enabled: boolean; fails: number; lastStatus: number | null; lastAt: string | null; pausedReason: string; createdAt: string; signed: boolean }
+export interface IntegrationsOverview {
+  canManage: boolean; catalogue: CatalogueEntry[]; scopes: Record<string, string>; events: Record<string, string>; formats: WebhookFormat[];
+  integrations: Integration[]; channelBookings: ChannelBooking[]; apiKeys: ApiKeyRow[]; webhooks: WebhookRow[];
+}
+export interface IntegrationRun { id: string; startedAt: string; ms: number; ok: boolean; items: number; note: string; via: "schedule" | "manual" | "test" }

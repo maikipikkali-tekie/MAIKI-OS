@@ -100,7 +100,7 @@ is caught by **Security › Verify integrity**.
 
 ## Every file
 
-Made by `node scripts/codemap.js` from the note at the top of each file (454 files). Migrations are numbered and run in order; each has a SQLite and a PostgreSQL twin.
+Made by `node scripts/codemap.js` from the note at the top of each file (464 files). Migrations are numbered and run in order; each has a SQLite and a PostgreSQL twin.
 
 ### .claude/skills
 
@@ -175,6 +175,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (454 fil
 | [EnergyPage.tsx](client/src/apps/portal/EnergyPage.tsx) | Maiki Energy: where the property's power comes from right now (a live power-flow picture), what it costs and saves, how green it is, what the property uses (loads, rooms), the equipment and its health |
 | [FacilitiesPage.tsx](client/src/apps/portal/FacilitiesPage.tsx) | Facilities: opening hours, capacity, prices and live status (open now follows Nairobi time) of the pool, gym, restaurant and the rest. |
 | [Finance.tsx](client/src/apps/portal/Finance.tsx) | Finance: a stay's account (charges, payments, refunds and its statement), how it is billed (nightly or by term), moving money between accounts, the day close (cash counted against the system, with the |
+| [IntegrationsPage.tsx](client/src/apps/portal/IntegrationsPage.tsx) | Integrations: other apps connected to this property, both ways. |
 | [MediaPage.tsx](client/src/apps/portal/MediaPage.tsx) | Maiki Media: the property's own TV. What is on air on each channel, the programme guide, the channels and their playlists, the library (the media folder on the property's server, plus uploads), advert |
 | [NetworkPage.tsx](client/src/apps/portal/NetworkPage.tsx) | Maiki Connect: the property's network. Switches, router and access points with their ports, every device on the network with its VLAN and traffic, the VLANs, and the internet links with failover. |
 | [OverviewPage.tsx](client/src/apps/portal/OverviewPage.tsx) | Overview: the property at a glance. Each panel loads on its own and is simply left out if this role may not see that data (for example the support queue is for support staff only). |
@@ -293,6 +294,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (454 fil
 | [cctv-tv-enable.md](docs/cctv-tv-enable.md) | Switching on CCTV and TV at a property |
 | [commissioning.md](docs/commissioning.md) | Commissioning a property: energy feed and mobile money |
 | [connecting-cameras.md](docs/connecting-cameras.md) | Connecting IP cameras |
+| [integrations.md](docs/integrations.md) | Connecting other apps to Maiki OS |
 | [phase-15.md](docs/phase-15.md) | Phase 15 deployment and recovery |
 | [room-hardware.md](docs/room-hardware.md) | Room equipment pilot |
 | [rooms-rollout.md](docs/rooms-rollout.md) | Rooms rollout |
@@ -394,6 +396,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (454 fil
 | [055_tv_on_demand.{sqlite,postgres}.sql](server/db/migrations/055_tv_on_demand.sqlite.sql) | Films on demand on room TVs: the guest picks a film or an episode and it starts from the beginning, just for them. |
 | [056_verify_after.{sqlite,postgres}.sql](server/db/migrations/056_verify_after.sqlite.sql) | Risk-based re-check: when the threat detectors flag a sign-in on an account (a success after repeated failures, or a privileged sign-in from an unknown device and address), every change from that acco |
 | [057_lockdown.{sqlite,postgres}.sql](server/db/migrations/057_lockdown.sqlite.sql) | Lockdown: during an attack a super admin can pause every sign-in except the super admins' own for a set time (at most a day), and optionally sign everyone else out. |
+| [059_integrations.{sqlite,postgres}.sql](server/db/migrations/059_integrations.sqlite.sql) | Integrations: Maiki fetches information from other apps (weather, exchange rates, booking-channel calendars, any app with a JSON address) and other apps read from Maiki (API keys with scopes, calendar |
 | [pgmini.js](server/db/pgmini.js) | Minimal PostgreSQL wire-protocol client (protocol v3) so the Postgres path can be exercised with ZERO npm dependencies. |
 | [property.js](server/db/property.js) | Rooms and facilities: what a room is (type, size, beds, amenities), what is installed in it (TV, Wi-Fi access point, smart lock and their health), and what the property offers (restaurant, pool, gym,  |
 | [readiness.js](server/db/readiness.js) | How ready each property's rooms are right now (units, occupied, blocked, cleaning nobody has taken, and rooms not ready for a guest arriving within 2 hours), in one query for all properties or one. |
@@ -407,6 +410,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (454 fil
 
 | File | What it is |
 |---|---|
+| [apikeys.js](server/lib/apikeys.js) | API keys: how another app (an accounting link through Zapier or Make, a dashboard, a booking engine, a calendar) reads from Maiki. |
 | [auditchain.js](server/lib/auditchain.js) | Tamper-evident audit trail: every new audit row carries a sequence number, the hash of the row before it and its own hash over all its fields. |
 | [auditwitness.js](server/lib/auditwitness.js) | The audit trail's fingerprint, emailed off the server once a day. |
 | [auth.js](server/lib/auth.js) | Minimal signed-token auth so the prototype needs zero external deps. |
@@ -427,6 +431,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (454 fil
 | [idempotency.js](server/lib/idempotency.js) | "Send it again" must never mean "do it twice". |
 | [ids.js](server/lib/ids.js) | Ids for new rows: a prefix and 12 random hex characters (tkt_1a2b3c4d5e6f). |
 | [inbox.js](server/lib/inbox.js) | The in-app inbox (the bell). Every alert that goes to a person also lands here, whatever their SMS / WhatsApp setting, so nothing is missed by someone who has no phone on file. |
+| [integrations.js](server/lib/integrations.js) | Integrations: Maiki fetching information from other apps, on a schedule, for one property each. |
 | [live.js](server/lib/live.js) | Live updates over server-sent events (SSE): |
 | [lockdown.js](server/lib/lockdown.js) | Lockdown: the "panic button" for an attack in progress. |
 | [mailer.js](server/lib/mailer.js) | Sends one plain-text email through the property's SMTP server (any provider: |
@@ -435,6 +440,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (454 fil
 | [netplatform.js](server/lib/netplatform.js) | The network platform: switches, router and access points with their ports, VLANs and traffic, and every device seen on the property's network. |
 | [notify.js](server/lib/notify.js) | Alerts to people's phones (SMS and WhatsApp) for ticket events. |
 | [nova.js](server/lib/nova.js) | Read a site snapshot from an installer-provided JSON endpoint. |
+| [outbound.js](server/lib/outbound.js) | Calling other apps on the internet (integrations fetching weather, exchange rates, booking calendars, any app's JSON; |
 | [passwords.js](server/lib/passwords.js) | Password rules for a person choosing their own password (on top of lib/secrets.js passwordProblem: |
 | [airtel.js](server/lib/payments/airtel.js) | Airtel Money: the Airtel Africa Open API, Collections (USSD push) and Transaction Enquiry. |
 | [config.js](server/lib/payments/config.js) | Which payment adapter each property uses, from MAIKI_PAYMENT_SITES (server settings only; |
@@ -466,6 +472,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (454 fil
 | [userstate.js](server/lib/userstate.js) | The live state of every account (role, property, switched off?, token version), kept in memory so each request can be checked without a database call. |
 | [validate.js](server/lib/validate.js) | Input hygiene for anything a person can type. |
 | [vision.js](server/lib/vision.js) | Maiki Vision: the property's CCTV. cameras never in guest rooms (the zone list has no "room"). |
+| [webhooks.js](server/lib/webhooks.js) | Webhooks: Maiki telling other apps what just happened (a ticket opened, a guest checked in, an invoice made, a double booking found). |
 | [webpush.js](server/lib/webpush.js) | Phone alerts (Web Push), with Node's built-in crypto only. |
 
 ### server/routes
@@ -481,6 +488,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (454 fil
 | [finance.js](server/routes/finance.js) | A stay's money: its account (charges, payments, refunds, the plan for nightly or term billing), the day close (the cash counted against what the system says, with the difference kept), and the cost of |
 | [guest.js](server/routes/guest.js) | Guest self-service. A guest never has an account: |
 | [hospitality.js](server/routes/hospitality.js) | Rooms and maintenance for staff: the rooms list with each room's state, open tickets and device problems, and maintenance requests (raise, assign to a technician, resolve). |
+| [integrations.js](server/routes/integrations.js) | Integrations API: connecting other apps to a property, both ways. |
 | [me.js](server/routes/me.js) | Your own alert settings, plus admin views of the alert outbox. |
 | [media.js](server/routes/media.js) | Maiki Media API: the property's own TV channels, the library, advert campaigns, messages and the screens. |
 | [netplatform.js](server/routes/netplatform.js) | The network platform's API: equipment, VLANs, devices on the network and traffic (lib/netplatform.js), the collector's password, and the signed reports the collector sends. |
@@ -550,6 +558,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (454 fil
 | [test_hardening6.js](server/test/test_hardening6.js) | Hardening pass 6: answers to an attack in progress. |
 | [test_idempotency.js](server/test/test_idempotency.js) | Idempotency-Key on the routes the technician outbox uses: |
 | [test_inbox.js](server/test/test_inbox.js) | The in-app inbox (the bell): alerts land there for everyone, whatever their SMS / WhatsApp setting; |
+| [test_integrations.js](server/test/test_integrations.js) | Integrations: other apps, both ways. In: weather, exchange rates, booking-channel calendars (double bookings with Maiki stays raised at once) and any app's JSON, fetched through the outward guard (pub |
 | [test_isolation.js](server/test/test_isolation.js) | Row-level security between properties: staff of one property can never read, change or even learn about another property's data, through any endpoint, and the database layer itself refuses it. |
 | [test_load.js](server/test/test_load.js) | A bounded, authenticated read workload against an isolated process only. |
 | [test_loadtest.js](server/test/test_loadtest.js) | The load-test tooling itself: seed-volume --staff makes sign-in-able accounts on the volume properties only, and a short scripts/loadtest.js run signs them in with their password, holds live streams,  |

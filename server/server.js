@@ -34,6 +34,7 @@ const migrate = require("./db/migrate");
 const hosts = require("./lib/hosts");
 const reqctx = require("./lib/reqctx");
 const security = require("./routes/security");
+const integrations = require("./routes/integrations");
 const setup = require("./routes/setup");
 const properties = require("./routes/properties");
 const dispatch = require("./routes/dispatch");
@@ -341,6 +342,27 @@ const routes = [
   route("GET", "/v1/security/lockdown", security.lockdownGet),
   route("POST", "/v1/security/lockdown", security.lockdownSet),
 
+  // Integrations: other apps, both ways (routes/integrations.js)
+  route("GET", "/v1/properties/:propertyId/integrations", integrations.overview),
+  route("POST", "/v1/properties/:propertyId/integrations", integrations.add),
+  route("POST", "/v1/integrations/:id", integrations.change),
+  route("POST", "/v1/integrations/:id/run", integrations.runNow),
+  route("POST", "/v1/integrations/:id/remove", integrations.removeOne),
+  route("GET", "/v1/integrations/:id/runs", integrations.runs),
+  route("POST", "/v1/properties/:propertyId/api-keys", integrations.keyAdd),
+  route("POST", "/v1/integrations/api-keys/:id/revoke", integrations.keyRevoke),
+  route("POST", "/v1/properties/:propertyId/webhooks", integrations.hookAdd),
+  route("POST", "/v1/integrations/webhooks/:id", integrations.hookChange),
+  route("POST", "/v1/integrations/webhooks/:id/test", integrations.hookTest),
+  route("POST", "/v1/integrations/webhooks/:id/remove", integrations.hookRemove),
+  route("GET", "/v1/integrations/webhooks/:id/deliveries", integrations.hookDeliveries),
+  route("GET", "/v1/open/rooms", integrations.openRooms),
+  route("GET", "/v1/open/occupancy", integrations.openOccupancy),
+  route("GET", "/v1/open/bookings", integrations.openBookings),
+  route("GET", "/v1/open/tickets", integrations.openTickets),
+  route("GET", "/v1/open/invoices", integrations.openInvoices),
+  route("GET", "/v1/open/calendar.ics", integrations.openCalendar),
+
   route("GET", "/v1/health", async (req, res) => {
     res.end(JSON.stringify({ status: "ok", timestamp: Date.now() }));
   }),
@@ -641,6 +663,9 @@ async function start() {
 
   // Alert delivery: SMS / WhatsApp outbox, with retries.
   setInterval(() => notify.deliverDue({}).catch((e) => console.error("[notify]", e)), Number(process.env.MAIKI_NOTIFY_INTERVAL_MS || 15000));
+  // Integrations: fetch from connected apps when due, and send queued webhooks (lib/integrations.js, lib/webhooks.js)
+  setInterval(() => require("./lib/integrations").tick().catch((e) => console.error("[integrations]", e.message)), envMs("MAIKI_INTEGRATIONS_INTERVAL_MS", 60000));
+  setInterval(() => require("./lib/webhooks").deliverDue().catch((e) => console.error("[webhooks]", e.message)), envMs("MAIKI_WEBHOOK_INTERVAL_MS", 10000));
 
   // Auto-failover sweep — checks every property on a timer, per the
   // Network Service spec's "sustained degradation" rule.

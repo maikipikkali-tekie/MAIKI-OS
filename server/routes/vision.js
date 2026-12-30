@@ -18,6 +18,9 @@ const V = require("../lib/validate");
 const { id: newId } = require("../lib/ids");
 const tenant = require("../lib/tenant");
 const relay = require("../lib/relay");
+const CP = require("../lib/camprofiles");
+const camsync = require("../lib/camsync");
+const rtsp = require("../lib/rtsp");
 
 const json = (res, status, obj) => { res.statusCode = status; res.end(JSON.stringify(obj)); };
 const qs = (req) => new URL(req.url, "http://x").searchParams;
@@ -61,6 +64,12 @@ function shapeCamera(c, index, labels = { nums: new Map() }) {
     make: c.make || "", model: c.model || "", resolution: c.resolution || "", recording: c.recording, retentionDays: Number(c.retention_days), watchAfterHours: !!Number(c.watch_after_hours),
     status: c.status, lastFrameAt: VI.iso(c.last_frame_at), lastError: c.last_error || "", offlineSince: VI.iso(c.offline_since), ticketId: c.ticket_id || null, ticketNumber: labels.nums.get(c.ticket_id) || null, position: Number(c.position),
     streamPath: c.stream_path || "", live: c.source === "simulated" || !!c.stream_path,
+    // connected in the portal (make + address): the parts staff typed, never the sign-in or a UniFi share code
+    connection: c.brand ? {
+      brand: c.brand, device: c.device || "camera", channel: Number(c.channel || 1), stream: c.stream || "main", ip: c.rtsp_host || "", rtspPort: Number(c.rtsp_port || 554),
+      transport: c.transport || "tcp", path: c.brand === "unifi" ? "" : openSealed(c.rtsp_path_sealed), stills: !!c.url_sealed, hasUser: !!c.user_sealed,
+      codec: c.codec || "", videoSize: c.video_size || "", relayState: c.relay_state || "", relayError: c.relay_error || "",
+    } : null,
   };
 }
 const shapeEvent = (e, names, labels = { nums: new Map(), names: new Map() }) => ({
@@ -186,7 +195,7 @@ async function live(req, res, { id }) {
 // GET /v1/vision/stream/:token   one file of a live stream (a signed link: <video> sends no sign-in)
 async function stream(req, res, { token }) {
   const p = relay.verify(token);
-  if (!p || p.k !== "cam" || !relay.validPath(p.s) || !relay.validFile(p.f)) throw new HttpError(403, "forbidden", "this link is not valid or has expired");
+  if (!p || p.k !== "cam" || !relay.validPath(p.s) || !relay.validFile(p.f) || (p.q != null && !relay.validSession(p.q))) throw new HttpError(403, "forbidden", "this link is not valid or has expired");
   if (p.f.endsWith(".m3u8")) { // still the same camera, still on this stream? (checked on every playlist refresh)
     const cam = await tenant.system(() => db.get("SELECT id FROM cameras WHERE id = ? AND property_id = ? AND stream_path = ? AND removed_at IS NULL", [p.c, p.p, p.s]));
     if (!cam) throw new HttpError(404, "not_found");
@@ -196,7 +205,8 @@ async function stream(req, res, { token }) {
 async function sendStreamFile(res, p, linkOf, params = null) {
   const t = await relayOf(p.p);
   let f;
-  try { f = await relay.hlsFile(t, p.s, p.f, (name) => linkOf({ ...p, f: name }), params); } catch (e) { throw new HttpError(502, "relay_error", e.message); }
+  // q: the relay's own viewer session (MediaMTX 1.23), kept inside the signed link for the files that follow
+  try { f = await relay.hlsFile(t, p.s, p.f, (name, q) => linkOf({ ...p, f: name, ...(q ? { q } : {}) }), params, p.q ?? null); } catch (e) { throw new HttpError(502, "relay_error", e.message); }
   if (f.status !== 200) throw new HttpError(404, "not_found", "the stream is not running");
   res.statusCode = 200;
   res.setHeader("Content-Type", f.type);
@@ -328,6 +338,8 @@ async function relaySave(req, res, { propertyId: pid }, b) {
   let host;
   try { host = await relay.save(pid, { url, token }, auth.sub); } catch (e) { throw new HttpError(400, "invalid_request", e.message); }
   await repo.audit(auth.sub, "vision.relay_saved", { propertyId: pid, host, passwordChanged: token !== undefined && token !== "" });
+  // cameras connected here go onto the (new) relay at once, not at the next health check
+  try { const t = await relay.target(pid); if (t) await camsync.reconcile(pid, t); } catch { /* shown on each camera; retried every check */ }
   publish(pid);
   json(res, 200, { relay: relay.shape(await relay.row(pid), false) });
 }
@@ -458,6 +470,53 @@ async function ticket(req, res, { id }, b) {
 }
 
 // ------------------------------------------------------------------ cameras (setup)
+const openSealed = (v) => { if (!v) return ""; try { return secrets.open(v); } catch { return ""; } };
+/**
+ * A camera's connection from the form: { brand, device, channel, stream, ip, rtspPort, httpPort, transport, path,
+ * address (UniFi), stills }. Returns the parts to store, with the stream path chosen from the make's addresses.
+ */
+async function connectionFields(c, old = {}) {
+  if (!c || typeof c !== "object" || Array.isArray(c)) throw new HttpError(400, "invalid_request", "connection must be an object");
+  const brand = V.oneOf(c.brand, CP.BRANDS, { field: "connection.brand" });
+  const prof = CP.PROFILES[brand];
+  const port = (v, d, field) => (v === undefined || v === null || v === "" ? d : intIn(v, 1, 65535, field));
+  const out = {
+    brand, device: prof.nvr && c.device === "nvr" ? "nvr" : "camera",
+    channel: c.channel === undefined ? Number(old.channel || 1) : intIn(c.channel, 1, 256, "connection.channel"),
+    stream: c.stream === undefined ? old.stream || "main" : V.oneOf(c.stream, ["main", "sub"], { field: "connection.stream" }),
+    transport: c.transport === undefined ? old.transport || "tcp" : V.oneOf(c.transport, ["tcp", "udp", "automatic"], { field: "connection.transport" }),
+    rtspPort: port(c.rtspPort, Number(old.rtsp_port || 554), "connection.rtspPort"),
+    httpPort: port(c.httpPort, 80, "connection.httpPort"),
+    ip: "", path: "",
+  };
+  if (prof.pasted) {
+    if (c.address === undefined || c.address === "") {
+      if (old.brand !== "unifi" || !old.rtsp_path_sealed) throw new HttpError(400, "invalid_request", "paste the camera's RTSP address from UniFi Protect");
+      out.ip = old.rtsp_host; out.rtspPort = Number(old.rtsp_port); out.path = openSealed(old.rtsp_path_sealed);
+    } else {
+      let u; try { u = CP.fromUnifi(V.text(c.address, { field: "connection.address", max: 300 })); } catch (e) { throw new HttpError(400, "invalid_request", e.message); }
+      out.ip = u.host; out.rtspPort = u.port; out.path = u.path;
+    }
+  } else {
+    out.ip = V.text(c.ip === undefined ? old.rtsp_host : c.ip, { field: "connection.ip", min: 3, max: 253, required: true }).trim();
+    const want = c.path === undefined ? (old.brand === brand ? openSealed(old.rtsp_path_sealed) : "") : V.text(c.path, { field: "connection.path", max: 200 }).trim();
+    if (prof.custom) {
+      if (!want) throw new HttpError(400, "invalid_request", "type the stream path from the camera's manual, such as /stream1");
+      out.path = want.startsWith("/") ? want : `/${want}`;
+    } else {
+      // the make decides the address; a path found by "Test connection" is kept when it is one of the make's own
+      const list = CP.candidates(out);
+      out.path = want && list.includes(want) ? want : list[0];
+    }
+    if (!CP.validStreamPath(out.path)) throw new HttpError(400, "invalid_request", "that stream path has characters a camera address cannot have");
+  }
+  try { await rtsp.resolveHost(out.ip); } catch (e) { throw new HttpError(400, "invalid_request", e.message); }
+  // still pictures straight from the camera, where the maker has a picture address (off: live video only)
+  const snap = CP.snapshotPath(out);
+  out.stillsUrl = snap && c.stills !== false ? `http://${out.ip.includes(":") ? `[${out.ip}]` : out.ip}${out.httpPort === 80 ? "" : `:${out.httpPort}`}${snap}` : null;
+  out.stillsAuth = prof.auth === "none" ? "none" : prof.auth;
+  return out;
+}
 async function cameraFields(b, old = {}) {
   const source = b.source === undefined ? old.source : V.oneOf(b.source, ["simulated", "snapshot"], { field: "source" });
   const f = {
@@ -479,6 +538,19 @@ async function cameraFields(b, old = {}) {
     })(),
     urlSealed: old.url_sealed || null, userSealed: old.user_sealed || null, passSealed: old.pass_sealed || null, host: old.host || "",
   };
+  if (f.streamPath && /^maiki(-test)?\//.test(f.streamPath) && f.streamPath !== old.stream_path) throw new HttpError(400, "invalid_request", "stream names starting with maiki/ are kept for cameras connected here");
+  f.conn = old.brand ? { keep: true } : null;
+  if (source === "snapshot" && b.connection === null) f.conn = null;
+  if (source === "snapshot" && b.connection) {
+    const c = await connectionFields(b.connection, old);
+    // a saved user name and password belong to the old camera: never sent to a new address unless retyped
+    if (old.rtsp_host && c.ip !== old.rtsp_host && old.pass_sealed && !CP.PROFILES[c.brand].pasted && (b.password === undefined || b.password === "")) throw new HttpError(400, "invalid_request", "the camera's address changed: type its password again");
+    f.conn = c;
+    if (c.stillsUrl) { b = { ...b, url: c.stillsUrl }; f.auth = c.stillsAuth; }
+    else { b = { ...b, url: undefined }; f.urlSealed = null; f.host = ""; }
+    if (old.rtsp_host && c.ip !== old.rtsp_host && b.username === undefined) f.userSealed = null;
+    if (CP.PROFILES[c.brand].pasted) { f.userSealed = null; f.passSealed = null; f.auth = "none"; }
+  }
   if (source === "snapshot") {
     if (b.url !== undefined) {
       const url = V.text(b.url, { field: "url", min: 8, max: 400, required: true });
@@ -491,12 +563,29 @@ async function cameraFields(b, old = {}) {
       }
       f.urlSealed = secrets.seal(url); f.host = host;
     }
-    if (!f.urlSealed && !f.streamPath) throw new HttpError(400, "invalid_request", "a camera needs its snapshot address (e.g. http://192.168.1.64/ISAPI/Streaming/channels/101/picture) or its stream on the site relay");
+    if (f.conn && CP.PROFILES[f.conn.brand || old.brand]?.pasted) { f.userSealed = null; f.passSealed = null; }
+    if (!f.conn && relay.isManaged(f.streamPath)) f.streamPath = ""; // no longer connected here: its maiki/ stream goes
+    if (!f.urlSealed && !f.streamPath && !f.conn) throw new HttpError(400, "invalid_request", "a camera needs its snapshot address (e.g. http://192.168.1.64/ISAPI/Streaming/channels/101/picture) or its stream on the site relay");
     if (b.username !== undefined) f.userSealed = b.username ? secrets.seal(V.text(b.username, { field: "username", max: 64 })) : null;
     if (b.password !== undefined && b.password !== "") f.passSealed = secrets.seal(V.text(b.password, { field: "password", max: 128 }));
     if (b.password === null) f.passSealed = null;
-  } else { f.urlSealed = null; f.userSealed = null; f.passSealed = null; f.host = ""; f.auth = "none"; f.streamPath = ""; }
+  } else { f.urlSealed = null; f.userSealed = null; f.passSealed = null; f.host = ""; f.auth = "none"; f.streamPath = ""; f.conn = null; }
   return f;
+}
+/** Store a camera's connection (or clear it) and give it its relay stream; then put it on the relay. */
+async function saveConnection(camId, f, old = {}) {
+  const wasManaged = !!old.brand && relay.isManaged(old.stream_path || "");
+  if (f.conn && !f.conn.keep) {
+    const c = f.conn, name = camsync.streamName(camId);
+    const changed = !old.brand || c.ip !== old.rtsp_host || c.path !== openSealed(old.rtsp_path_sealed) || c.rtspPort !== Number(old.rtsp_port);
+    await db.run(`UPDATE cameras SET brand = ?, device = ?, channel = ?, stream = ?, rtsp_host = ?, rtsp_port = ?, rtsp_path_sealed = ?, transport = ?, stream_path = ?, relay_state = 'pending', relay_error = ''${changed ? ", codec = '', video_size = ''" : ""} WHERE id = ?`,
+      [c.brand, c.device, c.channel, c.stream, c.ip, c.rtspPort, secrets.seal(c.path), c.transport, name, camId]);
+  } else if (!f.conn && old.brand) {
+    await db.run("UPDATE cameras SET brand = '', rtsp_host = '', rtsp_path_sealed = NULL, codec = '', video_size = '', relay_state = '', relay_error = '', stream_path = CASE WHEN stream_path LIKE 'maiki/%' THEN '' ELSE stream_path END WHERE id = ?", [camId]);
+  }
+  const cam = await db.get("SELECT * FROM cameras WHERE id = ?", [camId]);
+  if (wasManaged && !camsync.managed(cam)) await camsync.drop(cam.property_id, old.stream_path);
+  if (camsync.managed(cam)) await camsync.push(cam);
 }
 async function pathFree(pid, streamPath, exceptId = null) {
   if (!streamPath) return;
@@ -514,7 +603,8 @@ async function createCamera(req, res, { propertyId: pid }, b) {
   await db.run(`INSERT INTO cameras (id, property_id, name, zone, kind, source, url_sealed, auth, user_sealed, pass_sealed, host, make, model, resolution, recording, retention_days, watch_after_hours, status, position, created_at, created_by, stream_path)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', ?, ?, ?, ?)`,
     [id, pid, f.name, f.zone, f.kind, f.source, f.urlSealed, f.auth, f.userSealed, f.passSealed, f.host, f.make, f.model, f.resolution, f.recording, f.retention, f.watch, Number(n.n), nowIso(), auth.sub, f.streamPath]);
-  await repo.audit(auth.sub, "vision.camera_added", { propertyId: pid, cameraId: id, name: f.name, zone: f.zone, host: f.host, streamPath: f.streamPath });
+  await saveConnection(id, f);
+  await repo.audit(auth.sub, "vision.camera_added", { propertyId: pid, cameraId: id, name: f.name, zone: f.zone, host: f.host, streamPath: f.streamPath, ...(f.conn ? { brand: f.conn.brand, ip: f.conn.ip } : {}) });
   publish(pid);
   const cams = await camerasOf(pid);
   json(res, 201, { camera: shapeCamera(cams.find((c) => c.id === id), indexOf(cams, id)) });
@@ -530,6 +620,7 @@ async function updateCamera(req, res, { id }, b) {
   await db.run(`UPDATE cameras SET name = ?, zone = ?, kind = ?, source = ?, url_sealed = ?, auth = ?, user_sealed = ?, pass_sealed = ?, host = ?, make = ?, model = ?, resolution = ?, recording = ?,
     retention_days = ?, watch_after_hours = ?, position = ?, updated_at = ?, stream_path = ? WHERE id = ?`,
     [f.name, f.zone, f.kind, f.source, f.urlSealed, f.auth, f.userSealed, f.passSealed, f.host, f.make, f.model, f.resolution, f.recording, f.retention, f.watch, position, nowIso(), f.streamPath, cam.id]);
+  await saveConnection(cam.id, f, cam);
   VI.cache.delete(cam.id);
   await repo.audit(auth.sub, "vision.camera_changed", { propertyId: cam.property_id, cameraId: cam.id, changed: Object.keys(b).filter((k) => k !== "password"), passwordChanged: b.password !== undefined && b.password !== "" });
   publish(cam.property_id);
@@ -541,7 +632,8 @@ async function removeCamera(req, res, { id }) {
   const auth = requireAuth(req, res); if (!auth) return;
   const cam = await owned("cameras", id, auth);
   allowed(req, res, cam.property_id, "vision.setup");
-  await db.run("UPDATE cameras SET removed_at = ?, url_sealed = NULL, user_sealed = NULL, pass_sealed = NULL WHERE id = ?", [nowIso(), cam.id]);
+  await db.run("UPDATE cameras SET removed_at = ?, url_sealed = NULL, user_sealed = NULL, pass_sealed = NULL, rtsp_path_sealed = NULL WHERE id = ?", [nowIso(), cam.id]);
+  if (camsync.managed(cam)) await camsync.drop(cam.property_id, cam.stream_path);
   VI.cache.delete(cam.id);
   await repo.audit(auth.sub, "vision.camera_removed", { propertyId: cam.property_id, cameraId: cam.id, name: cam.name });
   publish(cam.property_id);
@@ -575,6 +667,35 @@ async function testCamera(req, res, { propertyId: pid }, b) {
     json(res, 200, { ok: false, reason: e.message });
   }
 }
+// GET /v1/properties/:propertyId/vision/brands   the makes Maiki knows how to connect, for the camera form
+async function brands(req, res, { propertyId: pid }) {
+  const auth = allowed(req, res, pid, "vision.setup"); if (!auth) return;
+  json(res, 200, { brands: CP.catalogue() });
+}
+// POST /v1/properties/:propertyId/vision/cameras/probe   { connection, username?, password?, cameraId? }
+// Test a camera's video stream before saving: the camera itself (exact reasons) and then the site relay (codec, size).
+async function probeCamera(req, res, { propertyId: pid }, b) {
+  const auth = allowed(req, res, pid, "vision.setup"); if (!auth) return;
+  const hit = rl.hit(`cam-test:${auth.sub}`, 30, 60000);
+  if (!hit.allowed) throw new HttpError(429, "rate_limited", "too many tests; wait a minute");
+  let old = {};
+  if (b.cameraId) { old = await owned("cameras", b.cameraId, auth); if (old.property_id !== pid) throw new HttpError(404, "not_found"); }
+  const c = await connectionFields(b.connection, old);
+  const prof = CP.PROFILES[c.brand];
+  // the saved sign-in is only ever tried on the camera's own address
+  const sameCam = old.rtsp_host && old.rtsp_host === c.ip;
+  const user = prof.pasted ? "" : b.username !== undefined && b.username !== "" ? V.text(b.username, { field: "username", max: 64 }) : sameCam ? openSealed(old.user_sealed) : "";
+  const pass = prof.pasted ? "" : b.password ? V.text(b.password, { field: "password", max: 128 }) : sameCam ? openSealed(old.pass_sealed) : "";
+  const r = await camsync.probe(pid, { ...c, user, pass });
+  await repo.audit(auth.sub, "vision.camera_tested", { propertyId: pid, ok: r.ok, brand: c.brand, ip: c.ip, ...(r.ok ? { codec: r.codec } : { reason: r.reason }) });
+  json(res, 200, {
+    ok: r.ok, reason: r.reason, warnings: r.warnings, codec: r.codec || "", shown: r.shown,
+    path: prof.pasted ? "" : r.path, // kept on save, so the address that answered is the one used
+    camera: { ok: !!r.camera.ok, reason: r.camera.ok ? "" : r.camera.reason, code: r.camera.code || "", tried: r.camera.tried || 0 },
+    relaySet: !!r.relaySet,
+    relay: r.relay ? { ok: r.relay.ok, reason: r.relay.reason || "", width: r.relay.width || null, height: r.relay.height || null } : null,
+  });
+}
 // POST /v1/properties/:propertyId/vision/settings   { afterFrom, afterTo, offlineTicketMin, keepEventsDays }
 async function saveSettings(req, res, { propertyId: pid }, b) {
   const auth = allowed(req, res, pid, "vision.setup"); if (!auth) return;
@@ -601,6 +722,6 @@ async function views(req, res, { propertyId: pid }) {
 }
 
 module.exports = {
-  overview, frame, snapshot, events, eventFrame, ack, ackAll, ticket, createCamera, updateCamera, removeCamera, testCamera, saveSettings, views,
+  overview, frame, snapshot, events, eventFrame, ack, ackAll, ticket, createCamera, updateCamera, removeCamera, testCamera, probeCamera, brands, saveSettings, views,
   live, stream, sendStreamFile, recordings, playback, clip, eventClip, eventClipFrame, relayGet, relaySave, relayTest, relayReport,
 };

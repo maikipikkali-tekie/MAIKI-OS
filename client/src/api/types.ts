@@ -438,7 +438,7 @@ export interface GuestRequest {
   doneBy?: string | null;
 }
 /** The TVs in the guest's own room that take commands from the guest's phone. */
-export interface GuestTv { screens: { id: string; name: string; online: boolean; nowPlaying: string }[]; channels: { id: string; number: number; name: string; live: boolean }[] }
+export interface GuestTv { screens: { id: string; name: string; online: boolean; nowPlaying: string }[]; channels: { id: string; number: number; name: string; live: boolean }[]; films?: TvFilm[] }
 export interface GuestStay {
   departureAt:string|null;
   desk:{kind:string;status:string}[];
@@ -637,6 +637,8 @@ export interface MediaItem {
   id: string; source: "folder" | "upload"; kind: MediaKind; title: string; series: string; season: number | null; episode: number | null; year: number | null;
   genre: string; rating: AgeRating; description: string; file: string | null; mime: string; sizeBytes: number; durationSec: number | null;
   playable: boolean; missing: boolean; needs: "convert" | "missing" | "length" | null; addedAt: string; url?: string;
+  /** Guests may pick it from the room TV's on-demand menu (films and episodes, when the property offers it). */
+  onDemand: boolean;
 }
 export interface TvEntry { start: string; end: string; mediaId: string; title: string; kind: "programme" | "ad"; itemKind: MediaKind; image: boolean; fixed: boolean; campaignId: string | null; rating: AgeRating }
 export interface TvChannel {
@@ -656,11 +658,17 @@ export interface RoomTv {
   screens: { id: string; name: string; online: boolean; channelId: string | null; channelName: string | null; nowPlaying: string }[];
 }
 export interface MediaOverview {
-  settings: { folder: string; folderPath: string; adEveryMin: number; adsPerBreak: number; welcomeTitle: string; welcomeText: string; wifiOnTv: boolean; greetByName: boolean; lastScanAt: string | null; lastScanNote: string; maxUploadMb: number };
+  settings: { folder: string; folderPath: string; adEveryMin: number; adsPerBreak: number; welcomeTitle: string; welcomeText: string; wifiOnTv: boolean; greetByName: boolean; lastScanAt: string | null; lastScanNote: string; maxUploadMb: number; onDemand: boolean; onDemandRating: AgeRating };
   channels: TvChannel[]; screens: TvScreen[]; screensOnline: number; roomTvs: RoomTv[]; roomTvsTotal: number; roomTvsConnected: number; library: Record<MediaKind, { count: number; needsAttention: number }>;
   messages: TvMessage[]; campaignsRunning: number; adPlaysToday: number; can: { manage: boolean; setup: boolean };
 }
-export interface TvGuide { day: string; channel: TvChannel; entries: TvEntry[]; slots: { id: string; mediaId: string; title: string; days: string; time: string; fromDate: string | null; toDate: string | null }[] }
+export interface TvSlot {
+  id: string; mediaId: string; title: string; days: string; time: string; endTime: string | null; fromDate: string | null; toDate: string | null;
+  /** Another programme that starts first where they meet, so this one is not shown then. */
+  clash: { title: string; span: string; days: string } | null;
+  problem: "missing" | "cannot_play" | null;
+}
+export interface TvGuide { day: string; channel: TvChannel; entries: TvEntry[]; slots: TvSlot[] }
 export interface AdCampaign {
   id: string; name: string; mediaId: string; mediaTitle: string; image: boolean; durationSec: number | null; channelIds: string[]; startsOn: string; endsOn: string | null;
   weight: number; active: boolean; state: "running" | "scheduled" | "ended" | "paused"; plays: number; screens: number; perDay: number[];
@@ -672,8 +680,15 @@ export interface TvState {
   stay: string | null;
   channels: { id: string; number: number; name: string; kind: "tv" | "signage"; live: boolean }[]; channelId: string | null; canSwitch: boolean;
   ticker: string[]; announcement: { id: string; text: string; endsAt: string } | null; version: string; serverTime: string;
+  /** Films on demand on this room TV. */
+  onDemand?: boolean;
 }
-export interface TvSchedule { channel: { id: string; number: number; name: string; kind: "tv" | "signage" }; entries: TvEntry[]; media: Record<string, { url: string; mime: string }>; serverTime: string }
+/** What a guest sees about a title on the TV. */
+export interface TvInfo { description: string; genre: string; year: number | null; rating: AgeRating; durationSec: number | null; series: string; season: number | null; episode: number | null }
+export interface TvSchedule { channel: { id: string; number: number; name: string; kind: "tv" | "signage" }; entries: TvEntry[]; media: Record<string, { url: string; mime: string } & Partial<TvInfo>>; serverTime: string }
+export type TvGuideEntry = TvEntry & TvInfo;
+export interface TvGuideFeed { channels: { id: string; number: number; name: string; kind: "tv" | "signage"; live: boolean; description: string; now: TvGuideEntry | null; next: TvGuideEntry | null; later: TvGuideEntry[] }[]; serverTime: string }
+export interface TvFilm extends TvInfo { id: string; kind: "film" | "episode"; title: string; url?: string }
 
 // ------------------------------------------------------------------ Maiki Vision (CCTV)
 export type CameraZone = "entrance" | "reception" | "lobby" | "corridor" | "stairs" | "lift" | "parking" | "gate" | "perimeter" | "pool" | "restaurant" | "bar" | "gym" | "kitchen" | "store" | "back_office" | "server_room" | "other";
@@ -684,6 +699,21 @@ export interface Camera {
   retentionDays: number; watchAfterHours: boolean; status: "online" | "offline" | "unknown"; lastFrameAt: string | null; lastError: string; offlineSince: string | null; ticketId: string | null; ticketNumber: string | null; position: number;
   /** The camera's stream on the site relay ("" = still pictures only). */
   streamPath: string; live: boolean;
+  /** Connected by make and address (Maiki sets it up on the site relay); null for demo cameras and hand-made streams. */
+  connection: CameraConnection | null;
+}
+export type CameraBrandId = "hikvision" | "dahua" | "uniview" | "axis" | "hanwha" | "reolink" | "tplink" | "ezviz" | "unifi" | "other";
+export interface CameraConnection {
+  brand: CameraBrandId; device: "camera" | "nvr"; channel: number; stream: "main" | "sub"; ip: string; rtspPort: number; transport: "tcp" | "udp" | "automatic";
+  path: string; stills: boolean; hasUser: boolean; codec: string; videoSize: string; relayState: "" | "pending" | "synced" | "error"; relayError: string;
+}
+export interface CameraBrand { id: CameraBrandId; label: string; user: string; auth: string; nvr: boolean; pasted: boolean; custom: boolean; sample: string; snapshot: boolean; tips: string }
+export interface CameraProbe {
+  ok: boolean; reason: string; warnings: string[]; codec: string; shown: string; path: string;
+  camera: { ok: boolean; reason: string; code: string; tried: number };
+  relay: { ok: boolean; reason: string; width: number | null; height: number | null } | null;
+  /** The property has a site relay (relay is null then only when the camera refused the account or address). */
+  relaySet: boolean;
 }
 /** How to watch: HLS video through a signed link, drawn pictures (simulated), or still pictures only. */
 export type LiveInfo = { kind: "hls"; url: string; expiresInSec: number } | { kind: "sim"; fps: number; simulated: true } | { kind: "still"; reason: string };

@@ -131,6 +131,7 @@ const m1 = mock(4601, sms, true), m2 = mock(4602, wa, false);
   T("the admin outbox view masks phone numbers", ["711000111", "722000222", "733000333", "744000444"].every((d) => !outbox.includes(d)) && /\+254••••\d{3}/.test(outbox));
   T("the outbox keeps numbers sealed in the database", sql("SELECT to_phone FROM notifications WHERE to_phone IS NOT NULL").rows.every((n) => /^v1\./.test(n.to_phone)));
   T("only admins can read or run the outbox", (await call("GET", "/v1/admin/notifications", null, front)).s === 403 && (await call("POST", "/v1/admin/notifications/run", {}, lead)).s === 403);
+  T("running the outbox by hand is in the audit trail", ((await call("GET", "/v1/audit-log?action=alerts.run_now", null, admin)).j.entries || []).length >= 1);
   T("alerts never contain a full guest/payment detail field names", !JSON.stringify(sms.got).match(/password|pin|mpesa/i));
 
   // --- SLA sweep alerts

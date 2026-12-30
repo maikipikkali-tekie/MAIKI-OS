@@ -1,3 +1,6 @@
+// Invoices and payments: raise an invoice, read it, pay it (M-Pesa, Airtel Money or the simulator), the providers'
+// signed callbacks (checked, fresh, never accepted twice, and confirmed with the provider before anything is
+// settled), reconciliation and the transaction list. Every step is audited.
 const db = require("../db/connection");
 const finance = require("../db/finance");
 const stays = require("../db/stays");

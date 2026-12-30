@@ -1,3 +1,5 @@
+// The words shown for codes: ticket priorities (P1 to P4, what each means and how fast it is answered), price
+// units, facility kinds.
 import type { Category, FacilityKind, PriceUnit, Priority, ResolutionCode, TicketStatus } from "../api/types";
 
 /**

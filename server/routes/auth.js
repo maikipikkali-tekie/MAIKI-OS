@@ -16,6 +16,7 @@ const passwords = require("../lib/passwords");
 const tenant = require("../lib/tenant");
 const mailer = require("../lib/mailer");
 const emailcodes = require("../lib/emailcodes");
+const lockdown = require("../lib/lockdown");
 
 const MFA_ROLES = (process.env.MAIKI_MFA_ROLES || "manager,admin,technician").split(",");
 const MAX_FAILS = Number(process.env.MAIKI_MAX_FAILED_LOGINS || 5);
@@ -68,6 +69,9 @@ async function refuseIfLocked(u, password) {
 }
 const clearFailures = (uid) => db.run("UPDATE users SET failed_logins = 0, locked_until = NULL WHERE id = ?", [uid]);
 // A full session. `proved` = the password / code was checked just now (sets the step-up clock).
+// A sign-in the threat detectors flag while it is being recorded (lib/threats.js requireRecheck) gets a session that
+// counts as not proved: its first change asks "Confirm it's you", like every other session of that account.
+const flaggedSince = (userId, t0) => userstate.verifyAfterOf(userId) >= t0;
 const session = (u, amr, proved = true) => issueToken({ sub: u.id, role: u.role, propertyId: u.property_id, amr, mcp: Number(u.must_change_password) === 1, tv: userstate.versionOf(u.id) || u.token_version, sat: proved ? Date.now() : null });
 
 // POST /v1/auth/login {userId, password}
@@ -76,6 +80,7 @@ async function login(req, res, params, body) {
   // Local demos/tests only: ID-only sign-in when explicitly switched on.
   if (process.env.MAIKI_DEV_LOGIN === "1" && body.password === undefined) {
     const user = await repo.findUser(userId);
+    await lockdown.gate(user, userId);
     if (!user || user.disabled_at) throw bad();
     const token = await devLogin(userId);
     if (!token) throw bad();
@@ -84,6 +89,7 @@ async function login(req, res, params, body) {
   }
   if (typeof body.password !== "string" || !userId) throw new HttpError(400, "invalid_request", "userId and password are required");
   const u = await repo.findUser(userId);
+  await lockdown.gate(u, userId); // during a lockdown only super admins get as far as the password check
   if (!u || !u.password_hash) return refuseGhost(userId, "unknown_user", body.password);
   if (u.disabled_at) return refuseGhost(u.id, "account_disabled", body.password);
   await refuseIfLocked(u, body.password);
@@ -111,8 +117,9 @@ async function login(req, res, params, body) {
     return send(res, 200, { mfaSetupRequired: true, setupToken, name: u.name });
   }
   await clearFailures(u.id);
+  const t0 = Date.now();
   await repo.audit(u.id, "auth.login", { mfa: false });
-  send(res, 200, { token: session(u, ["pwd"]), role: u.role, name: u.name, mustChangePassword: Number(u.must_change_password) === 1 });
+  send(res, 200, { token: session(u, ["pwd"], !flaggedSince(u.id, t0)), role: u.role, name: u.name, mustChangePassword: Number(u.must_change_password) === 1 });
 }
 
 /** The account behind a half-finished sign-in (code pending, or authenticator set-up), if that step is still good. */
@@ -131,6 +138,7 @@ async function halfSignedIn(token, kind) {
 // Only after the password was right (the challenge proves it). Limited to 1 a minute and 5 an hour per person.
 async function mfaEmail(req, res, params, body) {
   const u = await halfSignedIn(body.challenge, "mfa");
+  await lockdown.gate(u);
   if (!u.email) throw new HttpError(409, "no_email", "this account has no confirmed email; use a recovery code, or ask your admin");
   const sent = await emailcodes.issue(u, "signin", u.email);
   await repo.audit(u.id, "auth.email_code_sent", { purpose: "signin" });
@@ -140,6 +148,7 @@ async function mfaEmail(req, res, params, body) {
 // POST /v1/auth/mfa/verify {challenge, code}  (code = 6-digit app code, a recovery code, or an 8-digit emailed code)
 async function mfaVerify(req, res, params, body) {
   const u = await halfSignedIn(body.challenge, "mfa");
+  await lockdown.gate(u); // a password checked just before the lockdown does not finish signing in during it
   const mfa = await mfaRow(u.id);
   if (!mfa || Number(mfa.confirmed) !== 1) throw bad();
   const code = typeof body.code === "string" ? body.code.trim() : "";
@@ -158,13 +167,14 @@ async function mfaVerify(req, res, params, body) {
   if (!used) { await recordFailure(u, "bad_mfa_code"); throw bad(); }
   await refuseIfLocked(await repo.findUser(u.id)); // locked by other guesses while this one was being checked
   await clearFailures(u.id);
+  const t0 = Date.now();
   await repo.audit(u.id, "auth.login", { mfa: used });
   if (used === "email") {
     await tenant.system(() => require("../lib/inbox").add([u.id], { propertyId: u.property_id, kind: "security", title: "You signed in with an emailed code",
       body: "Lost your phone? Ask your admin to reset your authenticator, then set it up on your new phone. If this was not you, change your password and tell your admin now." }));
   }
   const left = used === "recovery" ? Number((await db.get("SELECT COUNT(*) AS c FROM mfa_recovery_codes WHERE user_id = ? AND used_at IS NULL", [u.id])).c) : undefined;
-  send(res, 200, { token: session(u, used === "email" ? ["pwd", "email"] : ["pwd", "otp"]), role: u.role, name: u.name, mustChangePassword: Number(u.must_change_password) === 1, ...(left !== undefined ? { recoveryCodesLeft: left } : {}) });
+  send(res, 200, { token: session(u, used === "email" ? ["pwd", "email"] : ["pwd", "otp"], !flaggedSince(u.id, t0)), role: u.role, name: u.name, mustChangePassword: Number(u.must_change_password) === 1, ...(left !== undefined ? { recoveryCodesLeft: left } : {}) });
 }
 
 // Who is enrolling? Either a setup token from login (first time) or a normal session (adding MFA voluntarily).
@@ -196,6 +206,7 @@ async function mfaEnroll(req, res, params, body) {
 async function mfaConfirm(req, res, params, body) {
   const who = await enrolUser(req, res, body); if (!who) return;
   const { u, viaSetup } = who;
+  if (viaSetup) await lockdown.gate(u);
   const mfa = await mfaRow(u.id);
   if (!mfa || Number(mfa.confirmed) === 1) throw new HttpError(409, "invalid_state", "start enrolment first");
   const step = totp.verify(S.open(mfa.secret_enc), String(body.code || "").trim());
@@ -207,9 +218,10 @@ async function mfaConfirm(req, res, params, body) {
   const codes = Array.from({ length: 8 }, S.randomCode);
   for (const c of codes) await db.run("INSERT INTO mfa_recovery_codes (id, user_id, code_hash) VALUES (?, ?, ?)", [id("rc"), u.id, S.sha256(c)]);
   await repo.audit(u.id, "auth.mfa_enrolled", {});
+  const t0 = Date.now();
   if (viaSetup) await repo.audit(u.id, "auth.login", { mfa: "enrolled" }); // set-up ends in a signed-in session: record it like any other
   send(res, 200, { enrolled: true, recoveryCodes: codes, note: "Save these now. Each works once and they are not shown again.",
-    ...(viaSetup ? { token: session(u, ["pwd", "otp"]), role: u.role, name: u.name, mustChangePassword: Number(u.must_change_password) === 1 } : {}) });
+    ...(viaSetup ? { token: session(u, ["pwd", "otp"], !flaggedSince(u.id, t0)), role: u.role, name: u.name, mustChangePassword: Number(u.must_change_password) === 1 } : {}) });
 }
 
 // POST /v1/auth/password {current, next}
@@ -258,6 +270,7 @@ async function recover(req, res, params, body) {
   if (!userId || typeof body.code !== "string" || typeof body.recoveryCode !== "string" || typeof body.next !== "string") throw new HttpError(400, "invalid_request", "userId, code, recoveryCode and next are required");
   const code = body.code.replace(/\s/g, ""), recovery = body.recoveryCode.trim().toLowerCase();
   const u = await repo.findUser(userId);
+  await lockdown.gate(u, userId);
   if (!u || !u.password_hash || u.role === "guest") return refuseGhost(userId, "unknown_user", body.next, badRecovery);
   if (u.disabled_at) return refuseGhost(u.id, "account_disabled", body.next, badRecovery);
   await refuseIfLocked(u, body.next);

@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, ArrowDown, ArrowUp, Camera as CameraIcon, CarFront, CheckCheck, Cctv, Eye, Film, Footprints, Grid2x2, Grid3x3, HardDrive, Maximize2, Moon, Pause, Play, Plus, Rewind, Save, ScanLine, Server, ShieldX, Square, Ticket, User, VideoOff, Wifi, WifiOff } from "lucide-react";
 import { errText, get, post } from "../../api/client";
-import type { Camera, CameraEvent, CameraEventKind, CameraView, CameraZone, ClipInfo, PlaybackInfo, Recordings, SiteRelay, VisionOverview } from "../../api/types";
+import type { Camera, CameraBrand, CameraBrandId, CameraConnection, CameraEvent, CameraEventKind, CameraProbe, CameraView, CameraZone, ClipInfo, PlaybackInfo, Recordings, SiteRelay, VisionOverview } from "../../api/types";
 import { LiveCamera, Playback, Timeline, clock } from "../../components/livevideo";
 import { ChartCard, Nothing, SimpleTable, Stat, download } from "../../components/charts";
 import { CineCard, EditPanel, EditSection, Rail, SaveBar, Sheet, TwoStep, reducedMotion, tint, useFrame } from "../../components/cinema";
@@ -242,7 +242,8 @@ function Focus({ cam, d, onBack }: { cam: Camera; d: VisionOverview; onBack: () 
         </div>
         {view === "live" ? (cam.live ? <div className="cam-tile vision-live"><LiveCamera cameraId={cam.id} name={cam.name} className="w-full" /><div className="cam-label text-sm"><span className="truncate"><b>{String(cam.index).padStart(2, "0")}</b> {cam.name}</span><span className="flex items-center gap-1.5"><span className="cine-dot" />Live</span></div></div> : <CamTile cam={cam} everyMs={1000} big />)
           : <CameraRecordings cam={cam} />}
-        <div className="text-xs text-mute">{cam.make || cam.model ? `${[cam.make, cam.model].filter(Boolean).join(" ")} · ` : ""}{cam.resolution || "resolution not set"} · recording {RECORDING[cam.recording].long} · kept {cam.retentionDays} days{cam.watchAfterHours ? " · watched after hours" : ""}{cam.streamPath ? ` · stream ${cam.streamPath} on the site relay` : ` · last picture ${ago(cam.lastFrameAt, now)}`}</div>
+        <div className="text-xs text-mute">{cam.make || cam.model ? `${[cam.make, cam.model].filter(Boolean).join(" ")} · ` : ""}{cam.resolution || "resolution not set"} · recording {RECORDING[cam.recording].long} · kept {cam.retentionDays} days{cam.watchAfterHours ? " · watched after hours" : ""}{cam.connection ? "" : cam.streamPath ? ` · stream ${cam.streamPath} on the site relay` : ` · last picture ${ago(cam.lastFrameAt, now)}`}</div>
+        {cam.connection && <div className={cx("text-xs vision-conn-line", cam.connection.relayState === "error" ? "text-red-soft" : "text-mute")}>{connectionLine(cam.connection)}</div>}
       </div>
       {d.can.events && (
         <Card className="p-4">
@@ -338,7 +339,7 @@ function Cameras({ d, reload }: { d: VisionOverview; reload: () => void }) {
               <span className="w-6 text-right text-xs tabular-nums text-mute">{String(c.index).padStart(2, "0")}</span>
               <StatusPill tone={STATUS[c.status].tone}>{STATUS[c.status].label}</StatusPill>
               <div className="min-w-0 flex-1"><div className="truncate font-medium">{c.name}</div>
-                <div className="truncate text-xs text-mute">{ZONE[c.zone]} · {KIND_LABEL[c.kind]} · {c.source === "simulated" ? "demo camera" : c.host} · {c.status === "offline" ? `offline since ${ago(c.offlineSince, now)}${c.lastError ? `: ${c.lastError}` : ""}` : `last picture ${ago(c.lastFrameAt, now)}`}{c.watchAfterHours ? " · watched after hours" : ""}</div></div>
+                <div className="truncate text-xs text-mute">{ZONE[c.zone]} · {KIND_LABEL[c.kind]} · {c.source === "simulated" ? "demo camera" : c.connection ? connectionLine(c.connection) : c.host} · {c.status === "offline" ? `offline since ${ago(c.offlineSince, now)}${c.lastError ? `: ${c.lastError}` : ""}` : c.connection ? (c.status === "online" ? "live" : "checking") : `last picture ${ago(c.lastFrameAt, now)}`}{c.watchAfterHours ? " · watched after hours" : ""}</div></div>
               {c.ticketId && <a href={`#/ticket/${c.ticketId}`}><Chip><AlertTriangle className="mr-1 inline size-3" />Ticket {c.ticketNumber || ""}</Chip></a>}
               {d.can.setup && <span className="flex items-center">
                 <Button size="sm" variant="ghost" aria-label={`Move ${c.name} up`} disabled={moving || i === 0} onClick={() => move(i, -1)} className="vision-up"><ArrowUp className="size-4" /></Button>
@@ -357,19 +358,50 @@ function Cameras({ d, reload }: { d: VisionOverview; reload: () => void }) {
     </div>
   );
 }
+type FormMode = "stream" | "snapshot" | "simulated";
+const MAKE_NAME: Record<CameraBrandId, string> = { hikvision: "Hikvision", dahua: "Dahua", uniview: "Uniview", axis: "Axis", hanwha: "Hanwha Vision", reolink: "Reolink", tplink: "TP-Link", ezviz: "EZVIZ", unifi: "UniFi", other: "Camera" };
+const NEEDS_CHANNEL = new Set<CameraBrandId>(["hikvision", "dahua", "uniview", "axis", "hanwha", "reolink", "ezviz"]);
+const NO_SUB = new Set<CameraBrandId>(["hanwha", "unifi", "other"]);
+const RELAY_STATE: Record<CameraConnection["relayState"], string> = { "": "", pending: "waiting for the site relay", synced: "on the site relay", error: "not on the site relay" };
+/** One line about how a connected camera reaches the relay, for the camera's details. */
+export function connectionLine(c: CameraConnection, brands?: CameraBrand[]) {
+  const make = brands?.find((b) => b.id === c.brand)?.label.split(" (")[0] || MAKE_NAME[c.brand];
+  const where = c.brand === "unifi" ? `UniFi Protect at ${c.ip}` : `${make} at ${c.ip}${c.rtspPort !== 554 ? `:${c.rtspPort}` : ""}`;
+  const ch = c.device === "nvr" || c.channel > 1 ? ` · channel ${c.channel}` : "";
+  const video = c.codec ? ` · ${c.codec === "H264" ? "H.264" : c.codec === "H265" ? "H.265" : c.codec}${c.videoSize ? ` ${c.videoSize.replace("x", "×")}` : ""}` : "";
+  return `${where}${ch} · ${c.stream} stream${video} · ${RELAY_STATE[c.relayState]}${c.relayState === "error" && c.relayError ? ` (${c.relayError})` : ""}`;
+}
 function CameraForm({ cam, onClose, onSaved }: { cam: Camera | null; onClose: () => void; onSaved: () => void }) {
   const { pid } = usePortal();
   const toast = useToast();
+  const brands = useAsync(() => get<{ brands: CameraBrand[] }>(`/v1/properties/${pid}/vision/brands`), [pid]);
+  const cc = cam?.connection;
   const start = useMemo(() => ({
-    name: cam?.name || "", zone: (cam?.zone || "entrance") as CameraZone, kind: cam?.kind || "dome", source: cam?.source || "snapshot", url: "", auth: cam?.auth === "none" || !cam ? "digest" : cam.auth,
-    username: "", password: "", streamPath: cam?.streamPath || "", make: cam?.make || "", model: cam?.model || "", resolution: cam?.resolution || "", recording: cam?.recording || "motion", retentionDays: cam?.retentionDays || 30, watchAfterHours: cam?.watchAfterHours || false,
-  }), [cam]);
+    name: cam?.name || "", zone: (cam?.zone || "entrance") as CameraZone, kind: cam?.kind || "dome",
+    mode: (cc ? "stream" : cam?.source === "simulated" ? "simulated" : cam ? "snapshot" : "stream") as FormMode,
+    url: "", auth: cam?.auth === "none" || !cam ? "digest" : cam.auth,
+    username: "", password: "", streamPath: cc ? "" : cam?.streamPath || "", make: cam?.make || "", model: cam?.model || "", resolution: cam?.resolution || "", recording: cam?.recording || "continuous", retentionDays: cam?.retentionDays || 30, watchAfterHours: cam?.watchAfterHours || false,
+    brand: (cc?.brand || "hikvision") as CameraBrandId, device: cc?.device || "camera", channel: cc?.channel || 1, stream: cc?.stream || "main", ip: cc?.ip || "", rtspPort: cc?.rtspPort || 554, httpPort: 80,
+    transport: cc?.transport || "tcp", path: cc?.path || "", address: "", stills: cc ? cc.stills : true,
+  }), [cam, cc]);
   const [f, setF] = useState(start);
   const dirty = JSON.stringify(f) !== JSON.stringify(start);
   const [test, setTest] = useState<{ ok: boolean; reason?: string; preview?: string; ms?: number } | null>(null);
+  const [probe, setProbe] = useState<CameraProbe | null>(null);
+  const brand = brands.data?.brands.find((b) => b.id === f.brand);
+  const connection = () => {
+    const c: Record<string, unknown> = { brand: f.brand, transport: f.transport };
+    if (f.brand === "unifi") { if (f.address.trim()) c.address = f.address.trim(); return c; }
+    Object.assign(c, { ip: f.ip.trim(), rtspPort: Number(f.rtspPort) || 554, httpPort: Number(f.httpPort) || 80, channel: Number(f.channel) || 1, stream: f.stream, device: f.device, stills: f.stills });
+    // "Other": the typed path. Any make: the address "Test connection" found is the one kept.
+    if (f.brand === "other") c.path = f.path.trim();
+    else if (probe?.ok && probe.path) c.path = probe.path;
+    return c;
+  };
   const body = () => {
-    const b: Record<string, unknown> = { name: f.name, zone: f.zone, kind: f.kind, source: f.source, make: f.make, model: f.model, resolution: f.resolution, recording: f.recording, retentionDays: Number(f.retentionDays), watchAfterHours: f.source === "simulated" && f.watchAfterHours };
-    if (f.source === "snapshot") { if (f.url) b.url = f.url; b.auth = f.auth; if (f.username) b.username = f.username; if (f.password) b.password = f.password; b.streamPath = f.streamPath.trim(); }
+    const b: Record<string, unknown> = { name: f.name, zone: f.zone, kind: f.kind, source: f.mode === "simulated" ? "simulated" : "snapshot", make: f.make, model: f.model, resolution: f.resolution, recording: f.recording, retentionDays: Number(f.retentionDays), watchAfterHours: f.mode === "simulated" && f.watchAfterHours };
+    if (f.mode === "snapshot") { if (f.url) b.url = f.url; b.auth = f.auth; if (f.username) b.username = f.username; if (f.password) b.password = f.password; b.streamPath = f.streamPath.trim(); if (cc) b.connection = null; }
+    if (f.mode === "stream") { b.connection = connection(); if (f.brand !== "unifi") { if (f.username) b.username = f.username; if (f.password) b.password = f.password; } }
     return b;
   };
   const save = async () => {
@@ -378,7 +410,14 @@ function CameraForm({ cam, onClose, onSaved }: { cam: Camera | null; onClose: ()
   const tryIt = async () => {
     try { setTest(await post(`/v1/properties/${pid}/vision/cameras/test`, { url: f.url || undefined, auth: f.auth, username: f.username || undefined, password: f.password || undefined, cameraId: cam?.id })); } catch (e) { setTest({ ok: false, reason: errText(e) }); }
   };
-  const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
+  const tryStream = async () => {
+    setProbe(null);
+    try { setProbe(await post<CameraProbe>(`/v1/properties/${pid}/vision/cameras/probe`, { connection: { ...connection(), path: f.brand === "other" ? f.path.trim() : undefined }, username: f.username || undefined, password: f.password || undefined, cameraId: cam?.id })); }
+    catch (e) { setProbe({ ok: false, reason: errText(e), warnings: [], codec: "", shown: "", path: "", camera: { ok: false, reason: errText(e), code: "", tried: 0 }, relay: null, relaySet: false }); }
+  };
+  const set = (k: keyof typeof f) => (e: { target: { value: string } }) => { setF({ ...f, [k]: e.target.value }); setProbe(null); };
+  const num = (k: "channel" | "rtspPort" | "httpPort") => (e: { target: { value: string } }) => { setF({ ...f, [k]: Number(e.target.value.replace(/\D/g, "")) || 0 }); setProbe(null); };
+  const codecName = (c: string) => (c === "H264" ? "H.264" : c === "H265" ? "H.265" : c === "MJPEG" ? "Motion JPEG" : c);
   return (
     <EditPanel title={cam ? cam.name : "Add a camera"} sub={cam ? `Camera ${String(cam.index).padStart(2, "0")} · ${ZONE[cam.zone]} · ${STATUS[cam.status].label}` : "Shared areas only: never in guest rooms."}
       onClose={onClose} onSave={save} dirty={dirty} canSave={!!f.name.trim()} saveLabel={cam ? "Save camera" : "Add camera"} className="vision-camera-form"
@@ -395,9 +434,57 @@ function CameraForm({ cam, onClose, onSaved }: { cam: Camera | null; onClose: ()
           <div><Label>Resolution</Label><Input value={f.resolution} maxLength={20} onChange={set("resolution")} placeholder="4 MP, 1080p…" /></div>
         </div>
       </EditSection>
-      <EditSection title="Connection" hint={f.source === "snapshot" ? <>Common addresses: Hikvision <span className="font-mono">/ISAPI/Streaming/channels/101/picture</span> · Dahua <span className="font-mono">/cgi-bin/snapshot.cgi?channel=1</span> · Uniview <span className="font-mono">/images/snapshot.jpg</span>. Use a viewer account, not the admin one. The camera must be on the property network.</> : undefined}>
-        <div><Label>Picture from</Label><Select value={f.source} onChange={set("source")}><option value="snapshot">The camera's snapshot address</option><option value="simulated">Demo (simulated)</option></Select></div>
-        {f.source === "snapshot" && <>
+      <EditSection title="Connection" hint={f.mode === "stream"
+        ? <>Use a viewer account made on the camera (or recorder), not the admin one. The camera must be on the property network, with RTSP switched on. Maiki builds the address, tests it and sets the camera up on the site relay.</>
+        : f.mode === "snapshot" ? <>Common addresses: Hikvision <span className="font-mono">/ISAPI/Streaming/channels/101/picture</span> · Dahua <span className="font-mono">/cgi-bin/snapshot.cgi?channel=1</span>. Use a viewer account, not the admin one. The camera must be on the property network.</> : undefined}>
+        <div><Label>How it connects</Label><Select value={f.mode} onChange={set("mode")} className="vision-mode">
+          <option value="stream">Video stream: pick the make (recommended)</option>
+          <option value="snapshot">Snapshot address, or a stream set up on the relay by hand</option>
+          <option value="simulated">Demo (simulated)</option>
+        </Select></div>
+        {f.mode === "stream" && <>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div className="sm:col-span-2"><Label>Make</Label><Select value={f.brand} onChange={set("brand")} className="vision-brand">{(brands.data?.brands || []).map((b) => <option key={b.id} value={b.id}>{b.label}</option>)}</Select></div>
+            {brand?.nvr && <div><Label>Connected to</Label><Select value={f.device} onChange={set("device")}><option value="camera">The camera itself</option><option value="nvr">A recorder (NVR/DVR)</option></Select></div>}
+          </div>
+          {brand && <p className="text-xs text-mute">Account: {brand.user}.{brand.tips ? ` ${brand.tips}` : ""}</p>}
+          {f.brand === "unifi"
+            ? <div><Label>RTSP address from Protect</Label><Input value={f.address} onChange={set("address")} placeholder={cc ? "saved: leave empty to keep" : "rtsps://192.168.1.1:7441/…"} className="font-mono vision-address" autoComplete="off" /></div>
+            : <>
+              <div className="grid gap-3 sm:grid-cols-4">
+                <div className="sm:col-span-2"><Label>{f.device === "nvr" ? "Recorder's IP address" : "Camera's IP address"}</Label><Input value={f.ip} onChange={set("ip")} placeholder="192.168.1.64" className="font-mono vision-ip" inputMode="decimal" /></div>
+                {NEEDS_CHANNEL.has(f.brand) && <div><Label>{f.device === "nvr" ? "Channel (camera number)" : "Channel"}</Label><Input inputMode="numeric" value={f.channel} onChange={num("channel")} /></div>}
+                {!NO_SUB.has(f.brand) && <div><Label>Stream</Label><Select value={f.stream} onChange={set("stream")}><option value="main">Main (full)</option><option value="sub">Sub (smaller)</option></Select></div>}
+              </div>
+              {f.brand === "other" && <div><Label>Stream path</Label><Input value={f.path} onChange={set("path")} placeholder="/stream1" className="font-mono" /></div>}
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div><Label>User name</Label><Input value={f.username} onChange={set("username")} autoComplete="off" placeholder={cc?.hasUser ? "saved: leave empty to keep" : "e.g. viewer"} className="vision-user" /></div>
+                <div><Label>Password</Label><Input type="password" value={f.password} onChange={set("password")} autoComplete="new-password" placeholder={cam?.hasPassword ? "saved: leave empty to keep" : ""} className="vision-pass" /></div>
+                <div><Label>RTSP port</Label><Input inputMode="numeric" value={f.rtspPort} onChange={num("rtspPort")} /></div>
+              </div>
+            </>}
+          <details className="text-sm">
+            <summary className="cursor-pointer text-mute">More settings</summary>
+            <div className="mt-3 grid gap-3 sm:grid-cols-3">
+              <div><Label>Transport</Label><Select value={f.transport} onChange={set("transport")}><option value="tcp">TCP (steady, recommended)</option><option value="udp">UDP</option><option value="automatic">Automatic</option></Select></div>
+              {brand?.snapshot && <div><Label>Web port (still pictures)</Label><Input inputMode="numeric" value={f.httpPort} onChange={num("httpPort")} /></div>}
+              {brand?.snapshot && <label className="flex items-center gap-2 self-end pb-2"><input type="checkbox" checked={f.stills} onChange={(e) => setF({ ...f, stills: e.target.checked })} />Still pictures from the camera too</label>}
+            </div>
+          </details>
+          <div className="flex flex-wrap items-center gap-3">
+            <AsyncButton variant="ghost" onClick={tryStream} className="vision-probe">Test connection</AsyncButton>
+            {probe && <span className={cx("text-sm", probe.ok ? "text-green" : "text-red-soft")}>{probe.ok ? "Connected. Save to put the camera on the relay." : probe.reason}</span>}
+          </div>
+          {probe && (probe.shown || probe.camera.tried > 0) && <div className="vision-probe-result grid gap-1 rounded border border-line p-3 text-sm">
+            <div>{probe.camera.ok ? <Wifi className="mr-1 inline size-4 text-green" /> : <WifiOff className="mr-1 inline size-4 text-amber" />}Camera: {probe.camera.ok ? `answers${probe.codec ? ` · ${codecName(probe.codec)}` : ""}` : probe.camera.reason}</div>
+            {probe.relay ? <div>{probe.relay.ok ? <Server className="mr-1 inline size-4 text-green" /> : <Server className="mr-1 inline size-4 text-red-soft" />}Site relay: {probe.relay.ok ? `receives the video${probe.relay.width ? ` · ${probe.relay.width}×${probe.relay.height}` : ""}` : probe.relay.reason}</div>
+              : <div className="text-mute"><Server className="mr-1 inline size-4" />{probe.relaySet ? "Site relay: not tried until the camera accepts the address and account." : "Site relay: none set yet. The camera waits for one and goes on it when the relay is saved."}</div>}
+            {probe.warnings.map((w) => <div key={w} className="text-amber"><AlertTriangle className="mr-1 inline size-4" />{w}</div>)}
+            {probe.shown && <div className="font-mono text-xs text-mute break-all">{probe.shown}</div>}
+          </div>}
+          {cc && !probe && <p className="text-xs text-mute vision-conn-line">{connectionLine(cc, brands.data?.brands)}</p>}
+        </>}
+        {f.mode === "snapshot" && <>
           <div><Label>Stream on the site relay (for live video and recordings)</Label><Input value={f.streamPath} maxLength={100} onChange={set("streamPath")} placeholder="e.g. cam-gate: the camera's path in the relay's settings" className="font-mono vision-stream-path" /></div>
           <div><Label>Snapshot address{f.streamPath ? " (optional)" : ""}</Label><Input value={f.url} onChange={set("url")} placeholder={cam ? `${cam.host || "none"}: leave empty to keep` : "http://192.168.1.64/ISAPI/Streaming/channels/101/picture"} className="font-mono" /></div>
           <div className="grid gap-3 sm:grid-cols-3">
@@ -413,12 +500,12 @@ function CameraForm({ cam, onClose, onSaved }: { cam: Camera | null; onClose: ()
       </EditSection>
       <EditSection title="Recording and alerts">
         <div className="grid gap-3 sm:grid-cols-2">
-          <div><Label>Recording</Label><Select value={f.recording} onChange={set("recording")}><option value="motion">On movement</option><option value="continuous">All the time</option><option value="off">Off</option></Select></div>
+          <div><Label>Recording</Label><Select value={f.recording} onChange={set("recording")}><option value="continuous">All the time</option><option value="motion">On movement</option><option value="off">Off</option></Select></div>
           <div><Label>Keep recordings (days)</Label><Input inputMode="numeric" value={f.retentionDays} onChange={(e) => setF({ ...f, retentionDays: Number(e.target.value.replace(/\D/g, "")) || 0 })} /></div>
         </div>
-        {f.source === "simulated"
+        {f.mode === "simulated"
           ? <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f.watchAfterHours} onChange={(e) => setF({ ...f, watchAfterHours: e.target.checked })} />Alert managers when someone is seen here after hours</label>
-          : <p className="text-xs text-mute">With a stream on the site relay the camera has live video and recordings, and the relay reports movement, people, vehicles, line crossings and tampering. With only a snapshot address it shows still pictures, takes snapshots and is watched for going offline.</p>}
+          : <p className="text-xs text-mute">With a video stream the camera has live video and recordings on the site relay's disk (deleted after the days above), and the relay reports movement, people, vehicles, line crossings and tampering. With only a snapshot address it shows still pictures, takes snapshots and is watched for going offline.</p>}
       </EditSection>
     </EditPanel>
   );

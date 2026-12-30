@@ -1,3 +1,5 @@
+// Rooms and maintenance for staff: the rooms list with each room's state, open tickets and device problems, and
+// maintenance requests (raise, assign to a technician, resolve). Property-scoped and audited.
 const repo = require("../db/repository");
 const tenant = require("../lib/tenant");
 const db = require("../db/connection");

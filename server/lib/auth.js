@@ -93,6 +93,15 @@ function requireAuth(req, res) {
     res.end(JSON.stringify({ error: "password_change_required", detail: "change your password first" }));
     return null;
   }
+  // Risk-based re-check (lib/threats.js requireRecheck): after a flagged sign-in, changes need fresh proof that is newer
+  // than the flag. The request is only marked here; db/connection.js refuses its first write with 428, so permission
+  // answers (403/404) still come first. Reading, signing out and the step-up itself (all of /v1/auth/) still work.
+  const flaggedAt = live.role === "guest" ? 0 : require("./userstate").verifyAfterOf(live.sub);
+  if (flaggedAt && !["GET", "HEAD", "OPTIONS"].includes(req.method) && !/^\/v1\/auth\//.test(req.url || "")
+    && !(process.env.MAIKI_DEV_LOGIN === "1" && (live.amr || []).includes("dev")) && !(Number(live.sat) > flaggedAt)) {
+    const ctx = require("./reqctx").current();
+    if (ctx) ctx.recheck = true;
+  }
   req.auth = live;
   // Row-level security: from here on this request may only touch rows of these properties.
   require("./tenant").set(require("./userstate").scopeOf(live));

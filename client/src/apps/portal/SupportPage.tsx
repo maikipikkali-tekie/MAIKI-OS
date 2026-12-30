@@ -1,3 +1,5 @@
+// Support: the service desk queue (most urgent first, clocks amber at 80% of a deadline and red when missed) and
+// the property's tickets for everyone else.
 import { useState, type ReactNode } from "react";
 import { AlarmClock, ChevronRight, Flame, Inbox, Plus, Siren, UserX } from "lucide-react";
 import { errText, get, post } from "../../api/client";

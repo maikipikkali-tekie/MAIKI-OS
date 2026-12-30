@@ -1,3 +1,4 @@
+// My account: name and role, password, the authenticator app, sign out of every device, alerts by phone.
 import type { ReactNode } from "react";
 import { BellRing, KeyRound, Languages, ShieldCheck, SunMoon, Waves } from "lucide-react";
 import { get } from "../../api/client";

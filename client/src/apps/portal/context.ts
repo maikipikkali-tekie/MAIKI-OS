@@ -1,3 +1,4 @@
+// What every portal page shares: the signed-in person, the property picked, what they may do, and the teams.
 import { createContext, useContext } from "react";
 import type { Facility, Me, Permission, PropertySummary, Team } from "../../api/types";
 import { get } from "../../api/client";

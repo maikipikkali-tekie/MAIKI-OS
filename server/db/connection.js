@@ -298,5 +298,22 @@ if (DRIVER === "sqlite") {
   throw new Error(`Unknown DB_DRIVER: ${DRIVER}`);
 }
 
+// Risk-based re-check (lib/threats.js requireRecheck, lib/auth.js): a request from a session that must confirm it's
+// you may read, and permission answers (403/404) come first as usual, but its first change to the data is refused
+// with 428 here, so nothing is changed until the person proves it again. The audit trail and the threat detectors
+// still write (a denied action stays on record, an attacker can still be blocked).
+const RECHECK_FREE = /^\s*(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+"?(?:audit_log|security_alerts|blocked_ips)\b/i;
+const WRITES = /^\s*(?:INSERT|UPDATE|DELETE|REPLACE)\b/i;
+function recheckGuard(sql) {
+  const ctx = require("../lib/reqctx").current();
+  if (!ctx || !ctx.recheck || !WRITES.test(sql) || RECHECK_FREE.test(sql)) return;
+  const { HttpError } = require("../lib/errors");
+  throw new HttpError(428, "step_up_required", "we noticed an unusual sign-in on your account: confirm it's you to make changes");
+}
+for (const k of ["run", "get", "all"]) {
+  const inner = impl[k].bind(impl);
+  impl[k] = (sql, params) => { recheckGuard(sql); return inner(sql, params); };
+}
+
 module.exports = impl;
 module.exports._scopeSql = typeof scopeSql === "function" ? scopeSql : null;

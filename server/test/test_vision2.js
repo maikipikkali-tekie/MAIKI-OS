@@ -123,6 +123,35 @@ let srv;
   r = await call("GET", `${K}/vision/views`, null, sup);
   T("live watching is in the viewing log", (r.j.views || []).some((v) => v.cameraId === gate.id && v.userId === "u_manager" && v.kind === "live"));
 
+  // ================= MediaMTX 1.23: a cookie check first, then a viewer session on every file
+  box.state.v123 = true;
+  const payOf = (l) => JSON.parse(Buffer.from(l.split("/").pop().split("?")[0].split(".")[0], "base64url").toString());
+  r = await call("POST", `${K}/vision/relay/test`, { url: RELAY_URL, token: TOKEN }, sup);
+  T("MediaMTX 1.23: its status ('online', 'inboundBytes') still shows the streams running", r.j.ok === true && r.j.streams.length === 2 && r.j.streams.every((s) => s.ready === true), JSON.stringify(r.j.streams));
+  r = await call("GET", liveUrl);
+  const master2 = r.b.toString();
+  const media2 = master2.split("\n").find((l) => l.startsWith("/v1/vision/stream/"));
+  T("...its redirect to the same playlist ('cookieCheck=1') is followed once", r.s === 200 && !!media2 && box.log.some((l) => l.path === "/gate/index.m3u8" && l.query.cookieCheck === "1"), `${r.s} ${master2.slice(0, 120)}`);
+  const sess = media2 && payOf(media2).q;
+  T("...its viewer session travels inside the signed link, not in the address", /^5e55/.test(sess || "") && !media2.includes("session"), media2);
+  r = await call("GET", `${media2}?session=someone-elses-session&_HLS_msn=3`);
+  const pl2 = r.b.toString();
+  const asked2 = box.log.filter((l) => l.path === "/gate/stream.m3u8").pop();
+  T("...the box gets the session from the link; one in the browser's query is ignored", r.s === 200 && asked2.query.session === sess && asked2.query._HLS_msn === "3", `${r.s} ${JSON.stringify(asked2 && asked2.query)}`);
+  const init2 = (pl2.match(/#EXT-X-MAP:URI="([^"]+)"/) || [])[1], part2 = (pl2.match(/#EXT-X-PART:[^\n]*URI="([^"]+)"/) || [])[1];
+  const seg2 = pl2.split("\n").find((l) => l.startsWith("/v1/vision/stream/"));
+  T("...init, segment and part are all signed links that keep the session", [init2, seg2, part2].every((l) => l && l.startsWith("/v1/vision/stream/") && payOf(l).q === sess), pl2);
+  r = await call("GET", seg2);
+  T("...and the segment comes through", r.s === 200 && r.b.toString() === `SEG:gate:seg7.mp4:${sess}`, r.b.toString().slice(0, 80));
+  box.state.v123 = false;
+  for (const [what, loc] of [["another host", "http://203.0.113.9/gate/index.m3u8?cookieCheck=1"], ["another stream", "/lobby/index.m3u8?cookieCheck=1"], ["the same playlist with another query", "/gate/index.m3u8?go=elsewhere"]]) {
+    box.state.redirect = loc;
+    const n = box.log.length;
+    r = await call("GET", liveUrl);
+    T(`a redirect to ${what} is refused and not followed`, r.s === 502 && box.log.slice(n).length === 1, `${r.s} ${box.log.slice(n).map((l) => l.path).join()}`);
+  }
+  box.state.redirect = "";
+
   // ================= recordings and playback
   const now = Date.now();
   box.state.recordings.set("gate", [{ start: new Date(now - 3 * 3600000).toISOString(), duration: 1800 }, { start: new Date(now - 3600000).toISOString(), duration: 600 }]);
@@ -199,6 +228,36 @@ let srv;
   T("at 96% it is critical", r.j.events.length === 2 && r.j.events[0].severity === "critical");
   r = await call("GET", `${K}/vision/relay`, null, sup);
   T("the relay shows its disk use and last report", r.j.relay.diskPct === 96 && !!r.j.relay.reportedAt);
+
+  // ================= the real reporter (deploy/relay-reporter.js), password read from a file
+  const fs = require("fs");
+  const os = require("os");
+  const pwFile = path.join(os.tmpdir(), `maiki-relay-pw-${process.pid}`);
+  fs.writeFileSync(pwFile, TOKEN + "\n");
+  const REPORTER = path.join(ROOT, "..", "deploy", "relay-reporter.js");
+  const repEnv = { ...process.env, MAIKI_URL: `http://127.0.0.1:${PORT}`, MAIKI_PROPERTY: "prop_kilimani", RELAY_PASSWORD: "", RECORDINGS_DIR: ROOT, EVENTS_PORT: "4514" };
+  const lastReport = (await call("GET", `${K}/vision/relay`, null, sup)).j.relay.reportedAt;
+  const reporter = spawn("node", [REPORTER], { env: { ...repEnv, RELAY_PASSWORD_FILE: pwFile }, stdio: process.env.SHOW ? "inherit" : "ignore" });
+  const fresh = await until(async () => { const x = (await call("GET", `${K}/vision/relay`, null, sup)).j.relay; return x.reportedAt !== lastReport && x.diskPct !== 96 ? x : null; });
+  T("the reporter reads its password from a file and sends the disk use at start", !!fresh && Number.isFinite(fresh.diskPct), JSON.stringify(fresh));
+  const posted = await until(async () => { try { return await new Promise((ok, no) => { const q = http.request({ host: "127.0.0.1", port: 4514, path: "/event", method: "POST", headers: { "content-type": "application/json" } }, (s) => { s.resume(); ok(s.statusCode === 202); }); q.on("error", no); q.end(JSON.stringify({ camera: "gate", kind: "line", id: "rep-line-1", detail: "Crossed the gate line" })); }); } catch { return false; } }, 5000);
+  const lineEv = posted && await until(async () => ((await call("GET", `${K}/vision/events?camera=${gate.id}&kind=line`, null, mgr)).j.events || []).find((e) => e.detail === "Crossed the gate line"), 12000);
+  T("...and passes on a camera event posted to it on this machine", !!posted && !!lineEv);
+  const getLocal = (port, p) => new Promise((ok) => { http.get({ host: "127.0.0.1", port, path: p }, (s) => { let t = ""; s.on("data", (c) => (t += c)); s.on("end", () => ok({ s: s.statusCode, t })); }).on("error", () => ok({ s: 0, t: "" })); });
+  T("...and its health check is good once a report got through", (await getLocal(4514, "/health")).s === 200);
+  reporter.kill("SIGKILL");
+  // A reporter whose server refuses it: it addresses the server by MAIKI_HOST and its health check says so.
+  const seen = [];
+  const refuser = http.createServer((q, s) => { seen.push(q.headers.host); q.resume(); s.writeHead(503); s.end(); }).listen(4540);
+  const sad = spawn("node", [REPORTER], { env: { ...repEnv, MAIKI_URL: "http://127.0.0.1:4540", MAIKI_HOST: "localhost", EVENTS_PORT: "4541", RELAY_PASSWORD_FILE: pwFile }, stdio: "ignore" });
+  const sadHealth = await until(async () => { const h = await getLocal(4541, "/health"); return h.s ? h : null; }, 8000);
+  T("a reporter whose reports are refused is unhealthy", !!sadHealth && sadHealth.s === 503 && /no report/.test(sadHealth.t), JSON.stringify(sadHealth));
+  T("...and it addresses the server by MAIKI_HOST", seen.length > 0 && seen.every((h) => h === "localhost"), JSON.stringify(seen));
+  sad.kill("SIGKILL"); refuser.close();
+  const bad = spawn("node", [REPORTER], { env: { ...repEnv, RELAY_PASSWORD_FILE: pwFile + "-missing" }, stdio: "ignore" });
+  const code = await new Promise((ok) => bad.on("exit", ok));
+  T("...and stops with a clear error when the password file cannot be read", code === 1);
+  fs.unlinkSync(pwFile);
 
   // ================= clips: by event, and by ticket for a dispatched technician
   r = await call("GET", `/v1/vision/events/${personEv.id}/clip`, null, mgr);

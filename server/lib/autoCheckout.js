@@ -1,3 +1,6 @@
+// Every minute: first bills nightly stays for the nights they have completed (db/finance.js sweep, each night once),
+// then checks out stays past their departure time through the normal room action (which locks the room and checks
+// the stay, departure and unpaid invoices again first).
 const db = require("../db/connection");
 const { applyRoomAction } = require("../db/property");
 const tenant = require("./tenant");

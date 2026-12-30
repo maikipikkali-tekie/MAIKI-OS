@@ -1,3 +1,11 @@
+// The Maiki OS server: one plain Node http server for every app (staff portal, technician app, guest page, TV).
+//   routes     the table below maps each address to its handler in routes/ (write routes are checked for an audit
+//              line by test/test_audit_coverage.js); modules switched off with MAIKI_MODULES_OFF lose their routes.
+//   requests   size, header and time limits, the Host check, rate limits, security headers and threat detection run
+//              before any handler; bodies must be JSON; errors become { error, detail } with the right status.
+//   pages      the built apps (client/dist) are served with a strict content security policy.
+//   background the sweeps that run on a timer (alerts, SLA clocks, nightly billing, auto check-out, cameras, energy,
+//              network, backups' health) start at the bottom.
 const http = require("http");
 const fs = require("fs");
 const path = require("path");
@@ -190,6 +198,8 @@ const routes = [
   route("POST", "/v1/tv/pair/poll", media.tvPairPoll),
   route("GET", "/v1/tv/state", media.tvState),
   route("GET", "/v1/tv/channels/:id/schedule", media.tvSchedule),
+  route("GET", "/v1/tv/guide", media.tvGuide),
+  route("GET", "/v1/tv/films", media.tvFilms),
   route("POST", "/v1/tv/plays", media.tvPlays),
   route("GET", "/v1/tv/channels/:id/live", media.tvLive),
   route("GET", "/v1/tv/live/:token", media.tvLiveFile),
@@ -207,6 +217,8 @@ const routes = [
   route("POST", "/v1/vision/events/:id/ticket", vision.ticket),
   route("POST", "/v1/properties/:propertyId/vision/cameras", vision.createCamera),
   route("POST", "/v1/properties/:propertyId/vision/cameras/test", vision.testCamera),
+  route("POST", "/v1/properties/:propertyId/vision/cameras/probe", vision.probeCamera),
+  route("GET", "/v1/properties/:propertyId/vision/brands", vision.brands),
   route("POST", "/v1/vision/cameras/:id", vision.updateCamera),
   route("POST", "/v1/vision/cameras/:id/delete", vision.removeCamera),
   route("POST", "/v1/properties/:propertyId/vision/settings", vision.saveSettings),
@@ -326,6 +338,8 @@ const routes = [
   route("POST", "/v1/security/blocks", security.blockIp),
   route("POST", "/v1/security/unblock", security.unblockIp),
   route("GET", "/v1/security/audit-verify", security.auditVerify),
+  route("GET", "/v1/security/lockdown", security.lockdownGet),
+  route("POST", "/v1/security/lockdown", security.lockdownSet),
 
   route("GET", "/v1/health", async (req, res) => {
     res.end(JSON.stringify({ status: "ok", timestamp: Date.now() }));
@@ -619,6 +633,9 @@ async function start() {
   if (modules.on("media")) setInterval(() => require("./lib/media").tick().catch((e) => console.error("[media]", e)), envMs("MAIKI_MEDIA_INTERVAL_MS", 60000));
   // Backups failing, stale or missing: tell the super admins (production only, once a day per problem).
   setInterval(() => require("./lib/backupStatus").sweep().catch((e) => console.error("[backups]", e)), envMs("MAIKI_BACKUP_SWEEP_MS", 30 * 60000));
+  // a full disk stops the database: warn the super admins well before (lib/diskguard.js)
+  setTimeout(() => require("./lib/diskguard").sweep(), 15000).unref();
+  setInterval(() => require("./lib/diskguard").sweep(), envMs("MAIKI_DISK_SWEEP_MS", 10 * 60000));
   setInterval(() => require("./lib/idempotency").prune().catch((e) => console.error("[idempotency-prune]", e)), 3600000);
   setInterval(() => require("./lib/inbox").prune().catch((e) => console.error("[inbox-prune]", e)), 6 * 3600000);
 

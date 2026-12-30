@@ -1,3 +1,5 @@
+// Change your password (forced at first sign-in, or by choice). The server refuses common, reused and
+// guessable passwords and says why.
 import { useState, type FormEvent } from "react";
 import { errText, isApiError, post, setToken } from "../api/client";
 import { useToast } from "../components/toast";

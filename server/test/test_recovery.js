@@ -1,3 +1,4 @@
+// Checks backup recovery: a snapshot with its photo files is taken, verified and restored into an empty folder; restore refuses to overwrite, and health flags a stale snapshot.
 const fs=require("node:fs"),path=require("node:path"),os=require("node:os");
 const assert=require("node:assert/strict");
 const {DatabaseSync}=require("node:sqlite");

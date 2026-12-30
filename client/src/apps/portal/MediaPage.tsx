@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, CalendarDays, Cast, Clapperboard, Pause, Play, Film, FolderSync, Image as ImageIcon, Megaphone, MonitorPlay, Plus, Radio, Settings2, Trash2, Tv, Upload, Volume2, VolumeX, X } from "lucide-react";
 import { errText, get, post, postBytes } from "../../api/client";
-import type { AdCampaign, AgeRating, MediaItem, MediaKind, MediaOverview, RoomBoard, RoomTv, ScreenPlace, TvChannel, TvEntry, TvGuide, TvScreen } from "../../api/types";
+import type { AdCampaign, AgeRating, MediaItem, MediaKind, MediaOverview, RoomBoard, RoomTv, ScreenPlace, TvChannel, TvEntry, TvGuide, TvScreen, TvSlot } from "../../api/types";
 import { BarList, ChartCard, Nothing, SimpleTable, Stat, download } from "../../components/charts";
 import { Artwork, ChipToggles, CineCard, EditPanel, EditSection, Rail, SaveBar, Sheet, TwoStep, isImage, minutesText, progressOf, reducedMotion, scrollBehavior, tint, useStill } from "../../components/cinema";
 import { useToast } from "../../components/toast";
@@ -349,8 +349,10 @@ function Guide({ d }: { d: MediaOverview }) {
   const [mediaId, setMediaId] = useState("");
   const [time, setTime] = useState("20:00");
   const [days, setDays] = useState("1234567");
+  const [addErr, setAddErr] = useState("");
   const add = async () => {
-    try { await post(`/v1/media/channels/${cid}/slots`, { mediaId, time, days }); await g.reload(); toast("Programme added to the guide"); } catch (e) { toast(errText(e), true); }
+    setAddErr("");
+    try { await post(`/v1/media/channels/${cid}/slots`, { mediaId, time, days }); await g.reload(); toast("Programme added to the guide"); } catch (e) { setAddErr(errText(e)); toast(errText(e), true); }
   };
   const schedulable = (lib.data?.items || []).filter((i) => i.playable && !i.missing && !i.needs && i.kind !== "advert");
   if (!d.channels.length) return <Empty icon={<Radio className="size-8 opacity-60" />}>No channels yet.</Empty>;
@@ -383,7 +385,8 @@ function Guide({ d }: { d: MediaOverview }) {
         <div className="mt-3 divide-y divide-edge/10">
           {(g.data?.slots || []).map((s) => (
             <div key={s.id} className="flex items-center gap-3 py-2 text-sm">
-              <b className="tabular-nums">{s.time}</b><span className="min-w-0 flex-1 truncate">{s.title}</span>
+              <b className="tabular-nums">{s.time}{s.endTime && <span className="font-normal text-mute">–{s.endTime}</span>}</b>
+              <span className="min-w-0 flex-1 truncate">{s.title}<SlotNote s={s} /></span>
               <span className="text-xs text-mute">{s.days === "1234567" ? "Every day" : [...s.days].map((x) => DAYS[Number(x) - 1]).join(" ")}</span>
               {d.can.manage && <AsyncButton size="sm" variant="ghost" aria-label="Remove programme" onClick={async () => { await post(`/v1/media/slots/${s.id}/delete`); g.reload(); }}><Trash2 className="size-4" /></AsyncButton>}
             </div>
@@ -400,6 +403,7 @@ function Guide({ d }: { d: MediaOverview }) {
               </div>
             </div>
             <AsyncButton onClick={add} disabled={!mediaId || !days} className="media-add-slot"><Plus className="size-4" />Add to the guide</AsyncButton>
+            {addErr && <p className="media-slot-error text-sm text-red-soft" role="alert">{addErr}</p>}
           </div>
         )}
       </Card>
@@ -540,11 +544,13 @@ function ChannelSchedule({ ch, options }: { ch: TvChannel; options: MediaItem[] 
   const toast = useToast();
   const g = useAsync(() => get<TvGuide>(`/v1/media/channels/${ch.id}/guide?day=${today()}`), [ch.id]);
   const [f, setF] = useState({ mediaId: "", time: "20:00", days: [...DAY_KEYS] as DayKey[], fromDate: "", toDate: "" });
+  const [addErr, setAddErr] = useState("");
   const add = async () => {
+    setAddErr("");
     try {
       await post(`/v1/media/channels/${ch.id}/slots`, { mediaId: f.mediaId, time: f.time, days: [...f.days].sort().join(""), fromDate: f.fromDate || undefined, toDate: f.toDate || undefined });
       setF({ ...f, mediaId: "" }); await g.reload(); toast("Added to the schedule");
-    } catch (e) { toast(errText(e), true); }
+    } catch (e) { setAddErr(errText(e)); toast(errText(e), true); }
   };
   return (
     <EditSection title="Set times" hint="These play at the chosen time on the chosen days; the loop carries on around them. Changes apply straight away.">
@@ -552,8 +558,8 @@ function ChannelSchedule({ ch, options }: { ch: TvChannel; options: MediaItem[] 
         <ul className="media-slots divide-y divide-edge/10 rounded-lg border border-edge/10">
           {g.data.slots.map((s) => (
             <li key={s.id} className="flex items-center gap-3 px-3 py-2 text-sm" data-slot={s.id}>
-              <span className="w-12 font-mono tabular-nums">{s.time}</span>
-              <span className="min-w-0 flex-1 truncate">{s.title}<span className="block text-xs text-mute">{daysText(s.days)}{s.fromDate ? ` · from ${s.fromDate}` : ""}{s.toDate ? ` until ${s.toDate}` : ""}</span></span>
+              <span className="w-24 font-mono tabular-nums">{s.time}{s.endTime && <span className="text-mute">–{s.endTime}</span>}</span>
+              <span className="min-w-0 flex-1 truncate">{s.title}<span className="block text-xs text-mute">{daysText(s.days)}{s.fromDate ? ` · from ${s.fromDate}` : ""}{s.toDate ? ` until ${s.toDate}` : ""}</span><SlotNote s={s} /></span>
               <TwoStep label="Remove" run={async () => { try { await post(`/v1/media/slots/${s.id}/delete`); await g.reload(); toast("Taken off the schedule"); } catch (e) { toast(errText(e), true); } }} className="h-8 px-3 text-xs" />
             </li>
           ))}
@@ -570,6 +576,7 @@ function ChannelSchedule({ ch, options }: { ch: TvChannel; options: MediaItem[] 
         <div><Label>Until (optional)</Label><Input type="date" value={f.toDate} onChange={(e) => setF({ ...f, toDate: e.target.value })} /></div>
       </div>
       <div><AsyncButton onClick={add} disabled={!f.mediaId || !f.days.length || !f.time} className="media-add-slot"><CalendarDays className="size-4" />Add to the schedule</AsyncButton></div>
+      {addErr && <p className="media-slot-error text-sm text-red-soft" role="alert">{addErr}</p>}
     </EditSection>
   );
 }
@@ -635,15 +642,22 @@ function Preview({ item, onClose }: { item: MediaItem; onClose: () => void }) {
     </Sheet>
   );
 }
+/** Under a programme at a set time: why it will not play, or what it runs into. */
+function SlotNote({ s }: { s: TvSlot }) {
+  if (s.problem === "missing") return <span className="media-slot-problem mt-0.5 block text-xs text-red-soft">The video was removed: this will not play</span>;
+  if (s.problem === "cannot_play") return <span className="media-slot-problem mt-0.5 block text-xs text-red-soft">It has no length or cannot be shown here: this will not play</span>;
+  if (s.clash) return <span className="media-slot-clash mt-0.5 block text-xs text-amber-soft">Clashes with {s.clash.title}, {s.clash.span} ({s.clash.days}): not shown then</span>;
+  return null;
+}
 function EditItem({ item, onClose, onSaved }: { item: MediaItem; onClose: () => void; onSaved: () => void }) {
   const toast = useToast();
   const image = isImage(item);
-  const start = useMemo(() => ({ title: item.title, kind: item.kind, series: item.series, season: item.season == null ? "" : String(item.season), episode: item.episode == null ? "" : String(item.episode), year: item.year == null ? "" : String(item.year), rating: item.rating, genre: item.genre, description: item.description, durationMin: item.durationSec ? String(Math.round((item.durationSec / 60) * 10) / 10) : "" }), [item]);
+  const start = useMemo(() => ({ title: item.title, kind: item.kind, series: item.series, season: item.season == null ? "" : String(item.season), episode: item.episode == null ? "" : String(item.episode), year: item.year == null ? "" : String(item.year), rating: item.rating, genre: item.genre, description: item.description, durationMin: item.durationSec ? String(Math.round((item.durationSec / 60) * 10) / 10) : "", onDemand: item.onDemand !== false }), [item]);
   const [f, setF] = useState(start);
   const dirty = JSON.stringify(f) !== JSON.stringify(start);
   const save = async () => {
     try {
-      await post(`/v1/media/items/${item.id}`, { title: f.title, kind: f.kind, series: f.series, season: f.season === "" ? null : Number(f.season), episode: f.episode === "" ? null : Number(f.episode), year: f.year === "" ? null : Number(f.year), rating: f.rating, genre: f.genre, description: f.description,
+      await post(`/v1/media/items/${item.id}`, { title: f.title, kind: f.kind, series: f.series, season: f.season === "" ? null : Number(f.season), episode: f.episode === "" ? null : Number(f.episode), year: f.year === "" ? null : Number(f.year), rating: f.rating, genre: f.genre, description: f.description, onDemand: f.onDemand,
         ...(image ? {} : { durationSec: f.durationMin === "" ? null : Math.round(Number(f.durationMin) * 60) }) });
       toast("Saved"); onSaved();
     } catch (e) { toast(errText(e), true); }
@@ -667,6 +681,7 @@ function EditItem({ item, onClose, onSaved }: { item: MediaItem; onClose: () => 
           <div><Label>Genre</Label><Input value={f.genre} maxLength={40} onChange={(e) => setF({ ...f, genre: e.target.value })} /></div>
         </div>
         <div><Label>Description</Label><Textarea rows={3} maxLength={600} value={f.description} placeholder="One or two lines for the TV & media page and the details" onChange={(e) => setF({ ...f, description: e.target.value })} /></div>
+        {(f.kind === "film" || f.kind === "episode") && <label className="flex items-center gap-2 text-sm"><input type="checkbox" className="media-item-on-demand" checked={f.onDemand} onChange={(e) => setF({ ...f, onDemand: e.target.checked })} />Guests can pick it on demand on room TVs (when films on demand is on)</label>}
       </EditSection>
     </EditPanel>
   );
@@ -932,7 +947,7 @@ function TvSettings({ d, reload }: { d: MediaOverview; reload: () => void }) {
   const { pid } = usePortal();
   const toast = useToast();
   const s = d.settings;
-  const start = useMemo(() => ({ folder: s.folder, adEveryMin: s.adEveryMin, adsPerBreak: s.adsPerBreak, welcomeTitle: s.welcomeTitle, welcomeText: s.welcomeText, wifiOnTv: s.wifiOnTv, greetByName: s.greetByName }), [s]);
+  const start = useMemo(() => ({ folder: s.folder, adEveryMin: s.adEveryMin, adsPerBreak: s.adsPerBreak, welcomeTitle: s.welcomeTitle, welcomeText: s.welcomeText, wifiOnTv: s.wifiOnTv, greetByName: s.greetByName, onDemand: !!s.onDemand, onDemandRating: (s.onDemandRating || "16") as AgeRating }), [s]);
   const [f, setF] = useState(start);
   const dirty = JSON.stringify(f) !== JSON.stringify(start);
   const save = async () => { try { await post(`/v1/properties/${pid}/media/settings`, f); toast("Saved"); reload(); } catch (e) { toast(errText(e), true); } };
@@ -953,6 +968,12 @@ function TvSettings({ d, reload }: { d: MediaOverview; reload: () => void }) {
         <div><Label>Welcome text</Label><Textarea rows={3} value={f.welcomeText} maxLength={300} onChange={(e) => setF({ ...f, welcomeText: e.target.value })} /></div>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f.wifiOnTv} onChange={(e) => setF({ ...f, wifiOnTv: e.target.checked })} />Show the Wi-Fi name and password on room TVs</label>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" className="media-greet" checked={f.greetByName} onChange={(e) => setF({ ...f, greetByName: e.target.checked })} />Greet the guest by first name ("Karibu, Wanjiru!")</label>
+      </EditSection>
+      <EditSection title="Films on demand" hint="Guests pick a film or an episode on the room TV (or from their phone) and it starts from the beginning, just for them. Pause and resume work, and each stay starts fresh. Only offer titles you are licensed to show this way.">
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" className="media-on-demand" checked={f.onDemand} onChange={(e) => setF({ ...f, onDemand: e.target.checked })} />Offer films and episodes on demand on room TVs</label>
+        <div className="max-w-xs"><Label>Up to the age rating</Label><Select value={f.onDemandRating} disabled={!f.onDemand} onChange={(e) => setF({ ...f, onDemandRating: e.target.value as AgeRating })} className="media-on-demand-rating">
+          <option value="all">Everyone only</option><option value="pg">PG</option><option value="16">16+</option><option value="18">18+ (adults)</option></Select></div>
+        <p className="text-xs text-mute">Room TVs that let the guest change the channel get the menu. A title can be kept off the list in its details in the Library.</p>
       </EditSection>
       <SaveBar dirty={dirty} onSave={save} onReset={() => setF(start)} />
     </Card>

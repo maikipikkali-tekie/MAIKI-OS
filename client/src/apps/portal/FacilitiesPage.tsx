@@ -1,3 +1,5 @@
+// Facilities: opening hours, capacity, prices and live status (open now follows Nairobi time) of the pool, gym,
+// restaurant and the rest.
 import { useState } from "react";
 import { Clock, MapPin, Tag, Users, Building2 } from "lucide-react";
 import { errText, get, post } from "../../api/client";

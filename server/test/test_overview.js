@@ -1,3 +1,4 @@
+// Checks the support overview numbers: tickets per team, open and overdue counts, before and after new tickets.
 process.env.DB_DRIVER="sqlite";
 process.env.SQLITE_PATH=":memory:";
 const assert=require("node:assert/strict");

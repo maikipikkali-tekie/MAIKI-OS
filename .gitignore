@@ -21,3 +21,5 @@ deploy/.env*
 deploy/fix-vm-network.log
 # machine-specific Compose settings (see DEPLOY.md, "Site down after the VM restarts?")
 deploy/docker-compose.override.yml
+# the site relay's settings on a server (relay password, camera addresses): written by deploy/relay-setup.sh
+deploy/relay/

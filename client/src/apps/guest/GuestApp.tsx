@@ -1,7 +1,7 @@
 // The guest's page on their own phone. No account: reception gives a code for the stay.
 // Shows only their own room, the facilities meant for guests, and lets them report problems.
 import { useCallback, useState, type FormEvent, type ReactNode } from "react";
-import { AirVent, Bath, BedDouble, Check, ChevronDown, ChevronUp, CircleCheck, CircleDot, Clock, Compass, ConciergeBell, Copy, DoorOpen, GlassWater, Hourglass, KeyRound, LifeBuoy, Lightbulb, LogOut, MapPin, MessageCircle, MessageCircleQuestion, Send, ShowerHead, Sparkles, Star, Tag, Tv, Volume2, VolumeX, Wifi, Wrench } from "lucide-react";
+import { AirVent, Bath, BedDouble, Check, ChevronDown, ChevronUp, CircleCheck, CircleDot, Clock, Compass, ConciergeBell, Copy, DoorOpen, GlassWater, Hourglass, KeyRound, LifeBuoy, Lightbulb, LogOut, MapPin, Pause, Play, Square, MessageCircle, MessageCircleQuestion, Send, ShowerHead, Sparkles, Star, Tag, Tv, Volume2, VolumeX, Wifi, Wrench } from "lucide-react";
 import { errText, get, getToken, isApiError, post, setToken } from "../../api/client";
 import type { Facility, GuestCategory, GuestRequestKind, GuestRoomDetail, GuestStatus, GuestStay, GuestTicket, GuestTv } from "../../api/types";
 import { useToast } from "../../components/toast";
@@ -204,6 +204,24 @@ function TvRemote() {
           </Button>
         ))}
       </div>
+      {!!r.data.films?.length && <>
+        <div className="text-xs font-semibold uppercase tracking-wide text-mute">{t("Films on your TV")}</div>
+        <p className="text-xs text-mute">{t("Starts from the beginning, just for you.")}</p>
+        <div className="grid grid-cols-3 gap-2">
+          <Button variant="ghost" className="tv-film-pause py-2 text-sm" onClick={() => send({ kind: "pause" })}><Pause className="size-4" />{t("Pause")}</Button>
+          <Button variant="ghost" className="tv-film-resume py-2 text-sm" onClick={() => send({ kind: "resume" })}><Play className="size-4" />{t("Play")}</Button>
+          <Button variant="ghost" className="tv-film-stop py-2 text-sm" onClick={() => send({ kind: "stop" })}><Square className="size-4" />{t("Back to TV")}</Button>
+        </div>
+        <ul className="tv-films space-y-1.5">
+          {r.data.films.map((m) => (
+            <li key={m.id} className="flex items-center gap-2 rounded-lg border border-line px-3 py-2">
+              <span className="min-w-0 flex-1"><span className="block truncate font-medium">{m.title}</span>
+                <span className="block truncate text-xs text-mute">{[m.kind === "episode" && m.series ? `${m.series}${m.season ? ` S${m.season}` : ""}${m.episode ? `E${m.episode}` : ""}` : "", m.genre, m.year, m.durationSec ? `${Math.round(m.durationSec / 60)} min` : ""].filter(Boolean).join(" · ")}</span></span>
+              <Button variant="ghost" data-film={m.id} aria-pressed={on === m.id} className={cx("tv-film-play shrink-0 py-2", on === m.id && "ring-1 ring-gold")} aria-label={`${t("Play on the TV")}: ${m.title}`} onClick={() => send({ kind: "film", mediaId: m.id }, m.id)}><Play className="size-4" /></Button>
+            </li>
+          ))}
+        </ul>
+      </>}
     </Sheet>
   );
 }

@@ -85,12 +85,17 @@ const LABELS: Record<string, string> = {
   "security.alert_acknowledged": "Acknowledged a security alert",
   "security.alert_resolved": "Resolved a security alert",
   "security.alert_open": "Reopened a security alert",
+  "security.lockdown_started": "Started a lockdown (sign-ins paused)",
+  "security.lockdown_ended": "Ended the lockdown",
+  "auth.lockdown_refused": "Sign-in refused: lockdown",
+  "auth.recheck_required": "Unusual sign-in: changes need a fresh check",
+  "media.disk_full": "Upload refused: the server's disk is nearly full",
 };
 const label = (a: string) => LABELS[a] || (a.startsWith("room.") ? "Room: " + a.slice(5).replace(/_/g, " ") : a);
 
 /** Red: someone may be trying something. Amber: powerful actions worth a second look. */
-const ALERTS = new Set(["security.auto_block", "auth.failed", "auth.locked", "auth.blocked", "ticket.access_denied", "guest.session_failed", "webhook.rejected"]);
-const SENSITIVE = new Set(["room.created", "room_type.deleted", "price.room_rate", "price.facility", "facility.removed", "security.ip_blocked", "security.ip_unblocked", "security.alert_resolved", "user.created", "user.updated", "user.disabled", "user.enabled", "access.granted", "access.revoked", "access.reset", "auth.mfa_reset", "auth.password_reset", "network.failover", "guest.code_issued", "guest.code_revoked", "auth.password_changed", "auth.mfa_enrolled", "auth.signout_all"]);
+const ALERTS = new Set(["security.auto_block", "auth.recheck_required", "auth.lockdown_refused", "auth.failed", "auth.locked", "auth.blocked", "ticket.access_denied", "guest.session_failed", "webhook.rejected"]);
+const SENSITIVE = new Set(["room.created", "room_type.deleted", "price.room_rate", "price.facility", "facility.removed", "security.ip_blocked", "security.ip_unblocked", "security.alert_resolved", "security.lockdown_started", "security.lockdown_ended", "user.created", "user.updated", "user.disabled", "user.enabled", "access.granted", "access.revoked", "access.reset", "auth.mfa_reset", "auth.password_reset", "network.failover", "guest.code_issued", "guest.code_revoked", "auth.password_changed", "auth.mfa_enrolled", "auth.signout_all"]);
 const severity = (a: string) => (ALERTS.has(a) ? "alert" : SENSITIVE.has(a) ? "sensitive" : "info");
 
 const CATEGORIES: { key: string; label: string; match: (a: string) => boolean }[] = [

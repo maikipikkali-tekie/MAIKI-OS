@@ -416,6 +416,13 @@ const untilQueued = async (page, owner, n, ms = 15000) => { const t0 = Date.now(
   T("an admin can lift the block", true);
   await ad.click(".sec-alert[data-kind=password_spray] button:has-text('Resolve')"); await ad.waitForSelector(".attack-path:has([data-source='203.0.113.9'])", { state: "detached" });
   T("resolving the detection closes the attack path", true);
+  await ad.waitForSelector(".lockdown[data-on='0'] .lockdown-start");
+  await ad.selectOption(".lockdown .lockdown-minutes select", "15"); await ad.fill(".lockdown .lockdown-reason", "UI check");
+  await ad.click(".lockdown .lockdown-start"); await ad.click(".lockdown .lockdown-confirm");
+  await ad.waitForSelector(".lockdown[data-on='1']", { timeout: 10000 });
+  T("a super admin starts a lockdown from the security page (two taps) and it shows until when", /Only super admins can sign in/.test(await ad.locator(".lockdown").innerText()) && /On until/.test(await ad.locator(".lockdown").innerText()));
+  await ad.click(".lockdown .lockdown-end"); await ad.waitForSelector(".lockdown[data-on='0']", { timeout: 10000 });
+  T("...and ends it", true);
   T("the audit page lists actions with person, time and machine",
     (await ad.locator(".audit-row:has-text('Changed a facility')").count()) > 0 && (await ad.locator(".audit-row:has-text('Brian (Front Desk)')").count()) > 0 && (await ad.locator(".audit-row:has-text('Headless Chrome on Windows'), .audit-row:has-text('Headless Chrome on Linux'), .audit-row:has-text('Headless Chrome on macOS')").count()) > 0);
   T("failed sign-ins show as security alerts", (await ad.locator(".audit-row:has-text('Failed sign-in') [aria-label='Security alert']").count()) > 0);
@@ -726,6 +733,9 @@ const untilQueued = async (page, owner, n, ms = 15000) => { const t0 = Date.now(
   await ad.locator(".media-channel-editor select").first().selectOption({ index: 1 }); await ad.click(".media-add-slot");
   await ad.waitForFunction((n) => document.querySelectorAll(".media-slots li[data-slot]").length === n + 1, slots0);
   T("a set time is added from the channel editor and listed", true);
+  await ad.locator(".media-channel-editor select").first().selectOption({ index: 1 }); await ad.click(".media-add-slot");
+  await ad.waitForSelector(".media-channel-editor .media-slot-error", { timeout: 10000 });
+  T("...adding the same one again is refused, saying why, next to the form", /already on at/.test(await ad.locator(".media-channel-editor .media-slot-error").innerText()) && (await ad.locator(".media-slots li[data-slot]").count()) === slots0 + 1);
   const lastSlot = ad.locator(".media-slots li[data-slot]").last();
   await lastSlot.locator(".cine-btn-danger").click(); await lastSlot.locator(".cine-btn-danger.is-armed").click();
   await ad.waitForFunction((n) => document.querySelectorAll(".media-slots li[data-slot]").length === n, slots0);
@@ -760,6 +770,24 @@ const untilQueued = async (page, owner, n, ms = 15000) => { const t0 = Date.now(
   T("tapping a channel on the phone changes the room TV at once", true);
   await roomTvPage.waitForSelector(".tv-remote-note", { timeout: 5000 });
   T("...and the TV says the change came from the phone", /from your phone/.test(await roomTvPage.locator(".tv-remote-note").innerText()));
+  // the TV guide on the TV: G opens it, every channel with what is on now
+  await roomTvPage.keyboard.press("g"); await roomTvPage.waitForSelector(".tv-menu[data-tab=guide] .tv-gd-row", { timeout: 15000 });
+  T("G on the remote opens the TV guide with every channel and what is on now", (await roomTvPage.locator(".tv-menu .tv-gd-row").count()) >= 2 && /left|ending|Next/i.test(await roomTvPage.locator(".tv-menu").innerText()));
+  await roomTvPage.keyboard.press("Escape"); await roomTvPage.waitForSelector(".tv-menu", { state: "detached", timeout: 5000 });
+  T("...and Back closes it", true);
+  // films on demand, started from the guest's phone
+  await api("POST", "/v1/properties/prop_kilimani/media/settings", { onDemand: true, onDemandRating: "18" }, await dev("u_admin"));
+  await g2.reload(); await g2.waitForSelector(".tv-remote .tv-films .tv-film-play", { timeout: 20000 });
+  T("with films on demand on, the guest's phone lists films with Play", (await g2.locator(".tv-remote .tv-film-play").count()) >= 2);
+  const filmId = await g2.locator(".tv-remote .tv-film-play").first().getAttribute("data-film");
+  await g2.locator(".tv-remote .tv-film-play").first().click();
+  await roomTvPage.waitForSelector(`.tv-film-video[data-film='${filmId}']`, { timeout: 20000 });
+  T("Play on the phone starts that film on the room TV, from the beginning", /On demand/i.test(await roomTvPage.locator(".tv-film-bar").innerText()) || (await roomTvPage.locator(".tv-film-bar").count()) === 1);
+  await g2.click(".tv-remote .tv-film-pause"); await roomTvPage.waitForSelector(".tv-film-bar[data-paused='1']", { timeout: 15000 });
+  T("...Pause on the phone pauses it", true);
+  await g2.click(".tv-remote .tv-film-stop"); await roomTvPage.waitForSelector(".tv-film-video", { state: "detached", timeout: 15000 });
+  T("...and Back to TV returns to the channel", (await roomTvPage.getAttribute(".tv-root", "data-channel")) === tvChannels[1].id);
+  await api("POST", "/v1/properties/prop_kilimani/media/settings", { onDemand: false }, await dev("u_admin"));
   await api("POST", `/v1/properties/prop_kilimani/rooms/${vacant.number}/action`, { action: "check_out" }, fdT);
   await roomTvPage.waitForFunction((id) => document.querySelector(".tv-root")?.getAttribute("data-channel") === id, tvChannels[0].id, { timeout: 25000 });
   T("on check-out the room TV goes back to its own channel", true);
@@ -808,6 +836,23 @@ const untilQueued = async (page, owner, n, ms = 15000) => { const t0 = Date.now(
   T("a camera opens in the edit panel with its sections", (await ad.locator(".vision-camera-form .cine-edit-sec").count()) === 3);
   await ad.keyboard.press("Escape"); await ad.waitForSelector(".vision-camera-form", { state: "detached" });
   T("...and closes with Esc when nothing changed", true);
+  // connecting a real camera: pick the make, type the address and account, test, save
+  await ad.click(".vision-add"); await ad.waitForSelector(".vision-camera-form[role=dialog] .vision-brand option", { state: "attached" });
+  T("a new camera connects by its video stream, with the makes listed", (await ad.inputValue(".vision-mode select")) === "stream" && (await ad.locator(".vision-brand option").count()) >= 10);
+  await ad.fill(".vision-camera-form input[placeholder='Front gate']", "Side gate");
+  await ad.fill(".vision-ip", "8.8.8.8"); await ad.fill(".vision-user", "viewer"); await ad.fill(".vision-pass", "view-pass-1");
+  await ad.click(".vision-probe"); await ad.waitForSelector(".vision-camera-form .text-red-soft:has-text('own network')", { timeout: 10000 });
+  T("testing a camera outside the property network says why", true);
+  await ad.selectOption(".vision-brand select", "unifi");
+  T("UniFi asks for the address Protect gives instead", (await ad.locator(".vision-address").count()) === 1 && (await ad.locator(".vision-ip").count()) === 0);
+  await ad.selectOption(".vision-brand select", "hikvision"); await ad.fill(".vision-ip", "10.255.255.1");
+  await ad.click(".vision-camera-form button:has-text('Add camera')");
+  await ad.waitForSelector(".vision-cameras [data-camera-row]:has-text('Hikvision at 10.255.255.1')", { timeout: 10000 });
+  T("saved: its row shows the make, address and that it waits for the site relay", /main stream · waiting for the site relay/.test(await ad.locator(".vision-cameras [data-camera-row]:has-text('Side gate')").innerText()));
+  await ad.locator(".vision-cameras [data-camera-row]:has-text('Side gate') .vision-edit").click(); await ad.waitForSelector(".vision-camera-form[role=dialog] .vision-brand option", { state: "attached" });
+  T("...and opens again with its make and address filled in", (await ad.inputValue(".vision-brand select")) === "hikvision" && (await ad.inputValue(".vision-ip")) === "10.255.255.1" && (await ad.getAttribute(".vision-pass", "placeholder")) === "saved: leave empty to keep");
+  await ad.click(".vision-camera-form button:has-text('Remove')"); await ad.click(".vision-camera-form button:has-text('Tap again')");
+  await ad.waitForFunction(() => ![...document.querySelectorAll(".vision-cameras [data-camera-row]")].some((r) => /Side gate/.test(r.textContent || "")), null, { timeout: 10000 });
   await ad.click("[data-tab=views]"); await ad.waitForSelector(".vision-views table tbody tr", { timeout: 15000 });
   T("the viewing log shows who watched the cameras", /Platform Admin|admin/i.test(await ad.locator(".vision-views").innerText()));
   T("...live, recordings (with the moment watched) and event clips", /Recording of/.test(await ad.locator(".vision-views").innerText()) && /Event clip/.test(await ad.locator(".vision-views").innerText()));

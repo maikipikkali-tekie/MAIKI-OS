@@ -45,7 +45,47 @@ services:
       - ../server/db/schema.postgres.sql:/maiki/schema.postgres.sql:ro
       - ./pg-init.sh:/docker-entrypoint-initdb.d/10-maiki.sh:ro
 
+  # CCTV and TV site relay on this same server (only when the server is on the property's network). Set it up with
+  # deploy/relay-setup.sh, which writes relay/mediamtx.yml and relay/password, then add --profile relay to "up".
+  # Nothing is published on this machine's ports: only the app (and nothing outside Docker) reaches the relay.
+  relay:
+    profiles: ["relay"]
+    image: bluenviron/mediamtx:1.23.0-ffmpeg
+    restart: always
+    volumes:
+      - ./relay/mediamtx.yml:/mediamtx.yml:ro
+      - relay-recordings:/recordings
+    expose: ["8888", "9996", "9997"]
+
+  # Tells Maiki how full the recordings disk is and passes on camera events. It has its own place on the inside
+  # network (sharing the app's broke it whenever the app restarted), reaches the app at app:4000 addressed as
+  # localhost, and its event port (127.0.0.1:9990) stays inside its own container. "healthy" means a report
+  # reached Maiki in the last 11 minutes.
+  relay-reporter:
+    profiles: ["relay"]
+    image: maiki-os:latest
+    restart: always
+    depends_on: [app, relay]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9990/health"]
+      interval: 60s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    environment:
+      MAIKI_URL: http://app:4000
+      MAIKI_HOST: localhost
+      MAIKI_PROPERTY: ${MAIKI_RELAY_PROPERTY:-}
+      RELAY_PASSWORD_FILE: /run/relay-password
+      RECORDINGS_DIR: /recordings
+    volumes:
+      - ./relay-reporter.js:/relay/relay-reporter.js:ro
+      - ./relay/password:/run/relay-password:ro
+      - relay-recordings:/recordings:ro
+    command: ["node", "/relay/relay-reporter.js"]
+
 volumes:
+  relay-recordings:
   maiki-data:
   caddy-data:
   caddy-config:

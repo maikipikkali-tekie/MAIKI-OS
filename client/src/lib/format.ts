@@ -1,3 +1,5 @@
+// Times and dates in plain words, in Nairobi time: "5 min ago", "in 2 h", arrival times, and reading the database's
+// time strings.
 import { t } from "../i18n";
 const tr = t;
 // Time formatting. Staff work in Nairobi time.

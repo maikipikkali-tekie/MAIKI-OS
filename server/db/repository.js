@@ -1,3 +1,5 @@
+// Shared database work used across the server: the demo seed, users, the audit trail (repo.audit: every sensitive
+// action, hash-chained and sealed, lib/auditchain.js), invoices and payments, internet links, rooms and maintenance.
 const db = require("./connection");
 const { id } = require("../lib/ids");
 

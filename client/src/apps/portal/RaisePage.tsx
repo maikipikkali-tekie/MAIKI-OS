@@ -1,3 +1,4 @@
+// Raise a ticket: staff report a problem in a room or facility; the service desk is told at once.
 import { useState, type FormEvent } from "react";
 import { errText, post } from "../../api/client";
 import type { Category, Priority, Ticket } from "../../api/types";

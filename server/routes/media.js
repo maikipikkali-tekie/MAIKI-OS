@@ -65,7 +65,7 @@ function shapeItem(r, withUrl = false) {
     genre: r.genre || "", rating: r.rating, description: r.description || "", file: r.source === "folder" ? r.file_ref : null, mime: r.mime,
     sizeBytes: Number(r.size_bytes) || 0, durationSec: r.duration_s == null ? null : Number(r.duration_s), playable: !!Number(r.playable), missing: !!Number(r.missing),
     needs: !Number(r.playable) ? "convert" : Number(r.missing) ? "missing" : !M.isImage(r) && !(Number(r.duration_s) > 0) ? "length" : null,
-    addedAt: M.iso(r.added_at), ...(withUrl && Number(r.playable) && !Number(r.missing) ? { url: M.signedUrl(r.id, 2 * 3600000) } : {}),
+    onDemand: !!Number(r.on_demand ?? 1), addedAt: M.iso(r.added_at), ...(withUrl && Number(r.playable) && !Number(r.missing) ? { url: M.signedUrl(r.id, 2 * 3600000) } : {}),
   };
 }
 const shapeEntry = (e) => ({ start: new Date(e.start).toISOString(), end: new Date(e.end).toISOString(), mediaId: e.mediaId, title: e.title, kind: e.kind, itemKind: e.itemKind, image: e.image, fixed: !!e.fixed, campaignId: e.campaignId || null, rating: e.rating });
@@ -114,7 +114,7 @@ async function overview(req, res, { propertyId: pid }) {
     settings: {
       folder: s.folder || "", folderPath: perms.can(auth, "media.setup") ? M.propertyFolder(pid, s.folder) : "", adEveryMin: Number(s.ad_every_min), adsPerBreak: Number(s.ads_per_break),
       welcomeTitle: s.welcome_title || "", welcomeText: s.welcome_text || "", wifiOnTv: !!Number(s.wifi_on_tv), greetByName: s.greet_by_name === undefined ? true : !!Number(s.greet_by_name), lastScanAt: s.last_scan_at, lastScanNote: s.last_scan_note || "",
-      maxUploadMb: Math.round(M.maxUploadBytes() / 1048576),
+      maxUploadMb: Math.round(M.maxUploadBytes() / 1048576), onDemand: !!Number(s.on_demand), onDemandRating: s.on_demand_rating || "16",
     },
     channels: ctx.channels.map((c) => shapeChannel(c, ctx)),
     screens: shaped,
@@ -171,6 +171,7 @@ const uploadError = (e) => {
   if (e.code === "gone") return new HttpError(404, "not_found", "this upload expired or was cancelled; start again");
   if (e.code === "offset" || e.code === "incomplete") return new HttpError(409, "conflict", `the server has ${e.expected} bytes; continue from there`);
   if (e.code === "aborted") return new HttpError(400, "invalid_request", "the upload was interrupted; send that chunk again");
+  if (e.code === "disk_full") return new HttpError(507, "insufficient_storage", require("../lib/diskguard").fullText(e));
   return e;
 };
 // POST /v1/properties/:propertyId/media/uploads   { name, size, kind? } -> { uploadId, chunkBytes }
@@ -194,7 +195,10 @@ async function uploadStart(req, res, { propertyId: pid }, b) {
   try {
     const u = M.startUpload({ pid, userId: auth.sub, name, kind, size: Number(b.size) });
     json(res, 201, { uploadId: u.id, chunkBytes: u.chunkBytes });
-  } catch (e) { throw uploadError(e); }
+  } catch (e) {
+    if (e.code === "disk_full") await repo.audit(auth.sub, "media.disk_full", { propertyId: pid, bytes: Number(b.size), freeBytes: e.freeBytes, reserveBytes: e.reserveBytes });
+    throw uploadError(e);
+  }
 }
 // POST /v1/media/uploads/:id/chunk?pid=&offset=   raw bytes (application/octet-stream), at most 8 MB
 async function uploadChunk(req, res, { id }) {
@@ -227,9 +231,10 @@ async function uploadCancel(req, res, { id }, b) {
   const pid = String(b.propertyId || "");
   const auth = allowed(req, res, pid, "media.manage"); if (!auth) return;
   try { M.cancelUpload(M.uploadOf(id, pid, auth.sub)); } catch (e) { throw uploadError(e); }
+  await repo.audit(auth.sub, "media.upload_cancelled", { propertyId: pid, uploadId: String(id).slice(0, 60) });
   json(res, 200, { ok: true });
 }
-// POST /v1/media/items/:id   { title, kind, series, season, episode, year, genre, rating, description, durationSec }
+// POST /v1/media/items/:id   { title, kind, series, season, episode, year, genre, rating, description, durationSec, onDemand }
 async function updateItem(req, res, { id }, b) {
   const auth = requireAuth(req, res); if (!auth) return;
   const it = await owned("media_items", id, auth);
@@ -240,6 +245,7 @@ async function updateItem(req, res, { id }, b) {
   const num = (v, old, lo, hi, f) => (v === undefined ? old : v === null || v === "" ? null : intIn(v, lo, hi, f));
   const dur = b.durationSec === undefined ? it.duration_s : b.durationSec === null ? null : Number(b.durationSec);
   if (dur !== null && dur !== undefined && (!Number.isFinite(Number(dur)) || dur < 1 || dur > 6 * 3600)) throw new HttpError(400, "invalid_request", "durationSec must be 1 to 21600 seconds");
+  if (b.onDemand !== undefined) await db.run("UPDATE media_items SET on_demand = ? WHERE id = ?", [b.onDemand ? 1 : 0, it.id]);
   await db.run(`UPDATE media_items SET kind = ?, title = ?, series = ?, season = ?, episode = ?, year = ?, genre = ?, rating = ?, description = ?, duration_s = ?, updated_at = ? WHERE id = ?`, [
     kind, title, b.series === undefined ? it.series : V.text(b.series, { field: "series", max: 120 }),
     num(b.season, it.season, 0, 99, "season"), num(b.episode, it.episode, 0, 999, "episode"), num(b.year, it.year, 1900, 2100, "year"),
@@ -389,10 +395,23 @@ async function guide(req, res, { id }) {
   const ctx = await M.context(c.property_id);
   const ch = ctx.channels.find((x) => x.id === c.id);
   const from = M.dayStart(day);
-  const slots = ctx.slots.filter((s) => s.channel_id === c.id).map((s) => ({ id: s.id, mediaId: s.media_id, title: ctx.items.get(s.media_id)?.title || "", days: s.days, time: `${String(Math.floor(s.start_min / 60)).padStart(2, "0")}:${String(s.start_min % 60).padStart(2, "0")}`, fromDate: s.from_date || null, toDate: s.to_date || null }));
+  const slots = ctx.slots.filter((s) => s.channel_id === c.id).map((s) => slotOut(ctx, ch, s));
   json(res, 200, { day, channel: shapeChannel(ch, ctx), entries: M.scheduleFor(ctx, ch, from, from + 86400000).map(shapeEntry), slots });
 }
+/** A programme at set times as the portal lists it: when it starts and ends, and what keeps it off the air, if anything. */
+function slotOut(ctx, ch, s) {
+  const it = ctx.items.get(s.media_id);
+  const ok = M.isSchedulable(it) && M.lengthMs(it, null, ch) > 0;
+  const by = ok ? M.slotShadowedBy(ctx, ch, s) : null;
+  return {
+    id: s.id, mediaId: s.media_id, title: it?.title || "", days: s.days, time: M.clock(Number(s.start_min)),
+    endTime: ok ? M.clock(Number(s.start_min) + Math.ceil(M.lengthMs(it, null, ch) / 60000)) : null, fromDate: s.from_date || null, toDate: s.to_date || null,
+    clash: by ? { title: by.item.title, span: M.slotSpan(by.slot, by.item, ch), days: M.daysText(by.slot.days) } : null,
+    problem: !it ? "missing" : !ok ? "cannot_play" : null,
+  };
+}
 // POST /v1/media/channels/:id/slots   { mediaId, time: "HH:MM", days: "1234567", fromDate?, toDate? }
+// Refused when it would run into a programme already on this channel (it would never be shown): 409 programme_clash.
 async function addSlot(req, res, { id }, b) {
   const auth = requireAuth(req, res); if (!auth) return;
   const c = await owned("tv_channels", id, auth);
@@ -405,6 +424,16 @@ async function addSlot(req, res, { id }, b) {
   const days = String(b.days ?? "1234567");
   if (!/^[1-7]{1,7}$/.test(days) || new Set(days).size !== days.length) throw new HttpError(400, "invalid_request", "days must be digits 1 (Monday) to 7 (Sunday)");
   for (const d of [b.fromDate, b.toDate]) if (d != null && d !== "" && !YMD.test(String(d))) throw new HttpError(400, "invalid_request", "dates must be YYYY-MM-DD");
+  if (b.fromDate && b.toDate && String(b.toDate) < String(b.fromDate)) throw new HttpError(400, "invalid_request", "the end date is before the start date");
+  const ctx = await M.context(c.property_id);
+  const cand = { days: [...days].sort().join(""), start_min: Number(tm[1]) * 60 + Number(tm[2]), from_date: b.fromDate || null, to_date: b.toDate || null };
+  const hit = M.slotClash(ctx, c, cand, it);
+  if (hit) {
+    const same = hit.slot.media_id === it.id && Number(hit.slot.start_min) === cand.start_min;
+    throw new HttpError(409, "programme_clash", same
+      ? `${hit.item.title} is already on at ${M.clock(cand.start_min)} (${M.daysText(hit.slot.days)}) on this channel`
+      : `that runs into ${hit.item.title}, ${M.slotSpan(hit.slot, hit.item, c)} (${M.daysText(hit.slot.days)}) on this channel: pick another time or other days`);
+  }
   const sid = newId("slt");
   await db.run("INSERT INTO tv_slots (id, property_id, channel_id, media_id, days, start_min, from_date, to_date, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     [sid, c.property_id, c.id, it.id, [...days].sort().join(""), Number(tm[1]) * 60 + Number(tm[2]), b.fromDate || null, b.toDate || null, nowIso(), auth.sub]);
@@ -616,7 +645,7 @@ async function removeScreen(req, res, { id }) {
   publish(s.property_id);
   json(res, 200, { ok: true });
 }
-// POST /v1/properties/:propertyId/media/settings   { folder, adEveryMin, adsPerBreak, welcomeTitle, welcomeText, wifiOnTv }
+// POST /v1/properties/:propertyId/media/settings   { folder, adEveryMin, adsPerBreak, welcomeTitle, welcomeText, wifiOnTv, greetByName, onDemand, onDemandRating }
 async function saveSettings(req, res, { propertyId: pid }, b) {
   const auth = allowed(req, res, pid, "media.setup"); if (!auth) return;
   await M.ensureSettings(pid);
@@ -629,6 +658,8 @@ async function saveSettings(req, res, { propertyId: pid }, b) {
     b.welcomeText === undefined ? s.welcome_text : V.text(b.welcomeText, { field: "welcomeText", max: 300 }),
     b.wifiOnTv === undefined ? s.wifi_on_tv : b.wifiOnTv ? 1 : 0, nowIso(), auth.sub, pid]);
   if (b.greetByName !== undefined) await db.run("UPDATE media_settings SET greet_by_name = ? WHERE property_id = ?", [b.greetByName ? 1 : 0, pid]);
+  if (b.onDemand !== undefined) await db.run("UPDATE media_settings SET on_demand = ? WHERE property_id = ?", [b.onDemand ? 1 : 0, pid]);
+  if (b.onDemandRating !== undefined) await db.run("UPDATE media_settings SET on_demand_rating = ? WHERE property_id = ?", [V.oneOf(b.onDemandRating, RATINGS, { field: "onDemandRating" }), pid]);
   await repo.audit(auth.sub, "media.settings_changed", { propertyId: pid, folder, changed: Object.keys(b) });
   publish(pid);
   json(res, 200, { ok: true, folderPath: M.propertyFolder(pid, folder) });
@@ -690,6 +721,7 @@ async function tvState(req, res) {
     channels: channels.map((c) => ({ id: c.id, number: Number(c.number), name: c.name, kind: c.kind, live: !!c.live_path })),
     channelId: (channels.find((c) => c.id === s.channel_id) || channels[0] || {}).id || null,
     canSwitch: s.place === "room" && !!Number(s.guest_can_switch) && channels.length > 1,
+    onDemand: s.place === "room" && !!Number(s.guest_can_switch) && M.onDemandList(ctx, s).length > 0,
     ticker: mine.filter((m) => m.kind === "ticker").map((m) => m.text),
     announcement: ann ? { id: ann.id, text: ann.text, endsAt: M.iso(ann.ends_at) } : null,
   };
@@ -722,7 +754,7 @@ async function tvLive(req, res, { id }) {
 // GET /v1/tv/live/:token   one file of a live channel (a signed link)
 async function tvLiveFile(req, res, { token }) {
   const p = relay.verify(token);
-  if (!p || p.k !== "tv" || !relay.validPath(p.s) || !relay.validFile(p.f)) throw new HttpError(403, "forbidden", "this link is not valid or has expired");
+  if (!p || p.k !== "tv" || !relay.validPath(p.s) || !relay.validFile(p.f) || (p.q != null && !relay.validSession(p.q))) throw new HttpError(403, "forbidden", "this link is not valid or has expired");
   if (p.f.endsWith(".m3u8")) {
     const ch = await tenant.system(() => db.get("SELECT id FROM tv_channels WHERE id = ? AND property_id = ? AND live_path = ? AND removed_at IS NULL", [p.ch, p.p, p.s]));
     if (!ch) throw new HttpError(404, "not_found");
@@ -759,7 +791,7 @@ async function tvCommands(req, res) {
     out = fresh();
   }
   if (res.destroyed) return;
-  json(res, 200, { seq: qu.seq, commands: out.map(({ seq, kind, channelId, volume }) => ({ seq, kind, ...(channelId ? { channelId } : {}), ...(volume !== undefined ? { volume } : {}) })) });
+  json(res, 200, { seq: qu.seq, commands: out.map(({ seq, kind, channelId, mediaId, volume }) => ({ seq, kind, ...(channelId ? { channelId } : {}), ...(mediaId ? { mediaId } : {}), ...(volume !== undefined ? { volume } : {}) })) });
 }
 function guestOf(req, res) {
   const a = requireAuth(req, res); if (!a) return null;
@@ -776,17 +808,19 @@ async function guestTv(req, res) {
   if (!screens.length) return json(res, 200, { screens: [], channels: [] });
   const ctx = await M.context(a.propertyId);
   const channels = M.channelsFor(ctx, screens[0]);
+  const films = M.onDemandList(ctx, screens[0]).slice(0, 300).map((it) => filmOut(it, false));
   json(res, 200, {
+    films,
     screens: screens.map((x) => ({ id: x.id, name: x.name, online: !!M.iso(x.last_seen_at) && Date.now() - Date.parse(M.iso(x.last_seen_at)) < SCREEN_ONLINE_MS, nowPlaying: x.now_playing || "" })),
     channels: channels.map((c) => ({ id: c.id, number: Number(c.number), name: c.name, live: !!c.live_path })),
   });
 }
-// POST /v1/guest/media/tv   { kind: channel|next|prev|volume|mute, channelId?, volume? (0-100), screenId? }
+// POST /v1/guest/media/tv   { kind: channel|next|prev|volume|mute|film|pause|resume|stop, channelId?, mediaId?, volume? (0-100), screenId? }
 async function guestTvCommand(req, res, _p, b) {
   const a = guestOf(req, res); if (!a) return;
   const hit = rl.hit(`guest-tv:${a.scope.stayId}`, 60, 60000);
   if (!hit.allowed) throw new HttpError(429, "rate_limited", "slow down a little");
-  const kind = V.oneOf(b.kind, ["channel", "next", "prev", "volume", "mute"], { field: "kind" });
+  const kind = V.oneOf(b.kind, ["channel", "next", "prev", "volume", "mute", "film", "pause", "resume", "stop"], { field: "kind" });
   let screens = await guestScreens(a);
   if (b.screenId) screens = screens.filter((x) => x.id === String(b.screenId));
   if (!screens.length) throw new HttpError(404, "not_found", "no TV in your room takes commands from your phone");
@@ -797,9 +831,22 @@ async function guestTvCommand(req, res, _p, b) {
     cmd.channelId = String(b.channelId);
   }
   if (kind === "volume") cmd.volume = intIn(b.volume, 0, 100, "volume");
+  if (kind === "film") {
+    const ctx = await M.context(a.propertyId);
+    if (!M.onDemandList(ctx, screens[0]).some((it) => it.id === b.mediaId)) throw new HttpError(400, "invalid_request", "that film is not available on your TV");
+    cmd.mediaId = String(b.mediaId);
+  }
   for (const x of screens) pushCommand(x.id, cmd);
+  // the audit trail notes that the guest used the remote: once per stay and kind every 10 minutes, not every press
+  const k = `${a.scope.stayId}|${kind}`, t = tvAudited.get(k) || 0;
+  if (Date.now() - t > 10 * 60000) {
+    tvAudited.set(k, Date.now());
+    if (tvAudited.size > 5000) tvAudited.delete(tvAudited.keys().next().value);
+    await repo.audit(a.sub, "guest.tv_command", { propertyId: a.propertyId, roomId: a.scope.roomId, kind, screens: screens.length, ...(cmd.channelId ? { channelId: cmd.channelId } : {}), ...(cmd.mediaId ? { mediaId: cmd.mediaId } : {}) });
+  }
   json(res, 200, { sent: screens.length });
 }
+const tvAudited = new Map(); // stay|kind -> when last written to the audit trail
 
 async function tvSchedule(req, res, { id }) {
   const s = await screenAuth(req);
@@ -811,8 +858,38 @@ async function tvSchedule(req, res, { id }) {
   // (what already finished is dropped first, so 400 short clips still reach well past now)
   const entries = M.scheduleFor(ctx, ch, now - 3600000, now + 12 * 3600000).filter((e) => e.end > now - 60000).slice(0, 400);
   const urls = {};
-  for (const e of entries) if (!urls[e.mediaId]) { const it = ctx.items.get(e.mediaId); urls[e.mediaId] = { url: M.signedUrl(e.mediaId, 36 * 3600000), mime: it.mime }; }
+  for (const e of entries) if (!urls[e.mediaId]) { const it = ctx.items.get(e.mediaId); urls[e.mediaId] = { url: M.signedUrl(e.mediaId, 36 * 3600000), mime: it.mime, ...infoOf(it) }; }
   json(res, 200, { channel: { id: ch.id, number: Number(ch.number), name: ch.name, kind: ch.kind }, entries: entries.map(shapeEntry), media: urls, serverTime: new Date(now).toISOString() });
+}
+/** What a guest sees about a title on the TV: one line of description, genre, year, length, rating. */
+function infoOf(it) {
+  return { description: it.description || "", genre: it.genre || "", year: it.year ?? null, rating: it.rating, durationSec: it.duration_s == null ? null : Number(it.duration_s),
+    series: it.series || "", season: it.season ?? null, episode: it.episode ?? null };
+}
+// GET /v1/tv/guide   every channel this screen may show: what is on now, next, and the two after (no adverts)
+async function tvGuide(req, res) {
+  const s = await screenAuth(req);
+  const ctx = await M.context(s.property_id);
+  const now = Date.now();
+  const channels = M.channelsFor(ctx, s).map((c) => {
+    const list = M.scheduleFor(ctx, c, now - 6 * 3600000, now + 8 * 3600000).filter((e) => e.kind !== "ad" && e.end > now);
+    const out = (e) => (e ? { ...shapeEntry(e), ...infoOf(ctx.items.get(e.mediaId)) } : null);
+    const cur = list[0] && list[0].start <= now ? list[0] : null;
+    const rest = cur ? list.slice(1) : list;
+    return { id: c.id, number: Number(c.number), name: c.name, kind: c.kind, live: !!c.live_path, description: c.description || "", now: out(cur), next: out(rest[0]), later: rest.slice(1, 3).map(out) };
+  });
+  json(res, 200, { channels, serverTime: new Date(now).toISOString() });
+}
+/** A title as the on-demand menu lists it (on the TV, with a playable link). */
+const filmOut = (it, withUrl) => ({ id: it.id, kind: it.kind, title: it.title, ...infoOf(it), ...(withUrl ? { url: M.signedUrl(it.id, 8 * 3600000) } : {}) });
+// GET /v1/tv/films   films on demand for this room TV (404 when the property has not switched them on)
+async function tvFilms(req, res) {
+  const s = await screenAuth(req);
+  if (s.place !== "room" || !Number(s.guest_can_switch)) throw new HttpError(404, "not_found");
+  const ctx = await M.context(s.property_id);
+  const list = M.onDemandList(ctx, s);
+  if (!list.length) throw new HttpError(404, "not_found");
+  json(res, 200, { films: list.slice(0, 300).map((it) => filmOut(it, true)), serverTime: nowIso() });
 }
 // POST /v1/tv/plays   { plays: [{ campaignId, at }] }   proof of play for adverts
 async function tvPlays(req, res, _p, b) {
@@ -835,5 +912,5 @@ async function tvPlays(req, res, _p, b) {
 module.exports = {
   overview, library, scanFolder, uploadStart, uploadChunk, uploadFinish, uploadCancel, updateItem, removeItem, file, createChannel, updateChannel, removeChannel, setPlaylist, guide, addSlot, removeSlot,
   campaigns, createCampaign, updateCampaign, removeCampaign, createMessage, endMessage, listScreens, pairScreen, updateScreen, tuneScreens, removeScreen, saveSettings,
-  tvPair, tvPairPoll, tvState, tvSchedule, tvPlays, tvLive, tvLiveFile, tvCommands, guestTv, guestTvCommand, pushCommand, PLACES,
+  tvPair, tvPairPoll, tvState, tvSchedule, tvGuide, tvFilms, tvPlays, tvLive, tvLiveFile, tvCommands, guestTv, guestTvCommand, pushCommand, PLACES,
 };

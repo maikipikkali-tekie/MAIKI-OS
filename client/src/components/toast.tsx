@@ -1,3 +1,5 @@
+// Short messages at the corner of the screen ("Saved", or what went wrong), with an Undo button where an action
+// can be undone.
 import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
 import { CircleAlert, CircleCheck, Undo2 } from "lucide-react";
 import { cx } from "../lib/format";

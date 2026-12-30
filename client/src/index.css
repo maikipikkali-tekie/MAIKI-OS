@@ -414,12 +414,59 @@ html[data-motion="off"] .flow-line, html[data-motion="off"] .flow-dots { animati
 .tv-ticker { position: absolute; left: 0; right: 0; bottom: 0; z-index: 12; height: 3.6vw; background: rgba(6, 22, 26, .88); border-top: .2vw solid var(--tv-gold); overflow: hidden; display: flex; align-items: center; }
 .tv-ticker-run { display: inline-flex; gap: 6vw; white-space: nowrap; padding-left: 100%; font-size: 1.6vw; animation: tv-ticker 40s linear infinite; }
 @keyframes tv-ticker { to { transform: translateX(-100%); } }
-.tv-guide { position: absolute; top: 0; right: 0; bottom: 0; width: 42vw; z-index: 15; background: rgba(2, 12, 14, .93); padding: 3vw 2.6vw; overflow: hidden; }
-.tv-guide-ch { padding: .5vw 1vw; border-radius: .5vw; background: rgba(255, 255, 255, .08); font-size: 1.2vw; color: #fff; cursor: pointer; }
-.tv-guide-ch.on { background: var(--tv-gold); color: #1a1300; }
-.tv-time { display: inline-block; width: 6vw; color: var(--tv-gold); font-variant-numeric: tabular-nums; }
 .tv-wifi { background: rgba(255, 255, 255, .08); border-radius: 1vw; padding: 1vw 1.6vw; }
 @media (prefers-reduced-motion: reduce) { .tv-ticker-run { animation-duration: 90s; } }
+/* the TV menu (TvMenu.tsx): the guide for every channel, and films on demand. Sized in vw, read from across a room. */
+.tv-menu { position: absolute; inset: 0; z-index: 16; display: flex; flex-direction: column; padding: 2.4vw 3vw 1.6vw; color: #fff;
+  background: linear-gradient(180deg, rgba(2, 14, 17, .97), rgba(2, 10, 12, .94) 60%, rgba(2, 10, 12, .88)); backdrop-filter: blur(6px); }
+.tv-menu-top { display: flex; align-items: center; justify-content: space-between; }
+.tv-menu-tabs { display: flex; gap: .8vw; }
+.tv-menu-tab { padding: .55vw 1.4vw; border-radius: 2vw; font-size: 1.35vw; font-weight: 600; color: rgba(255, 255, 255, .7); background: rgba(255, 255, 255, .07); cursor: pointer; }
+.tv-menu-tab[aria-selected="true"] { background: var(--tv-gold); color: #1a1300; }
+.tv-menu-clock { font-size: 1.6vw; font-variant-numeric: tabular-nums; color: rgba(255, 255, 255, .8); }
+.tv-menu-hint { margin-top: 1vw; font-size: 1.05vw; color: rgba(255, 255, 255, .5); }
+.tv-gd { flex: 1; min-height: 0; display: grid; grid-template-columns: 1.55fr 1fr; gap: 2.4vw; margin-top: 1.6vw; }
+.tv-gd-list { list-style: none; margin: 0; padding: 0; overflow: hidden; display: flex; flex-direction: column; gap: .5vw; }
+.tv-gd-row { display: grid; grid-template-columns: 13vw 1fr 14vw; gap: 1.2vw; align-items: center; padding: .8vw 1.1vw; border-radius: .9vw; background: rgba(255, 255, 255, .045);
+  border: .12vw solid transparent; cursor: pointer; transition: background .15s, border-color .15s, transform .15s; }
+.tv-gd-row.on { background: rgba(242, 179, 61, .1); }
+.tv-gd-row.focus { border-color: var(--tv-gold); background: rgba(255, 255, 255, .1); transform: scale(1.01); }
+.tv-gd-ch { display: flex; align-items: center; gap: .7vw; font-size: 1.3vw; min-width: 0; }
+.tv-gd-ch b { font-size: 1.7vw; color: var(--tv-gold); font-variant-numeric: tabular-nums; min-width: 2.6vw; }
+.tv-gd-ch span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tv-gd-live, .tv-film-art i { font-style: normal; padding: .1vw .45vw; border-radius: .3vw; background: #d8604c; font-size: .8vw; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; }
+.tv-gd-now { min-width: 0; }
+.tv-gd-title { font-size: 1.35vw; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tv-gd-sub { font-size: 1vw; color: rgba(255, 255, 255, .55); margin-top: .2vw; }
+.tv-gd-bar { margin-top: .4vw; height: .3vw; border-radius: 1vw; background: rgba(255, 255, 255, .16); overflow: hidden; }
+.tv-gd-bar span { display: block; height: 100%; background: var(--tv-gold); }
+.tv-gd-next { font-size: 1.1vw; color: rgba(255, 255, 255, .65); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tv-gd-next b { color: rgba(255, 255, 255, .9); font-variant-numeric: tabular-nums; margin-right: .3vw; }
+.tv-gd-detail { padding: 1.6vw 1.8vw; border-radius: 1.2vw; background: rgba(255, 255, 255, .05); border: .1vw solid rgba(255, 255, 255, .08); overflow: hidden; }
+.tv-gd-kicker { font-size: .95vw; font-weight: 700; letter-spacing: .16em; text-transform: uppercase; color: var(--tv-gold); }
+.tv-gd-h { margin-top: .6vw; font-size: 2.3vw; line-height: 1.12; font-weight: 700; }
+.tv-gd-meta { margin-top: .5vw; font-size: 1.1vw; color: rgba(255, 255, 255, .65); }
+.tv-gd-desc { margin-top: .9vw; font-size: 1.25vw; line-height: 1.45; color: rgba(255, 255, 255, .85); display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; }
+.tv-gd-later { margin-top: 1.4vw; }
+.tv-gd-later ol { list-style: none; margin: .5vw 0 0; padding: 0; display: grid; gap: .35vw; font-size: 1.15vw; color: rgba(255, 255, 255, .8); }
+.tv-gd-later b { display: inline-block; width: 4.6vw; color: var(--tv-gold); font-variant-numeric: tabular-nums; }
+.tv-gd-later i { font-style: normal; color: rgba(255, 255, 255, .45); }
+.tv-gd-ok { margin-top: 1.4vw; display: inline-block; padding: .4vw 1vw; border-radius: .5vw; background: var(--tv-gold); color: #1a1300; font-size: 1.05vw; font-weight: 700; }
+.tv-gd-empty { padding: 2vw; font-size: 1.3vw; color: rgba(255, 255, 255, .6); }
+.tv-films { flex: 1; min-height: 0; display: flex; flex-direction: column; margin-top: 1.6vw; }
+.tv-films-grid { flex: 1; min-height: 0; overflow: hidden; display: grid; grid-template-columns: repeat(5, 1fr); grid-auto-rows: min-content; gap: 1.4vw; padding: .4vw; }
+.tv-film { text-align: left; color: #fff; background: none; border: 0; padding: 0; cursor: pointer; transition: transform .15s; }
+.tv-film-art { position: relative; aspect-ratio: 16 / 9; border-radius: .9vw; display: flex; align-items: flex-end; padding: .8vw; font-size: 1.25vw; font-weight: 700; line-height: 1.15;
+  border: .15vw solid transparent; box-shadow: 0 1vw 2vw -1vw rgba(0, 0, 0, .8); overflow: hidden; }
+.tv-film-art i { position: absolute; top: .6vw; right: .6vw; background: rgba(0, 0, 0, .55); }
+.tv-film.focus { transform: scale(1.05); }
+.tv-film.focus .tv-film-art { border-color: var(--tv-gold); }
+.tv-film-title { margin-top: .5vw; font-size: 1.1vw; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tv-film-meta { font-size: .95vw; color: rgba(255, 255, 255, .6); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tv-films-detail { margin-top: 1.2vw; padding: 1.2vw 1.6vw; border-radius: 1vw; background: rgba(255, 255, 255, .05); min-height: 9vw; }
+.tv-films-detail .tv-gd-desc { -webkit-line-clamp: 2; }
+.tv-film-bar { max-width: 70vw; }
+.tv-desc { max-width: 56vw; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 
 /* ---------------------------------------------------------------- Maiki Vision camera wall */
 .cam-tile { position: relative; overflow: hidden; border-radius: .75rem; background: #050a0b; aspect-ratio: 16 / 9; }

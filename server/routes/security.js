@@ -8,6 +8,7 @@ const auditchain = require("../lib/auditchain");
 const perms = require("../lib/permissions");
 const { HttpError } = require("../lib/errors");
 const V = require("../lib/validate");
+const lockdown = require("../lib/lockdown");
 
 const json = (res, status, obj) => { res.statusCode = status; res.end(JSON.stringify(obj)); };
 const IP_RE = /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)$|^[0-9a-f:]{2,39}$/i;
@@ -68,6 +69,31 @@ async function unblockIp(req, res, params, body) {
   json(res, 200, { ok: true, blocked: await threats.listBlocks() });
 }
 
+// GET /v1/security/lockdown   -> { on, until?, reason?, setBy?, setAt? }
+async function lockdownGet(req, res) {
+  if (!admin(req, res)) return;
+  json(res, 200, { lockdown: await lockdown.state(true) });
+}
+// POST /v1/security/lockdown   { on: true, minutes, reason?, signOutOthers? } | { on: false }
+// Super admins only (a property's admin cannot pause everyone else), with a fresh "Confirm it's you".
+async function lockdownSet(req, res, params, body) {
+  const auth = admin(req, res); if (!auth) return;
+  if (auth.role !== "admin" || auth.propertyId) throw new HttpError(403, "forbidden", "only a super admin can start or end a lockdown");
+  stepup.requireFresh(auth);
+  if (body.on === false) {
+    const was = await lockdown.end();
+    await repo.audit(auth.sub, "security.lockdown_ended", { wasOn: was });
+    return json(res, 200, { lockdown: await lockdown.state(true) });
+  }
+  if (body.on !== true) throw new HttpError(400, "invalid_request", "on must be true or false");
+  const minutes = Number(body.minutes);
+  const reason = V.text(body.reason, { field: "reason", max: 200 }) || "";
+  const s = await lockdown.start({ minutes, reason, by: auth.sub });
+  const signedOut = body.signOutOthers === true ? await lockdown.signOutOthers() : 0;
+  await repo.audit(auth.sub, "security.lockdown_started", { minutes, until: s.until, reason, signedOut });
+  json(res, 200, { lockdown: s, signedOut });
+}
+
 // GET /v1/security/audit-verify[?seq=N&hash=H]   Re-checks the whole hash chain of the audit trail; with seq and hash
 // (from a fingerprint email) it also checks that entry N still has that fingerprint.
 async function auditVerify(req, res) {
@@ -84,4 +110,4 @@ async function auditVerify(req, res) {
   json(res, 200, result);
 }
 
-module.exports = { overview, alertStatus, blockIp, unblockIp, auditVerify };
+module.exports = { overview, alertStatus, blockIp, unblockIp, auditVerify, lockdownGet, lockdownSet };

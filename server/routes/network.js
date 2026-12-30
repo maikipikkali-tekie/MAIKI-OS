@@ -1,3 +1,5 @@
+// Internet links (the property's ISPs): their health readings, switching to another link by hand, the history of
+// switches, and automatic failover after several bad readings in a row. Audited.
 const repo = require("../db/repository");
 const scope = require("../lib/scope");
 const { requireAuth } = require("../lib/auth");

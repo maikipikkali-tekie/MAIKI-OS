@@ -55,17 +55,24 @@ async function resolve(rawUrl) {
 const portFor = (u, service) => (u.port ? Number(u.port) : PORTS[service]);
 
 /** One request to the relay. Buffered (up to max bytes) unless pipeTo is given, then streamed with the same cap. */
-function call({ url, address, token }, service, pathAndQuery, { max = 4 * 1024 * 1024, timeout = 8000, pipeTo = null, accept = "*/*" } = {}) {
+function call({ url, address, token }, service, pathAndQuery, { max = 4 * 1024 * 1024, timeout = 8000, pipeTo = null, accept = "*/*", redirects = false, method = "GET", json = undefined } = {}) {
   return new Promise((resolve_, reject) => {
     const lib = url.protocol === "https:" ? https : http;
     const headers = { Host: url.host, "User-Agent": "Maiki-Relay/1", Accept: accept };
     if (token) headers.Authorization = "Basic " + Buffer.from(`maiki:${token}`).toString("base64");
+    const payload = json === undefined ? null : Buffer.from(JSON.stringify(json));
+    if (payload) { headers["Content-Type"] = "application/json"; headers["Content-Length"] = payload.length; }
     const req = lib.request({
-      host: address, port: portFor(url, service), path: pathAndQuery, method: "GET", headers,
+      host: address, port: portFor(url, service), path: pathAndQuery, method, headers,
       // the box on the local network usually has a self-made certificate; the address is pinned and private
       rejectUnauthorized: false, servername: net.isIP(url.hostname) ? undefined : url.hostname, timeout,
     }, (res) => {
-      if (res.statusCode >= 300 && res.statusCode < 400) { res.resume(); return reject(new Error("the relay sent a redirect")); }
+      if (res.statusCode >= 300 && res.statusCode < 400) {
+        res.resume();
+        // never followed here; a caller that asked may look at where it points (hlsFile: the same file only)
+        if (redirects) return resolve_({ status: res.statusCode, headers: res.headers, body: Buffer.alloc(0) });
+        return reject(new Error("the relay sent a redirect"));
+      }
       let size = 0;
       // streamed: no listener here (one would start the flow before the caller pipes it, and lose the start)
       if (pipeTo && res.statusCode === 200) return resolve_({ status: res.statusCode, headers: res.headers, stream: res });
@@ -76,7 +83,7 @@ function call({ url, address, token }, service, pathAndQuery, { max = 4 * 1024 *
     });
     req.on("timeout", () => req.destroy(new Error("the relay did not answer in time")));
     req.on("error", (e) => reject(new Error(e.code === "ECONNREFUSED" ? "the relay refused the connection" : e.code === "EHOSTUNREACH" || e.code === "ENETUNREACH" ? "the relay cannot be reached" : e.message)));
-    req.end();
+    req.end(payload || undefined);
   });
 }
 
@@ -118,9 +125,59 @@ async function paths(t) {
   if (r.status !== 200) throw new Error(`the relay answered ${r.status}`);
   let j; try { j = JSON.parse(r.body.toString("utf8")); } catch { throw new Error("the relay's status is not readable"); }
   const out = new Map();
-  for (const it of Array.isArray(j.items) ? j.items : []) if (it && typeof it.name === "string") out.set(it.name, { ready: !!it.ready, bytes: Number(it.bytesReceived || 0) });
+  // MediaMTX 1.23 says "online" and "inboundBytes"; older ones "ready" and "bytesReceived"
+  for (const it of Array.isArray(j.items) ? j.items : []) if (it && typeof it.name === "string") out.set(it.name, { ready: !!(it.ready ?? it.online), bytes: Number(it.inboundBytes ?? it.bytesReceived ?? 0) });
   return out;
 }
+/** One stream's status: { ready, codec, width, height } or null when the relay has no such stream. */
+async function pathStatus(t, name) {
+  if (!validPath(name)) throw new Error("bad stream path");
+  const r = await call(t, "api", `/v3/paths/get/${name}`, { accept: "application/json" });
+  if (r.status === 404) return null;
+  if (r.status === 401 || r.status === 403) throw new Error("the relay refused the password");
+  if (r.status !== 200) throw new Error(`the relay answered ${r.status}`);
+  let j; try { j = JSON.parse(r.body.toString("utf8")); } catch { throw new Error("the relay's status is not readable"); }
+  // 1.23: tracks2 [{ codec, codecProps: { width, height } }]; older: tracks ["H264"]
+  const v = (Array.isArray(j.tracks2) ? j.tracks2 : []).find((x) => x && /^(H264|H265|AV1|VP9|VP8|M-?JPEG|MPEG-4 Video)$/i.test(String(x.codec)));
+  const codec = v ? String(v.codec) : (Array.isArray(j.tracks) ? j.tracks : []).find((x) => /^(H264|H265|AV1|VP9|VP8)$/i.test(String(x))) || "";
+  const p = (v && v.codecProps) || {};
+  return { ready: !!(j.ready ?? j.online), codec: String(codec).toUpperCase(), width: Number(p.width) || null, height: Number(p.height) || null, bytes: Number(j.inboundBytes ?? j.bytesReceived ?? 0) };
+}
+
+// ------------------------------------------------------------------ streams Maiki sets up on the relay
+// Cameras added in the portal become relay paths "maiki/<camera id>", set up through the relay's API (MediaMTX keeps
+// these in memory: lib/camsync.js puts them back after a relay restart). Paths written by hand in the relay's own
+// settings file are never touched.
+const MANAGED = /^maiki\/[A-Za-z0-9_-]{1,64}$/;
+const isManaged = (name) => typeof name === "string" && MANAGED.test(name);
+async function apiJson(t, method, pathAndQuery, json) {
+  const r = await call(t, "api", pathAndQuery, { method, json, accept: "application/json" });
+  if (r.status === 401 || r.status === 403) throw new Error("the relay refused the password");
+  let j = null; try { j = JSON.parse(r.body.toString("utf8")); } catch { /* not JSON */ }
+  return { status: r.status, body: j, error: j && typeof j.error === "string" ? j.error.slice(0, 200) : "" };
+}
+/** Streams set up on the relay (its configuration, sign-ins hidden): Map(name -> conf). */
+async function configured(t) {
+  const r = await apiJson(t, "GET", "/v3/config/paths/list?itemsPerPage=1000");
+  if (r.status !== 200 || !r.body) throw new Error(`the relay answered ${r.status}`);
+  const out = new Map();
+  for (const it of Array.isArray(r.body.items) ? r.body.items : []) if (it && typeof it.name === "string") out.set(it.name, it);
+  return out;
+}
+/** Set up (or replace) one managed stream. conf: the relay's path settings. Throws Error(reason). */
+async function putPath(t, name, conf) {
+  if (!isManaged(name) && !/^maiki-test\/[A-Za-z0-9_-]{1,64}$/.test(name)) throw new Error("only Maiki's own streams are changed");
+  let r = await apiJson(t, "POST", `/v3/config/paths/replace/${name}`, conf);
+  if (r.status === 404 || (r.status === 400 && /not found/i.test(r.error))) r = await apiJson(t, "POST", `/v3/config/paths/add/${name}`, conf);
+  if (r.status !== 200) throw new Error(`the relay would not take the camera: ${r.error || r.status}`);
+}
+/** Remove one managed stream (already gone is fine). */
+async function dropPath(t, name) {
+  if (!isManaged(name) && !/^maiki-test\/[A-Za-z0-9_-]{1,64}$/.test(name)) throw new Error("only Maiki's own streams are changed");
+  const r = await apiJson(t, "DELETE", `/v3/config/paths/delete/${name}`);
+  if (r.status !== 200 && r.status !== 404 && !(r.status === 400 && /not found/i.test(r.error))) throw new Error(`the relay would not remove the camera: ${r.error || r.status}`);
+}
+
 /** Record the result of a check on the property's relay. */
 async function noteCheck(pid, ok, error = "") {
   await db.run("UPDATE site_relays SET status = ?, last_check_at = ?, last_error = ? WHERE property_id = ?", [ok ? "online" : "offline", nowIso(), String(error).slice(0, 200), pid]);
@@ -157,10 +214,6 @@ function verify(token) {
 
 const HLS_TYPES = { m3u8: "application/vnd.apple.mpegurl", ts: "video/mp2t", mp4: "video/mp4", m4s: "video/iso.segment", aac: "audio/aac", vtt: "text/vtt" };
 const typeOf = (file) => HLS_TYPES[String(file).split(".").pop().toLowerCase()] || "application/octet-stream";
-/**
- * One HLS file of a stream, ready for the browser. Playlists are rewritten so every file they name becomes another
- * signed link of the same stream (prefix + token); segments pass through as they are.
- */
 // Low-latency players ask "wait for the next part" with these; nothing else is passed on to the relay.
 const HLS_QUERY = { _HLS_msn: /^\d{1,10}$/, _HLS_part: /^\d{1,4}$/, _HLS_skip: /^(YES|v2)$/ };
 function hlsQuery(params) {
@@ -168,16 +221,38 @@ function hlsQuery(params) {
   for (const [k, re] of Object.entries(HLS_QUERY)) { const v = params && params.get(k); if (v && re.test(v)) out.push(`${k}=${v}`); }
   return out.length ? `?${out.join("&")}` : "";
 }
-async function hlsFile(t, path, file, linkFor, params = null) {
-  if (!validPath(path) || !validFile(file)) throw new Error("bad stream file");
-  const r = await call(t, "hls", `/${path}/${file}${file.endsWith(".m3u8") ? hlsQuery(params) : ""}`, { max: 16 * 1024 * 1024, timeout: 10000 });
+// MediaMTX 1.23 keeps one session per viewer: its playlists name every file as "<file>?session=<id>" and refuse a
+// file without it. The id travels inside Maiki's signed link (never from the browser's own query).
+const SESSION_RE = /^[A-Za-z0-9-]{8,64}$/;
+const validSession = (s) => typeof s === "string" && SESSION_RE.test(s);
+/**
+ * One HLS file of a stream, ready for the browser. Playlists are rewritten so every file they name becomes another
+ * signed link of the same stream (linkFor(name, session)); segments pass through as they are.
+ */
+async function hlsFile(t, path, file, linkFor, params = null, session = null) {
+  if (!validPath(path) || !validFile(file) || (session != null && !validSession(session))) throw new Error("bad stream file");
+  const query = (extra) => {
+    const q = [...(session ? [`session=${session}`] : []), ...(extra ? [extra] : []), ...(file.endsWith(".m3u8") ? [hlsQuery(params).slice(1)] : [])].filter(Boolean);
+    return q.length ? `?${q.join("&")}` : "";
+  };
+  const opts = { max: 16 * 1024 * 1024, timeout: 10000, redirects: true };
+  let r = await call(t, "hls", `/${path}/${file}${query()}`, opts);
+  // MediaMTX 1.23 first answers a new viewer with a redirect to the same playlist plus "cookieCheck=1": follow that
+  // one, once. Any other redirect (another file, another host) is refused.
+  if (r.status >= 300 && r.status < 400) {
+    const loc = String(r.headers.location || "");
+    const m = loc.match(/^\/([^?#]+)\?cookieCheck=1$/);
+    if (!m || m[1] !== `${path}/${file}`) throw new Error("the relay sent a redirect");
+    r = await call(t, "hls", `/${path}/${file}${query("cookieCheck=1")}`, { ...opts, redirects: false });
+  }
   if (r.status === 404) return { status: 404 };
   if (r.status !== 200) throw new Error(`the relay answered ${r.status}`);
   if (!file.endsWith(".m3u8")) return { status: 200, type: typeOf(file), body: r.body };
   const rewrite = (uri) => {
-    const name = String(uri).split("?")[0];
+    const [name, q = ""] = String(uri).split("?");
     if (/^[a-z]+:|^\/|\.\./i.test(name) || !validFile(name)) return null; // only plain files of this stream
-    return linkFor(name);
+    const s = new URLSearchParams(q).get("session");
+    return linkFor(name, validSession(s) ? s : session);
   };
   const out = r.body.toString("utf8").split(/\r?\n/).map((line) => {
     if (!line || line.startsWith("#")) return line.replace(/URI="([^"]+)"/g, (all, u) => { const l = rewrite(u); return l ? `URI="${l}"` : 'URI=""'; });
@@ -221,4 +296,4 @@ async function checkReport(pid, ts, signature, rawBody) {
   return null;
 }
 
-module.exports = { PORTS, hlsQuery, resolve, validPath, validFile, call, row, target, simulated, save, remove, shape, paths, noteCheck, recordings, sign, verify, hlsFile, streamClip, checkReport, typeOf };
+module.exports = { PORTS, hlsQuery, validSession, resolve, validPath, validFile, call, row, target, simulated, save, remove, shape, paths, pathStatus, isManaged, configured, putPath, dropPath, noteCheck, recordings, sign, verify, hlsFile, streamClip, checkReport, typeOf };

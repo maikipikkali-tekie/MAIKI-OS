@@ -196,6 +196,25 @@ async function raise(kind, { ip = null, actorId = null, detail = {}, severity } 
   return { id: alertId, repeated: false };
 }
 
+// Risk-based re-check: a flagged sign-in (a success after repeated failures, a privileged sign-in from an unknown
+// device and address) means the session may be someone else's. From now on every change from the account needs the
+// password and the authenticator code again (lib/auth.js answers 428 step_up_required; the apps ask "Confirm it's you").
+// Reading still works, so the real person is never locked out. Audited; the person is told in their inbox.
+async function requireRecheck(actorId, why, ip) {
+  if (!actorId) return;
+  try {
+    const u = await db.get("SELECT id, role, property_id FROM users WHERE id = ?", [actorId]);
+    if (!u || u.role === "guest") return;
+    const at = new Date();
+    await db.run("UPDATE users SET verify_after = ? WHERE id = ?", [at.toISOString(), u.id]);
+    require("./userstate").set(u.id, { verifyAfter: at.getTime() });
+    await require("../db/repository").audit("system", "auth.recheck_required", { userId: u.id, reason: why, ip: ip || null });
+    // the detectors run before the request has a property scope: write the notice as the system (row-level security)
+    await require("./tenant").system(() => require("./inbox").add([u.id], { propertyId: u.property_id, kind: "security", title: "Unusual sign-in: confirm it's you",
+      body: "We noticed an unusual sign-in on your account, so changes need your password (and authenticator code) again. If it was not you, change your password now and tell your admin." }));
+  } catch (e) { console.error("[threat] recheck:", e.message); }
+}
+
 async function autoBlock(ip, why) {
   if (!ip || NEVER_BLOCK.has(ip) || exempt(ip) || isBlocked(ip)) return;
   if (await block(ip, { reason: why, minutes: T.blockMinutes, auto: true })) {
@@ -248,6 +267,7 @@ async function observe(e) {
       const onAcct = peek(`fail:acct:${who}`, T.failAfterLogin.win).length;
       if (Math.max(fromIp, onAcct) >= T.failAfterLogin.n) {
         await raise("suspicious_login", { ip, actorId: who, detail: { failuresBefore: Math.max(fromIp, onAcct) } });
+        await requireRecheck(who, "suspicious_login", ip);
       }
       if (PRIVILEGED.has(e.actorRole)) {
         const prev = await db.all(
@@ -256,7 +276,10 @@ async function observe(e) {
         if (earlier.length) {
           const knownIp = !ip || earlier.some((r) => r.ip === ip);
           const knownDevice = !e.deviceId || earlier.some((r) => r.device_id === e.deviceId);
-          if (!knownIp && !knownDevice) await raise("new_device_privileged", { ip, actorId: who, detail: { role: e.actorRole, device: e.device || null } });
+          if (!knownIp && !knownDevice) {
+            await raise("new_device_privileged", { ip, actorId: who, detail: { role: e.actorRole, device: e.device || null } });
+            await requireRecheck(who, "new_device_privileged", ip);
+          }
         }
         if (e.actorRole === "admin" && eatHour() < 5) await raise("off_hours_admin", { ip, actorId: who, detail: { hourEAT: eatHour() } });
       }

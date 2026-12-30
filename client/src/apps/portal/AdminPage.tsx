@@ -1,3 +1,5 @@
+// Admin: for a property admin, the property's details, tickets and people; for the super admin, every property,
+// its tickets, people, alerts and oversight.
 import { type ReactNode } from "react";
 import { BellRing, DatabaseBackup, ScrollText, Timer } from "lucide-react";
 import { errText, get, post } from "../../api/client";

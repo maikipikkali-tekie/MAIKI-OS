@@ -1,3 +1,5 @@
+// Shared React hooks: the page address, loading data (and reloading it on live updates or when the tab comes
+// back), the clock, and settings remembered in this browser.
 import { useCallback, useEffect, useRef, useState, type DependencyList } from "react";
 import { getToken, post, setToken, SIGNED_OUT_EVENT, isApiError } from "../api/client";
 import { useLive, type LiveFilter } from "../lib/live";

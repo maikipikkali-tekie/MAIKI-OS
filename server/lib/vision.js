@@ -392,6 +392,8 @@ async function relayHealth(pid, cams, now = Date.now()) {
   try {
     t = await relay.target(pid);
     if (!t) throw new Error("no site relay is set for this property");
+    // cameras connected in the portal: put back what the relay lost (a restart) before reading the streams
+    try { await require("./camsync").reconcile(pid, t); } catch { /* the relay's status below says what is wrong */ }
     list = await relay.paths(t);
     await relay.noteCheck(pid, true);
   } catch (e) {
@@ -402,7 +404,10 @@ async function relayHealth(pid, cams, now = Date.now()) {
   const staleMin = Number(process.env.MAIKI_RECORDING_STALE_MIN || 10);
   for (const c of onRelay) {
     const p = list.get(c.stream_path);
-    await noteHealth(c, !!(p && p.ready), p ? "the camera's stream is not running on the site relay" : "the site relay has no stream with this camera's path", now);
+    await noteHealth(c, !!(p && p.ready), p ? "the camera's stream is not running on the site relay (check the camera is on, and its address, user and password)" : "the site relay has no stream with this camera's path", now);
+    if (p && p.ready && c.brand && !c.codec) { // what the camera sends, once: shown on the camera and used for warnings
+      try { const st = await relay.pathStatus(t, c.stream_path); if (st && st.codec) await db.run("UPDATE cameras SET codec = ?, video_size = ? WHERE id = ?", [st.codec, st.width && st.height ? `${st.width}x${st.height}` : "", c.id]); } catch { /* next time */ }
+    }
     if (!p || !p.ready || c.recording !== "continuous") continue;
     let spans; try { spans = await relay.recordings(t, c.stream_path, now - HOUR, now); } catch { continue; }
     const lastEnd = spans.reduce((m, s) => Math.max(m, s.start + s.secs * 1000), 0);

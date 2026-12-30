@@ -5,6 +5,10 @@ support ticketing, sign-in with MFA, SMS/WhatsApp alerts, payments and network).
 
 New here? Read **START-HERE.md**. It gets you running in a few minutes.
 
+Putting it on a server: **[INSTALL.md](INSTALL.md)** (install), **[SETUP.md](SETUP.md)** (first admin, properties, people),
+**[CHECKLIST.md](CHECKLIST.md)** (tick-box go-live steps) and **[MIGRATION.md](MIGRATION.md)** (moving to the system server).
+Finding your way in the code: **[CODE-MAP.md](CODE-MAP.md)**.
+
 ## Monorepo layout (npm workspaces)
 | Folder | What | Tech |
 |---|---|---|
@@ -24,12 +28,12 @@ them and the API from one port, under a strict content-security policy.
 | `npm run build` | type-check, then build the web apps into `client/dist` |
 | `npm run typecheck -w client` | type-check the web apps only |
 | `npm start` | build, then run the server like production on http://localhost:4000 |
-| `npm test` | 2077 API checks in 44 suites (SQLite) |
+| `npm test` | 2256 API checks in 48 suites (SQLite) |
 | `npm run test:readiness -w server` | schema parity between the two databases, the security gates (settings preflight, live HTTPS and header check), backup health and the backup scripts, PostgreSQL rehearsal, restore and load checks, and the load-test tooling (see `docs/phase-15.md`) |
 | `npm run loadtest -w server -- --base <url>` | the pilot's peak against a running server: 300 live connections, 40 requests a second, with seven PASS/FAIL targets (see `docs/phase-15.md`) |
 | `node server/scripts/nova-sim.js` | a stand-in TBB NOVA feed with 20 faults, for rehearsing Energy before the real feed (see `docs/commissioning.md`) |
 | `npm run test:pg` | the same on PostgreSQL (see `server/README.md`) |
-| `npm run browsers` then `npm run test:ui` | install Chromium once, then 295 browser checks against the built apps |
+| `npm run browsers` then `npm run test:ui` | install Chromium once, then 309 browser checks against the built apps |
 | `npm run test:e2e` | 70 checks over 7 end-to-end journeys, several people each in their own browser (guest report to rating, checkout with a balance, strict turnover, property isolation, permissions, authenticator, recovery and emailed codes, password guessing) |
 | `npm run deps:latest` | bump every dependency to its newest release and reinstall |
 

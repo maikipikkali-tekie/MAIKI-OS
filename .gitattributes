@@ -1,0 +1,2 @@
+# Left out of the server package (git archive): demo videos and pictures for development and tests only
+server/media export-ignore

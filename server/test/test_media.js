@@ -177,6 +177,7 @@ let srv;
   T("...and that upload is gone", (await call("POST", `/v1/media/uploads/${r.j.uploadId}/finish`, { propertyId: "prop_kilimani" }, mgr)).s === 404);
   r = await call("POST", `${K}/media/uploads`, { name: "Later.mp4", size: 100 }, mgr);
   T("an upload can be cancelled", (await call("POST", `/v1/media/uploads/${r.j.uploadId}/cancel`, { propertyId: "prop_kilimani" }, mgr)).s === 200);
+  T("...and the cancel is in the audit trail", ((await call("GET", "/v1/audit-log?action=media.upload_cancelled", null, sup)).j.entries || []).some((e) => JSON.stringify(e).includes(r.j.uploadId)));
   r = await call("POST", `/v1/media/items/${promo.id}`, { title: "Rooftop bar: happy hour", rating: "18" }, mgr);
   T("the manager renames it and sets its rating", r.s === 200 && r.j.item.title === "Rooftop bar: happy hour" && r.j.item.rating === "18");
   T("a picture cannot become a film", (await call("POST", `/v1/media/items/${promo.id}`, { kind: "film" }, mgr)).s === 400);

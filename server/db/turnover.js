@@ -1,3 +1,5 @@
+// Turnover: who can clean, spreading new cleaning work across the cleaners on shift (without starting their clock
+// for them), and the inspection check after a clean.
 const db = require("./connection");
 const repo = require("./repository");
 const { can } = require("../lib/permissions");

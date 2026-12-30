@@ -93,7 +93,9 @@ async function listNotifications(req, res, params) {
 async function runNotifications(req, res) {
   const auth = requireAuth(req, res); if (!auth) return;
   if (!perms.requirePerm(auth, res, "alerts.manage")) return;
-  res.end(JSON.stringify(await notify.deliverDue({})));
+  const out = await notify.deliverDue({});
+  await repo.audit(auth.sub, "alerts.run_now", { result: out && typeof out === "object" ? Object.fromEntries(Object.entries(out).filter(([, v]) => typeof v === "number")) : null });
+  res.end(JSON.stringify(out));
 }
 // GET /v1/admin/backups   are the backups healthy? (super admin only)
 async function backups(req, res) {

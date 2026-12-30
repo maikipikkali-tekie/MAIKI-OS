@@ -8,9 +8,9 @@ Run commands from the repository root (see the root README). From this folder:
 ```
 npm start          # API on http://localhost:4000 (and the built web apps, if client/dist exists)
 npm run dev        # API in demo mode with sample tickets
-npm test           # 2077 API checks on throwaway databases (SQLite)
+npm test           # 2256 API checks on throwaway databases (SQLite)
 npm run test:pg    # the same checks on a real PostgreSQL server
-npm run test:ui    # 295 browser checks (build the client first; needs Playwright + Chromium)
+npm run test:ui    # 309 browser checks (build the client first; needs Playwright + Chromium)
 npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (build the client first)
 ```
 `MAIKI_DEV_LOGIN=1` lets anyone sign in with just a user ID. Demos and tests only, never on a real server.
@@ -68,6 +68,8 @@ npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (b
 | `MAIKI_MEDIA_DIR` | the media root: each property's films, shows and adverts are in `<root>/<property id>` (or the folder chosen in TV settings) | `server/media` |
 | `MAIKI_MEDIA_MAX_MB` / `MAIKI_MEDIA_UPLOAD_RATE` | largest upload (sent in 8 MB chunks) / uploads started per person per minute | 2048 / 20 |
 | `MAIKI_PROPERTY_MEDIA_GB` | total space for uploaded videos and pictures per property, uploads under way included (409 `upload_quota_full`, audited `media.quota_full`); files found by scanning the media folder don't count | 100 |
+| `MAIKI_DISK_RESERVE_MB` | space that must stay free on the server's disk for the database: an upload that would eat into it is refused (507 `insufficient_storage`, audited `media.disk_full`), checked at the start and for every piece (`lib/diskguard.js`) | 2048 |
+| `MAIKI_DISK_ALERTS` / `MAIKI_DISK_SWEEP_MS` | inbox alert to the super admins when the disk is nearly full (90%, or under 1.5 times the reserve free) or full, at most once a day: on in production, `1` anywhere, `0` off / how often it is checked | production / 600000 |
 | `MAIKI_ISP_READING_DAYS` | how long internet readings are kept (at least 31; a report covers up to a year) | 400 |
 | `MAIKI_NET_BOX_WINDOW_S` | a second network box reporting with the same password within this many seconds of the known one is refused | 900 |
 | `MAIKI_MEDIA_RATE` | requests per minute per address for video files, upload chunks, camera pictures and the TV player (kept apart from the API limit) | 6000 |
@@ -225,6 +227,11 @@ npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (b
   network address, a readable device name ("Chrome on Windows (computer)"), the raw browser string and the per-browser device ID
   the web apps send (`X-Maiki-Device`, a hint, not proof). The request context is carried by `lib/reqctx.js`, so `repo.audit()`
   stamps it everywhere. `X-Forwarded-For` is only believed from a proxy on this machine, or from one on the private network with `MAIKI_TRUST_PROXY=1` (never from a public address).
+- **Every button is audited**: `test/test_audit_coverage.js` reads `server.js` and follows each of the write routes (POST, PUT, PATCH,
+  DELETE) into its handler, the helpers it calls and the modules it requires; it fails if one never reaches `audit(`. Seven routes
+  are exempt on purpose, each with its reason (token refresh, a TV asking for its next pairing or play report, upload chunks, marking
+  the inbox read, the live-ticket stream). Guest TV remote presses are audited once per stay and kind every 10 minutes
+  (`guest.tv_command`), not every press.
   `GET /v1/audit-log?limit=&actor=&action=&q=&since=&until=` (admins only, up to 500). Demo sign-ins and attempts on a
   locked account are audited too.
 - **Room states**: occupied, booked (a vacant room with an expected arrival, `rooms.arrival_at`), vacant, cleaning, maintenance.
@@ -273,6 +280,20 @@ npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (b
   `auth.step_up`) and retries. Protective actions (blocking, signing someone out) stay one click. Permission checks come first: no permission
   is still 403. **Demo sign-ins** (`MAIKI_DEV_LOGIN=1`, token `amr: ["dev"]`) count as fresh, because there is no password to ask for; that
   mode is for demos and tests only.
+- **Risk-based re-check** (`lib/threats.js` `requireRecheck`, migration 056): when the detectors flag a sign-in (`suspicious_login`: a success
+  right after repeated failures; `new_device_privileged`: a privileged sign-in from an unknown device and address), `users.verify_after` is set.
+  From then on every change (enforced at the first database write of any POST outside `/v1/auth/`, so a missing permission still answers
+  403/404 first) from a session whose last proof is older answers **428** `step_up_required`
+  ("we noticed an unusual sign-in"), including the flagged session itself and every session opened before it. Reading and signing out still
+  work, so the real person is never locked out; one **Confirm it's you** (password + authenticator code) clears it. Audited
+  `auth.recheck_required`; the person gets an inbox notice. Demo sign-ins are exempt, as for step-up.
+- **Lockdown** (`lib/lockdown.js`, migration 057): `POST /v1/security/lockdown {on: true, minutes 5-1440, reason?, signOutOthers?}` / `{on: false}`
+  (super admins only, step-up; audited `security.lockdown_started` / `security.lockdown_ended`), shown on the security page. While it is on,
+  every sign-in (password, demo, authenticator code, set-up, recovery) except a super admin's answers **503** `lockdown`, decided before the
+  password is checked; refused attempts are audited `auth.lockdown_refused` and never count as failed passwords, so they cannot be used to lock
+  accounts or get addresses blocked. This machine (loopback) is never locked out; guests' room pages keep working. It ends by itself.
+- **Disk guard** (`lib/diskguard.js`): a full disk stops PostgreSQL and every sign-in fails. Uploads keep `MAIKI_DISK_RESERVE_MB` free, the super
+  admins are warned before it fills, and half-finished upload files left by a restart are deleted after 2 minutes.
 - **Password storage** (`lib/secrets.js`): scrypt N=2^15, r=8, p=3 (OWASP), at most three at a time. Hashes made with weaker settings still
   work and are replaced at that person's next sign-in. Unknown and switched-off IDs take as long and lock with the same answers as real ones
   (the count for unknown IDs is in memory). Wrong tries are counted in one SQL statement, so parallel guesses cannot share a count.
@@ -380,8 +401,11 @@ npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (b
   `vision.view` and `vision.events` (manager), `vision.setup` (admins: cameras, settings and the viewing log; adding or changing anything needs a fresh sign-in).
 - **Site relay, live video, recordings, TV next parts** (`lib/relay.js`, migration `049_vision_media_relay`, guide [docs/cctv-tv-enable.md](../docs/cctv-tv-enable.md)):
   one MediaMTX box per property ([deploy/mediamtx.yml](../deploy/mediamtx.yml)) takes the camera streams and IPTV channels in, records the
-  cameras and serves HLS, playback and status. Only the server talks to it (private address only, resolved once, no redirects, Basic sign-in
-  with the relay password stored sealed). Browsers and TVs get signed links (`/v1/vision/stream/…`, `/v1/vision/clip/…`, `/v1/tv/live/…`;
+  cameras and serves HLS, playback and status. Only the server talks to it (private address only, resolved once, no redirects except
+  MediaMTX 1.23's "cookieCheck" to the same playlist, followed once; Basic sign-in with the relay password stored sealed). MediaMTX 1.23's
+  per-viewer `session` id travels inside the signed link, never from the browser's query; status reads `online`/`inboundBytes` or the older
+  `ready`/`bytesReceived`. When the server itself is on the property network, [deploy/relay-setup.sh](../deploy/relay-setup.sh) runs the relay
+  and its reporter next to the app (`docker compose --profile relay`, address `http://relay`, with a recorded test picture `cam-test`). Browsers and TVs get signed links (`/v1/vision/stream/…`, `/v1/vision/clip/…`, `/v1/tv/live/…`;
   live 30 min and re-checked on every playlist refresh, segments 3 min, recordings 15 min); playlists are rewritten so they only ever name
   files of that one stream. Routes: `GET /v1/vision/cameras/:id/live|recordings?day=|playback?start=&secs=|frame?at=`,
   `GET /v1/vision/events/:id/clip` (and `/clip/frame?at=`; also for anyone who may see the event's ticket, e.g. a dispatched technician),
@@ -393,6 +417,18 @@ npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (b
   and what is open now, reset on a new stay; `GET|POST /v1/guest/media/tv` lets the guest's phone send channel/next/prev/volume/mute to
   the TVs in their own room only (60 a minute), which wait on `GET /v1/tv/commands?after=&wait=25`; a channel with `livePath` plays the
   relay stream (`GET /v1/tv/channels/:id/live`), simulated on a development machine with no relay. All of it is off with `MAIKI_MODULES_OFF`.
+- **Connecting IP cameras** (`lib/camprofiles.js`, `lib/rtsp.js`, `lib/camsync.js`, migration `054_camera_connection`, guide
+  [docs/connecting-cameras.md](../docs/connecting-cameras.md)): a camera is added by make (Hikvision, Dahua, Uniview, Axis, Hanwha, Reolink,
+  TP-Link, EZVIZ, UniFi Protect, Other), IP address, camera or NVR channel, main/sub stream and a viewer account; Maiki builds the maker's
+  RTSP address (and still-picture address where there is one). `POST /v1/properties/:pid/vision/cameras/probe` asks the camera itself
+  (RTSP DESCRIBE only, Digest or Basic, private addresses, 64 KB / 5 s; tries a make's model variants in turn, stops at once on a refused
+  password so accounts are not locked) for exact reasons and the codec, then has the relay open it on a temporary `maiki-test/…` stream for
+  the codec and picture size (always removed). Saving makes the relay stream `maiki/<camera id>` through the relay's API (source with the
+  sign-in, TCP, recording on unless off, deleted after the camera's keep-days); every health check puts back what the relay lost, corrects
+  what differs (durations compared as time: the relay writes `336h` as `14d`), never resends a stream that is right (that restarts it), and
+  removes streams of removed cameras; hand-written relay paths are never touched and `maiki/` names cannot be typed. Passwords and UniFi
+  share codes are sealed and never returned; a saved password is only tried on the camera's own address. `GET …/vision/brands` lists the
+  makes for the form. H.265 is warned about, Motion JPEG refused.
 
 ## Deploying
 See [`DEPLOY.md`](../DEPLOY.md): one Docker image (`Dockerfile`), Caddy for HTTPS and managed PostgreSQL (`deploy/`).
@@ -414,6 +450,6 @@ The pg driver path (`pg` package, TLS, SCRAM) is the one thing I could not run h
 - The sign-in token is kept in the tab's `sessionStorage` (gone when the tab closes), not in an HttpOnly cookie; the strict content policy is what keeps scripts away from it.
 - Offline mode (technician app, and Start / Done on the Cleaning page) keeps actions and photos on the device (IndexedDB) and sends them when the signal is back. Each carries an `Idempotency-Key`, so an action whose reply was lost is answered, not done twice. If someone else changed the ticket or room meanwhile, the server may refuse it and the app offers Retry or Discard. Only the technician app opens with no signal; the portal's Cleaning page works offline while it stays open. There is no full offline copy of the database. See `docs/phase-15.md`.
 - A property that loses internet cannot reach the central service desk until the link returns (local work continues). Edge-to-cloud sync is not built.
-- CCTV events from the box need something on site to raise them (the cameras' or NVR's alarms, or a detector) posting to the reporter; Maiki does not analyse video itself. Live video and recordings are tested against a stand-in relay, not yet a real MediaMTX box and cameras.
+- CCTV events from the box need something on site to raise them (the cameras' or NVR's alarms, or a detector) posting to the reporter; Maiki does not analyse video itself. Live video, recordings and clips are tested against a stand-in relay and were checked against a real MediaMTX 1.23 with a test picture on the pilot server; camera connections against stand-in Hikvision/Dahua/Reolink/UniFi cameras and MediaMTX's own RTSP server, not yet against each make's real hardware or an IPTV provider.
 - Energy readings are simulated; no inverter or meter protocol (Modbus, SunSpec, vendor clouds) is connected yet, and load and room switching changes Maiki's records only, not real relays.
 - Not built: on-call rotations and business-hours deadlines, per-tenant encryption keys, data-retention purge, payment webhook source verification beyond the HMAC already there, listing/inviting users (accounts are seeded).

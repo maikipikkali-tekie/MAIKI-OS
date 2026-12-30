@@ -14,12 +14,14 @@ export function StepUpDialog() {
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [unusual, setUnusual] = useState(false); // asked because the threat detectors flagged a sign-in on this account
   const resolver = useRef<((ok: boolean) => void) | null>(null);
 
   useEffect(() => {
-    setStepUpHandler(() => new Promise<boolean>((resolve) => {
+    setStepUpHandler((reason) => new Promise<boolean>((resolve) => {
       resolver.current?.(false); // only one prompt at a time
       resolver.current = resolve;
+      setUnusual(/unusual sign-in/i.test(reason || ""));
       setPassword(""); setCode(""); setError(null); setNeedCode(false); setOpen(true);
     }));
     return () => setStepUpHandler(null);
@@ -51,7 +53,7 @@ export function StepUpDialog() {
           <ShieldCheck className="size-5 text-aqua" aria-hidden />
           <b id="stepup-title">Confirm it's you</b>
         </div>
-        <p className="mb-4 text-[13px] text-mute">This is a sensitive change. Enter your password{needCode ? " and the code from your authenticator app" : ""} to continue.</p>
+        <p className="stepup-why mb-4 text-[13px] text-mute">{unusual ? "We noticed an unusual sign-in on your account, so changes need proof it's you. " : "This is a sensitive change. "}Enter your password{needCode ? " and the code from your authenticator app" : ""} to continue.</p>
         <Label htmlFor="stepup-pw">Password</Label>
         <PasswordInput id="stepup-pw" autoComplete="current-password" autoFocus value={password} onChange={(e) => setPassword(e.target.value)} required />
         {needCode && (

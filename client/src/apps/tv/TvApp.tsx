@@ -3,18 +3,27 @@
 // channel from then on, in step with every other screen on that channel (the running order follows the clock).
 //
 // Remote: ▲ ▼ (or Channel +/−, Page Up/Down) change channel, digits jump to a channel, OK turns the sound on, G (or Info)
-// opens the guide, Back / Esc closes it. Lobby and restaurant screens stay on the channel staff chose.
+// opens the guide for every channel (TvMenu.tsx), F the films on demand, Back / Esc closes it. Lobby and restaurant
+// screens stay on the channel staff chose.
+// Films on demand (room TVs, when the property offers them): a film starts from the beginning, or where this stay
+// left it. OK pauses, ◀ ▶ jump 30 seconds, Back returns to the channel. A new stay forgets where the last guest was.
 // A room TV is also run from the guest's phone (the guest page's "Your TV" card): it waits for commands and carries
 // them out. A new stay in the room starts the TV fresh (its own channel, full volume, the welcome with the new name).
 // Live channels (IPTV) play the site relay's stream; on a development machine they are simulated by the channel's
 // own running order, marked LIVE.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { TvEntry, TvSchedule, TvState } from "../../api/types";
+import type { TvEntry, TvFilm, TvGuideFeed, TvSchedule, TvState } from "../../api/types";
 import { progressOf } from "../../components/cinema";
 import { HlsVideo } from "../../components/livevideo";
+import { TvMenu, metaLine, type MenuTab } from "./TvMenu";
 
 const KEY = "maiki.tv.key";
 const SOUND = "maiki.tv.sound";
+const RESUME = "maiki.tv.resume"; // { stay, at: { mediaId: seconds } }: where this stay stopped each film
+const readResume = (stay: string | null): Record<string, number> => {
+  try { const r = JSON.parse(localStorage.getItem(RESUME) || "{}"); return r && r.stay === stay && r.at && typeof r.at === "object" ? r.at : {}; } catch { return {}; }
+};
+const writeResume = (stay: string | null, at: Record<string, number>) => { try { localStorage.setItem(RESUME, JSON.stringify({ stay, at })); } catch { /* storage blocked */ } };
 const STATE_MS = 15_000;
 const pad = (n: number) => String(n).padStart(2, "0");
 const hhmm = (ms: number) => { const d = new Date(ms + 3 * 3600000); return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`; };
@@ -86,7 +95,16 @@ function Player({ screenKey, onUnpaired }: { screenKey: string; onUnpaired: () =
   const [sched, setSched] = useState<TvSchedule | null>(null);
   const [offset, setOffset] = useState(0); // server clock minus ours
   const [now, setNow] = useState(Date.now());
-  const [guide, setGuide] = useState(false);
+  const [menu, setMenu] = useState<MenuTab | null>(null);
+  const [guideFeed, setGuideFeed] = useState<TvGuideFeed | null>(null);
+  const [films, setFilms] = useState<TvFilm[] | null>(null);
+  const [film, setFilm] = useState<{ item: TvFilm; from: number } | null>(null);
+  const [filmPaused, setFilmPaused] = useState(false);
+  const [filmPos, setFilmPos] = useState(0);
+  const [filmBanner, setFilmBanner] = useState(0);
+  const filmVideo = useRef<HTMLVideoElement>(null);
+  const menuOpen = useRef(false);
+  menuOpen.current = menu !== null;
   const [banner, setBanner] = useState(0); // show the channel / programme banner until this time
   const [welcome, setWelcome] = useState(true);
   const [sound, setSound] = useState(() => { try { return localStorage.getItem(SOUND) === "1"; } catch { return false; } });
@@ -116,7 +134,7 @@ function Player({ screenKey, onUnpaired }: { screenKey: string; onUnpaired: () =
         setOffset(Date.parse(s.serverTime) - Date.now());
         setState((old) => (old && old.version === s.version ? old : s));
         // a new guest (or the guest left): back to the TV's own channel and volume, and greet whoever is in now
-        if (stayMark.current !== undefined && s.stay !== stayMark.current) { manual.current = false; pushed.current = s.channelId; setChannelId(s.channelId); setVolume(100); setWelcome(!!s.stay); setBanner(Date.now() + 6000); }
+        if (stayMark.current !== undefined && s.stay !== stayMark.current) { manual.current = false; pushed.current = s.channelId; setChannelId(s.channelId); setVolume(100); setWelcome(!!s.stay); setBanner(Date.now() + 6000); setFilm(null); setMenu(null); writeResume(s.stay, {}); }
         stayMark.current = s.stay;
         // staff pushed a channel (or this is the first load): follow it
         if (s.channelId !== pushed.current) { pushed.current = s.channelId; manual.current = false; setChannelId(s.channelId); setBanner(Date.now() + 6000); }
@@ -154,9 +172,11 @@ function Player({ screenKey, onUnpaired }: { screenKey: string; onUnpaired: () =
   const curKey = cur ? `${cur.mediaId}@${cur.start}` : "";
 
   // start each entry at the right point in time
+  const filmOn = !!film;
   useEffect(() => {
     setFailed(null);
-    playingTitle.current = cur ? cur.title : "";
+    playingTitle.current = film ? `On demand: ${film.item.title}` : cur ? cur.title : "";
+    if (filmOn) { video.current?.pause(); return; }
     if (!cur) return;
     setBanner(Date.now() + (cur.kind === "ad" ? 0 : 6000));
     if (cur.kind === "ad" && cur.campaignId && plays.current.length < 500) plays.current.push({ campaignId: cur.campaignId, at: new Date().toISOString() });
@@ -170,9 +190,45 @@ function Player({ screenKey, onUnpaired }: { screenKey: string; onUnpaired: () =
     if (v.readyState >= 1) play(); else v.addEventListener("loadedmetadata", play, { once: true });
     return () => v.removeEventListener("loadedmetadata", play);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [curKey]);
+  }, [curKey, filmOn]);
   useEffect(() => { if (video.current) video.current.muted = !sound; }, [sound]);
-  useEffect(() => { for (const v of document.querySelectorAll<HTMLVideoElement>(".tv-root video")) v.volume = volume / 100; }, [volume, curKey, live]);
+  useEffect(() => { for (const v of document.querySelectorAll<HTMLVideoElement>(".tv-root video")) v.volume = volume / 100; }, [volume, curKey, live, film]);
+  useEffect(() => { if (filmVideo.current) filmVideo.current.muted = !sound; }, [sound, film]);
+
+  // films on demand: the list when the menu needs it, playing, pausing, and where each one stopped
+  const onDemand = !!state?.onDemand;
+  const loadFilms = useCallback(async () => {
+    try { const r = await tv<{ films: TvFilm[] }>("GET", "/v1/tv/films", undefined, screenKey); setFilms(r.films); return r.films; } catch (e) { fail(e); setFilms([]); return [] as TvFilm[]; }
+  }, [screenKey, fail]);
+  useEffect(() => { if (menu === "films" && onDemand) loadFilms(); }, [menu, onDemand, loadFilms]);
+  useEffect(() => { if (!onDemand) { setFilm(null); setFilms(null); } }, [onDemand]);
+  const saveSpot = useCallback((done = false) => {
+    const v = filmVideo.current; if (!film || !v) return;
+    const at = readResume(stayMark.current ?? null);
+    if (done || (v.duration && v.currentTime > v.duration - 120)) delete at[film.item.id]; else if (v.currentTime > 30) at[film.item.id] = Math.floor(v.currentTime);
+    writeResume(stayMark.current ?? null, at);
+  }, [film]);
+  const startFilm = useCallback((f: TvFilm) => {
+    const from = readResume(stayMark.current ?? null)[f.id] || 0;
+    setFilm({ item: f, from }); setFilmPaused(false); setFilmPos(from); setFilmBanner(Date.now() + 6000); setMenu(null); setWelcome(false); setSound(true);
+  }, []);
+  const stopFilm = useCallback((done = false) => { saveSpot(done); setFilm(null); setFilmPaused(false); setBanner(Date.now() + 6000); }, [saveSpot]);
+  const pauseFilm = useCallback((pause: boolean) => {
+    const v = filmVideo.current; if (!v) return;
+    if (pause) { v.pause(); saveSpot(); } else v.play().catch(() => { v.muted = true; v.play().catch(() => {}); });
+    setFilmPaused(pause); setFilmBanner(Date.now() + 6000);
+  }, [saveSpot]);
+  const seekFilm = useCallback((d: number) => { const v = filmVideo.current; if (v) { v.currentTime = Math.max(0, Math.min((v.duration || 1e9) - 1, v.currentTime + d)); setFilmBanner(Date.now() + 4000); } }, []);
+  useEffect(() => { if (!film) return; const id = window.setInterval(() => saveSpot(), 10_000); return () => clearInterval(id); }, [film, saveSpot]);
+  // the menu's guide: every channel, now and next, kept fresh while it is open
+  useEffect(() => {
+    if (menu !== "guide") return;
+    let alive = true;
+    const load = () => tv<TvGuideFeed>("GET", "/v1/tv/guide", undefined, screenKey).then((g) => { if (alive) setGuideFeed(g); }).catch(fail);
+    load();
+    const id = window.setInterval(load, 60_000);
+    return () => { alive = false; clearInterval(id); };
+  }, [menu, screenKey, fail]);
 
   // advert plays, sent in batches
   useEffect(() => {
@@ -186,22 +242,26 @@ function Player({ screenKey, onUnpaired }: { screenKey: string; onUnpaired: () =
 
   // remote control
   const channels = useMemo(() => state?.channels || [], [state]);
-  const tune = useCallback((cid: string) => { manual.current = true; setChannelId(cid); setBanner(Date.now() + 6000); setWelcome(false); }, []);
+  const tune = useCallback((cid: string) => { manual.current = true; setChannelId(cid); setBanner(Date.now() + 6000); setWelcome(false); setMenu(null); setFilm((f) => { if (f) saveSpot(); return null; }); }, [saveSpot]);
   const step = useCallback((d: number) => {
     if (!state?.canSwitch || channels.length < 2) return;
     const i = Math.max(0, channels.findIndex((c) => c.id === channelId));
     tune(channels[(i + d + channels.length) % channels.length].id);
   }, [state, channels, channelId, tune]);
   // the guest's phone: wait for commands (long poll); the first ask only learns where the queue is
-  const remote = useRef({ step, tune, channels, canSwitch: !!state?.canSwitch });
-  remote.current = { step, tune, channels, canSwitch: !!state?.canSwitch };
+  const remote = useRef({ step, tune, channels, canSwitch: !!state?.canSwitch, startFilm, stopFilm, pauseFilm, loadFilms, films, filmOn: false });
+  remote.current = { step, tune, channels, canSwitch: !!state?.canSwitch, startFilm, stopFilm, pauseFilm, loadFilms, films, filmOn: !!film };
   const isRoom = state?.screen.place === "room";
   useEffect(() => {
     if (!isRoom) return;
     let alive = true, seq: number | null = null, timer = 0;
     const note = (text: string) => setRemoteNote({ text, until: Date.now() + 3500 });
-    const run = (c: { kind: string; channelId?: string; volume?: number }) => {
+    const run = async (c: { kind: string; channelId?: string; mediaId?: string; volume?: number }) => {
       const r = remote.current;
+      if (c.kind === "film" && c.mediaId) { const list = r.films && r.films.some((f) => f.id === c.mediaId) ? r.films : await r.loadFilms(); const f = list.find((x) => x.id === c.mediaId); if (f) { r.startFilm(f); note(`${f.title} · from your phone`); } return; }
+      if (c.kind === "pause" && r.filmOn) { r.pauseFilm(true); note("Paused · from your phone"); return; }
+      if (c.kind === "resume" && r.filmOn) { r.pauseFilm(false); note("Playing · from your phone"); return; }
+      if (c.kind === "stop" && r.filmOn) { r.stopFilm(); note("Back to TV · from your phone"); return; }
       if (c.kind === "channel" && c.channelId && r.canSwitch) { const ch = r.channels.find((x) => x.id === c.channelId); if (ch) { r.tune(ch.id); note(`Channel ${ch.number} · from your phone`); } }
       else if (c.kind === "next") { r.step(1); note("Next channel · from your phone"); }
       else if (c.kind === "prev") { r.step(-1); note("Previous channel · from your phone"); }
@@ -211,9 +271,9 @@ function Player({ screenKey, onUnpaired }: { screenKey: string; onUnpaired: () =
     const poll = async () => {
       if (!alive) return;
       try {
-        const r = await tv<{ seq: number; commands: { seq: number; kind: string; channelId?: string; volume?: number }[] }>("GET", seq == null ? "/v1/tv/commands" : `/v1/tv/commands?after=${seq}&wait=25`, undefined, screenKey);
+        const r = await tv<{ seq: number; commands: { seq: number; kind: string; channelId?: string; mediaId?: string; volume?: number }[] }>("GET", seq == null ? "/v1/tv/commands" : `/v1/tv/commands?after=${seq}&wait=25`, undefined, screenKey);
         if (!alive) return;
-        if (seq != null) for (const c of r.commands) run(c);
+        if (seq != null) for (const c of r.commands) await run(c);
         seq = r.seq;
         timer = window.setTimeout(poll, 50);
       } catch (e) { fail(e); timer = window.setTimeout(poll, 10_000); }
@@ -234,6 +294,9 @@ function Player({ screenKey, onUnpaired }: { screenKey: string; onUnpaired: () =
   }, [channelId, tunedLive, screenKey, fail]);
   const liveNow = live && live.channelId === channelId ? live : null;
 
+  const onDemandRef = useRef(false); onDemandRef.current = onDemand;
+  const filmRef = useRef(false); filmRef.current = !!film;
+  const filmPausedRef = useRef(false); filmPausedRef.current = filmPaused;
   useEffect(() => {
     if (!digits) return;
     const id = window.setTimeout(() => { const c = channels.find((x) => x.number === Number(digits)); if (c && state?.canSwitch) tune(c.id); setDigits(""); }, 1300);
@@ -242,17 +305,27 @@ function Player({ screenKey, onUnpaired }: { screenKey: string; onUnpaired: () =
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const k = e.key;
+      setIdle(false);
+      if (menuOpen.current) return; // the menu has the keys
+      if (k === "g" || k === "G" || k === "Info" || k === "Guide" || k === "ContextMenu") { setMenu("guide"); setWelcome(false); return; }
+      if ((k === "f" || k === "F") && onDemandRef.current) { setMenu("films"); setWelcome(false); return; }
+      if (filmRef.current) {
+        if (k === "Enter" || k === " " || k === "MediaPlayPause") { pauseFilm(!filmPausedRef.current); e.preventDefault(); }
+        else if (k === "ArrowLeft" || k === "MediaRewind") { seekFilm(-30); e.preventDefault(); }
+        else if (k === "ArrowRight" || k === "MediaFastForward") { seekFilm(30); e.preventDefault(); }
+        else if (k === "Escape" || k === "Backspace" || k === "BrowserBack" || k === "GoBack" || k === "MediaStop") { stopFilm(); e.preventDefault(); }
+        else if (["ArrowUp", "PageUp", "ChannelUp", "ArrowDown", "PageDown", "ChannelDown"].includes(k)) { stopFilm(); step(["ArrowUp", "PageUp", "ChannelUp"].includes(k) ? 1 : -1); e.preventDefault(); }
+        return;
+      }
       if (["ArrowUp", "PageUp", "ChannelUp", "MediaTrackNext"].includes(k)) { step(1); e.preventDefault(); }
       else if (["ArrowDown", "PageDown", "ChannelDown", "MediaTrackPrevious"].includes(k)) { step(-1); e.preventDefault(); }
       else if (/^[0-9]$/.test(k)) setDigits((d) => (d + k).slice(-3));
-      else if (k === "g" || k === "G" || k === "Info" || k === "Guide" || k === "ContextMenu") setGuide((g) => !g);
-      else if (k === "Escape" || k === "Backspace" || k === "BrowserBack" || k === "GoBack") { setGuide(false); setWelcome(false); }
+      else if (k === "Escape" || k === "Backspace" || k === "BrowserBack" || k === "GoBack") setWelcome(false);
       else if (k === "Enter" || k === " ") { setSound(true); try { localStorage.setItem(SOUND, "1"); } catch { /* ignore */ } setBanner(Date.now() + 6000); setWelcome(false); }
-      setIdle(false);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [step]);
+  }, [step, pauseFilm, seekFilm, stopFilm]);
   // hide the mouse pointer when nobody is using it
   useEffect(() => {
     let id = window.setTimeout(() => setIdle(true), 4000);
@@ -267,20 +340,36 @@ function Player({ screenKey, onUnpaired }: { screenKey: string; onUnpaired: () =
   const ann = state?.announcement && Date.parse(state.announcement.endsAt) > t ? state.announcement : null;
 
   const streaming = liveNow?.kind === "hls" && !!liveNow.url;
+  const info = cur && sched ? sched.media[cur.mediaId] : undefined;
+  const left = cur ? Math.max(0, Math.round((Date.parse(cur.end) - t) / 60000)) : 0;
+  const showFilmBar = !!film && (filmPaused || now < filmBanner);
   return (
     <div className={`tv-root ${idle ? "tv-idle" : ""}`} data-screen={state?.screen.id || ""} data-channel={channelId || ""} data-live={liveNow ? liveNow.kind : ""} onClick={() => { setSound(true); setWelcome(false); }}>
-      <video ref={video} className={`tv-video ${cur && !cur.image && !failed && !streaming && liveNow?.kind !== "off" ? "" : "hidden"}`} playsInline autoPlay muted
+      <video ref={video} className={`tv-video ${cur && !cur.image && !failed && !streaming && liveNow?.kind !== "off" && !film ? "" : "hidden"}`} playsInline autoPlay muted
         onError={() => setFailed(cur ? cur.title : "")} onEnded={() => setNow(Date.now())} data-entry={cur && !cur.image ? cur.mediaId : ""} />
-      {streaming && <HlsVideo url={liveNow!.url!} muted={!sound} className="tv-video" label={`${ch ? ch.name : "Live channel"}, live`} onFail={() => setLive({ channelId: liveNow!.channelId, kind: "off" })} />}
-      {cur?.image && media && !streaming && <img className="tv-picture" src={media.url} alt={cur.title} data-entry={cur.mediaId} />}
-      {liveNow?.kind === "off" && (
+      {film && (
+        <video ref={filmVideo} key={film.item.id} className="tv-video tv-film-video" src={film.item.url} autoPlay playsInline data-film={film.item.id}
+          onLoadedMetadata={(e) => { const v = e.currentTarget; if (film.from > 0 && film.from < (v.duration || 0) - 5) v.currentTime = film.from; v.muted = !sound; v.play().catch(() => { v.muted = true; v.play().catch(() => {}); }); }}
+          onTimeUpdate={(e) => setFilmPos(e.currentTarget.currentTime)} onEnded={() => stopFilm(true)} onError={() => { setFilm(null); setFailed(`${film.item.title}`); }} />
+      )}
+      {film && showFilmBar && (
+        <div className="tv-banner tv-film-bar" data-paused={filmPaused ? "1" : ""}>
+          <div className="text-[1.1vw] uppercase tracking-widest text-white/60">{filmPaused ? "Paused" : "On demand"}{metaLine(film.item, false) ? ` · ${metaLine(film.item, false)}` : ""}</div>
+          <div className="text-[2.4vw] font-semibold">{film.item.title}</div>
+          <div className="tv-progress"><span style={{ width: `${film.item.durationSec ? Math.min(100, (filmPos / film.item.durationSec) * 100) : 0}%` }} /></div>
+          <div className="mt-1 flex justify-between text-[1.1vw] text-white/70"><span>{Math.floor(filmPos / 60)} min{film.item.durationSec ? ` of ${Math.round(film.item.durationSec / 60)}` : ""}</span><span>OK {filmPaused ? "play" : "pause"} · ◀ ▶ 30 s · Back to TV</span></div>
+        </div>
+      )}
+      {!film && streaming && <HlsVideo url={liveNow!.url!} muted={!sound} className="tv-video" label={`${ch ? ch.name : "Live channel"}, live`} onFail={() => setLive({ channelId: liveNow!.channelId, kind: "off" })} />}
+      {!film && cur?.image && media && !streaming && <img className="tv-picture" src={media.url} alt={cur.title} data-entry={cur.mediaId} />}
+      {!film && liveNow?.kind === "off" && (
         <div className="tv-card">
           <div className="text-[1.6vw] tracking-[0.3em] text-white/50">{ch ? `CHANNEL ${ch.number} · LIVE` : "LIVE"}</div>
           <div className="mt-4 text-[3.4vw] font-semibold text-white">{ch ? ch.name : "Live channel"}</div>
           <div className="mt-2 text-[1.5vw] text-white/60">This live channel is not available right now.</div>
         </div>
       )}
-      {!streaming && liveNow?.kind !== "off" && (!cur || failed) && (
+      {!film && !streaming && liveNow?.kind !== "off" && (!cur || failed) && (
         <div className="tv-card">
           <div className="text-[1.6vw] tracking-[0.3em] text-white/50">{ch ? `CHANNEL ${ch.number}` : "MAIKI TV"}</div>
           <div className="mt-4 text-[3.4vw] font-semibold text-white">{failed ? failed : ch ? ch.name : state?.property.name || "Maiki TV"}</div>
@@ -291,41 +380,31 @@ function Player({ screenKey, onUnpaired }: { screenKey: string; onUnpaired: () =
 
       {/* top: channel and clock */}
       <div className="tv-top">
-        <div className={`tv-chip transition-opacity ${showBanner || guide ? "opacity-100" : "opacity-0"}`}>{ch ? <><b>{ch.number}</b> {ch.name}</> : null}{digits && <b className="ml-3">{digits}_</b>}</div>
-        <div className="tv-clock">{liveNow && liveNow.kind !== "off" && <span className="tv-live" data-sim={liveNow.kind === "sim" ? "1" : ""}>Live{liveNow.kind === "sim" ? " · simulated" : ""}</span>}{cur?.kind === "ad" && !streaming && <span className="tv-ad">Advert</span>}{hhmm(t)}</div>
+        <div className={`tv-chip transition-opacity ${(showBanner && !film) || menu ? "opacity-100" : "opacity-0"}`}>{ch ? <><b>{ch.number}</b> {ch.name}</> : null}{digits && <b className="ml-3">{digits}_</b>}</div>
+        <div className="tv-clock">{liveNow && liveNow.kind !== "off" && <span className="tv-live" data-sim={liveNow.kind === "sim" ? "1" : ""}>Live{liveNow.kind === "sim" ? " · simulated" : ""}</span>}{cur?.kind === "ad" && !streaming && !film && <span className="tv-ad">Advert</span>}{hhmm(t)}</div>
       </div>
       {remoteNote && now < remoteNote.until && <div className="tv-remote-note" role="status">{remoteNote.text}</div>}
 
       {/* bottom: what is on, then the ticker */}
-      {cur && cur.kind !== "ad" && !streaming && (
+      {cur && cur.kind !== "ad" && !streaming && !film && (
         <div className={`tv-banner transition-opacity ${showBanner ? "opacity-100" : "opacity-0"}`}>
-          <div className="text-[1.1vw] uppercase tracking-widest text-white/60">Now · {span(Date.parse(cur.start), Date.parse(cur.end))}</div>
+          <div className="text-[1.1vw] uppercase tracking-widest text-white/60">Now · {span(Date.parse(cur.start), Date.parse(cur.end))}{left >= 2 ? ` · ${left} min left` : ""}</div>
           <div className="text-[2.4vw] font-semibold">{cur.title}</div>
+          {info && metaLine({ genre: info.genre, year: info.year, rating: cur.rating }, false) && <div className="tv-meta text-[1.15vw] text-white/70">{metaLine({ genre: info.genre, year: info.year, rating: cur.rating }, false)}</div>}
+          {info?.description && <div className="tv-desc mt-1 text-[1.2vw] text-white/80">{info.description}</div>}
           <div className="tv-progress"><span style={{ width: `${progress * 100}%` }} /></div>
           {upNext[0] && <div className="mt-1 text-[1.2vw] text-white/70">Next {hhmm(Date.parse(upNext[0].start))}: {upNext[0].title}</div>}
-          {!sound && <div className="mt-2 text-[1.1vw] text-white/60">Press OK for sound</div>}
+          <div className="mt-2 text-[1.05vw] text-white/55">{!sound ? "Press OK for sound · " : ""}G guide{onDemand ? " · F films on demand" : ""}</div>
         </div>
       )}
       {state && state.ticker.length > 0 && (
         <div className="tv-ticker" aria-live="off"><div className="tv-ticker-run">{[...state.ticker, ...state.ticker].map((x, i) => <span key={i}>{x}</span>)}</div></div>
       )}
 
-      {/* guide */}
-      {guide && (
-        <div className="tv-guide" role="dialog" aria-label="Programme guide">
-          <div className="text-[1.2vw] uppercase tracking-widest text-white/60">Guide</div>
-          {state?.canSwitch && (
-            <div className="mt-3 flex flex-wrap gap-2">
-              {channels.map((c) => <button key={c.id} onClick={(e) => { e.stopPropagation(); tune(c.id); }} className={`tv-guide-ch ${c.id === channelId ? "on" : ""}`}><b>{c.number}</b> {c.name}</button>)}
-            </div>
-          )}
-          <div className="mt-4 text-[1.6vw] font-semibold">{ch ? `${ch.number} · ${ch.name}` : ""}</div>
-          <ol className="mt-2 space-y-1 text-[1.3vw]">
-            {cur && cur.kind !== "ad" && <li className="text-white"><b className="tv-time">{hhmm(Date.parse(cur.start))}</b>{cur.title} <span className="text-white/50">· now</span></li>}
-            {upNext.map((e) => <li key={e.start + e.mediaId} className="text-white/80"><b className="tv-time">{hhmm(Date.parse(e.start))}</b>{e.title}{e.fixed && <span className="text-white/50"> · programme</span>}</li>)}
-          </ol>
-          <div className="mt-4 text-[1vw] text-white/50">{state?.canSwitch ? "▲ ▼ change channel · " : ""}Back to close</div>
-        </div>
+      {/* the menu: the guide for every channel, and films on demand */}
+      {menu && (
+        <TvMenu tab={menu} onTab={(x) => setMenu(x === "films" && !onDemand ? "guide" : x)} guide={guideFeed} films={films} channelId={channelId} canSwitch={!!state?.canSwitch} onDemand={onDemand} t={t}
+          onTune={tune} onFilm={startFilm} onClose={() => setMenu(null)} resumeOf={(id) => readResume(stayMark.current ?? null)[id] || 0} />
       )}
 
       {/* room welcome */}

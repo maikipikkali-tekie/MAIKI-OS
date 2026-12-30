@@ -2,13 +2,14 @@
 // kill chain, with the stage each attacker reached, what usually comes next and what to do now.
 // Admins answer from here: block an address, switch an account off, acknowledge or resolve.
 import { useEffect, useState, type FormEvent } from "react";
-import { Ban, CheckCheck, ChevronRight, Crosshair, Eye, Radar, ShieldAlert, ShieldCheck, ShieldOff, Unlock, UserX } from "lucide-react";
+import { Ban, CheckCheck, ChevronRight, Crosshair, Eye, Lock, Radar, ShieldAlert, ShieldCheck, ShieldOff, Unlock, UserX } from "lucide-react";
 import { errText, get, post } from "../../api/client";
 import type { AlertSeverity, AttackPath, SecurityAlert, ThreatLevel, ThreatOverview } from "../../api/types";
 import { useToast } from "../../components/toast";
 import { AsyncButton, Button, Card, Input, LoadError, Loading, SectionTitle, Select, StatusPill } from "../../components/ui";
 import { useAsync } from "../../hooks";
 import { ago, cx } from "../../lib/format";
+import { usePortal } from "./context";
 
 const LEVEL: Record<ThreatLevel, { label: string; tone: "green" | "amber" | "red" | "gold"; text: string; ring: string; say: string }> = {
   low: { label: "Low", tone: "green", text: "text-green", ring: "border-green/50", say: "Nothing suggests an attack in progress." },
@@ -25,6 +26,52 @@ const STAGE_HIT: Record<ThreatLevel, string> = {
 };
 const techniqueUrl = (t: string) => "https://attack.mitre.org/techniques/" + t.replace(".", "/") + "/";
 const DURATIONS = [["60", "1 hour"], ["1440", "24 hours"], ["10080", "7 days"], ["", "Until unblocked"]] as const;
+
+interface Lockdown { on: boolean; until?: string; reason?: string; setBy?: string | null; setAt?: string }
+const LOCK_FOR = [["15", "15 minutes"], ["60", "1 hour"], ["240", "4 hours"], ["1440", "24 hours"]] as const;
+const when = (s?: string) => (s ? new Date(s).toLocaleString("en-GB", { timeZone: "Africa/Nairobi", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "");
+
+/** The panic button: pause every sign-in except the super admins' own, for a set time. */
+function LockdownCard() {
+  const toast = useToast();
+  const { me } = usePortal();
+  const superAdmin = me.role === "admin" && !me.propertyId;
+  const r = useAsync(() => get<{ lockdown: Lockdown }>("/v1/security/lockdown"), []);
+  const [minutes, setMinutes] = useState("60");
+  const [reason, setReason] = useState("");
+  const [signOut, setSignOut] = useState(false);
+  const [sure, setSure] = useState(false);
+  if (!r.data) return null;
+  const l = r.data.lockdown;
+  const run = async (body: Record<string, unknown>, ok: string) => {
+    try { const x = await post<{ lockdown: Lockdown; signedOut?: number }>("/v1/security/lockdown", body); toast(ok + (x.signedOut ? ` · ${x.signedOut} signed out` : "")); setSure(false); r.reload(); }
+    catch (e) { toast(errText(e), true); }
+  };
+  return (
+    <Card className={cx("lockdown space-y-3", l.on && "border-2 border-red/70")} data-on={l.on ? "1" : "0"}>
+      <div className="flex items-center gap-2 font-semibold"><Lock className={cx("size-4", l.on ? "text-red-soft" : "text-mute")} />Lockdown{l.on && <StatusPill tone="red">On until {when(l.until)}</StatusPill>}</div>
+      {l.on ? (
+        <>
+          <p className="text-sm text-mute">Only super admins can sign in{l.reason ? `. Reason: ${l.reason}` : ""}. Guests' room pages and this server's own machine keep working. It ends by itself at {when(l.until)}.</p>
+          {superAdmin && <AsyncButton variant="ghost" className="lockdown-end" onClick={() => run({ on: false }, "Lockdown ended")}><Unlock className="size-4" />End the lockdown now</AsyncButton>}
+        </>
+      ) : (
+        <>
+          <p className="text-sm text-mute">During an attack, pause every sign-in except the super admins' own. Staff already signed in stay signed in unless you sign them out too. Guests' room pages keep working.</p>
+          {superAdmin ? (
+            <div className="flex flex-wrap items-end gap-3">
+              <div><div className="mb-1 text-xs text-mute">For</div><Select value={minutes} onChange={(e) => setMinutes(e.target.value)} className="lockdown-minutes">{LOCK_FOR.map(([v, t]) => <option key={v} value={v}>{t}</option>)}</Select></div>
+              <div className="min-w-[200px] flex-1"><div className="mb-1 text-xs text-mute">Reason (kept in the audit trail)</div><Input value={reason} maxLength={200} onChange={(e) => setReason(e.target.value)} className="lockdown-reason" /></div>
+              <label className="flex items-center gap-2 text-sm"><input type="checkbox" className="lockdown-signout" checked={signOut} onChange={(e) => setSignOut(e.target.checked)} />Also sign everyone else out</label>
+              {!sure ? <Button variant="ghost" className="lockdown-start border-red/60 text-red-soft" onClick={() => setSure(true)}><Lock className="size-4" />Start lockdown</Button>
+                : <AsyncButton className="lockdown-confirm bg-red/80" onClick={() => run({ on: true, minutes: Number(minutes), reason, signOutOthers: signOut }, "Lockdown started")}>Tap again to lock down</AsyncButton>}
+            </div>
+          ) : <p className="text-xs text-mute">Only a super admin can start a lockdown.</p>}
+        </>
+      )}
+    </Card>
+  );
+}
 
 export function ThreatPanel({ onShowInTrail }: { onShowInTrail: (text: string) => void }) {
   const toast = useToast();
@@ -64,6 +111,8 @@ export function ThreatPanel({ onShowInTrail }: { onShowInTrail: (text: string) =
           ))}
         </div>
       </Card>
+
+      <LockdownCard />
 
       {/* ---- attack paths */}
       {o.paths.length > 0 && (

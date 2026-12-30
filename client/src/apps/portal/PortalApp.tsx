@@ -1,3 +1,5 @@
+// The staff portal's frame: sign-in, the side navigation (what each role may open), the property picker, the
+// jump-to search (Ctrl K) and keyboard shortcuts, and the page for the address after #/.
 import { lazy, Suspense } from "react";
 // Maiki OS staff portal: overview, support, rooms, network, facilities, settings, admin.
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";

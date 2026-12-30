@@ -1,3 +1,5 @@
+// One ticket: what was reported, photos, the conversation, and the work on it (assign, send a technician, change
+// priority or status, escalate, reopen). Every step is recorded on the ticket and in the audit trail.
 import { useState, type ReactNode } from "react";
 import { ChevronLeft, MessageSquare, Send, Truck, Undo2 } from "lucide-react";
 import { errText, get, post } from "../../api/client";

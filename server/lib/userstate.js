@@ -13,7 +13,8 @@ let byId = new Map();
 const stamp = new Map();
 const touch = (id) => stamp.set(id, (stamp.get(id) || 0) + 1);
 
-const shape = (u) => ({ role: u.role, propertyId: u.property_id, disabled: !!u.disabled_at, tokenVersion: Number(u.token_version || 0) });
+const shape = (u) => ({ role: u.role, propertyId: u.property_id, disabled: !!u.disabled_at, tokenVersion: Number(u.token_version || 0),
+  verifyAfter: u.verify_after ? new Date(u.verify_after).getTime() || 0 : 0 });
 
 // Maiki service desk (members of central support teams) and active technician dispatches, also in memory so
 // row-level security (lib/tenant.js) can decide a request's properties without a database call.
@@ -21,7 +22,7 @@ let central = new Set();
 let byTicket = new Map(); // ticketId -> { ticketId, propertyId, technicianId, technicianName, since, byName, onWayAt, arrivedAt }
 
 async function load() {
-  const rows = await db.all("SELECT id, role, property_id, disabled_at, token_version FROM users");
+  const rows = await db.all("SELECT id, role, property_id, disabled_at, token_version, verify_after FROM users");
   byId = new Map(rows.map((u) => [u.id, shape(u)]));
   await loadTeams();
   byTicket = await readDispatches();
@@ -70,7 +71,7 @@ async function bump(userId) {
   await db.run("UPDATE users SET token_version = token_version + 1 WHERE id = ?", [userId]);
   // Phones subscribed under the old sessions stop getting alerts too; a phone still signed in re-subscribes itself.
   await require("./webpush").forget(userId);
-  const u = await db.get("SELECT id, role, property_id, disabled_at, token_version FROM users WHERE id = ?", [userId]);
+  const u = await db.get("SELECT id, role, property_id, disabled_at, token_version, verify_after FROM users WHERE id = ?", [userId]);
   touch(userId);
   if (u) byId.set(u.id, shape(u));
   return u ? Number(u.token_version) : 0;
@@ -84,7 +85,7 @@ async function bump(userId) {
 async function refresh() {
   await require("./tenant").system(async () => {
     const before = new Map(stamp);
-    const rows = await db.all("SELECT id, role, property_id, disabled_at, token_version FROM users");
+    const rows = await db.all("SELECT id, role, property_id, disabled_at, token_version, verify_after FROM users");
     for (const u of rows) {
       if ((stamp.get(u.id) || 0) !== (before.get(u.id) || 0)) continue; // changed here while we were reading
       const next = shape(u), had = byId.get(u.id);
@@ -111,6 +112,8 @@ function schedule(ms = Number(process.env.MAIKI_STATE_REFRESH_MS ?? 10000)) {
   timer.unref();
 }
 const versionOf = (userId) => (byId.get(userId) || {}).tokenVersion || 0;
+/** When the account was last flagged by the threat detectors (ms), 0 when never: sessions proved before then must re-check. */
+const verifyAfterOf = (userId) => (byId.get(userId) || {}).verifyAfter || 0;
 
 /**
  * Check a token against the account's live state.
@@ -129,4 +132,4 @@ function check(payload) {
 /** Older interface: the up-to-date claims, or null when the token must not be accepted. */
 function current(payload) { return check(payload).auth || null; }
 
-module.exports = { load, loadTeams, refresh, schedule, set, bump, versionOf, check, current, scopeOf, isCentral, addDispatch, endDispatch, dispatchedTo, dispatchOf };
+module.exports = { load, loadTeams, refresh, schedule, set, bump, versionOf, verifyAfterOf, check, current, scopeOf, isCentral, addDispatch, endDispatch, dispatchedTo, dispatchOf };

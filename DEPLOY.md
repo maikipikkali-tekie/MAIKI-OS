@@ -281,6 +281,8 @@ DATABASE_URL=postgresql://maiki_app:<MAIKI_APP_PASSWORD>@db:5432/maiki?sslmode=d
 
 `deploy/pg-init.sh` creates the `maiki_app` role and the schema the first time.
 
+When this server is on the property's own network it can also be the CCTV and TV site relay: `sh deploy/relay-setup.sh <property id>`, then add `--profile relay` to the `up` commands. See [docs/cctv-tv-enable.md](docs/cctv-tv-enable.md).
+
 ### Load test on the staging box (before go-live)
 Make the volume data and the load-test accounts on the staging database, then run the pilot's peak against it from another machine: 300 live connections and 40 requests a second for 2 minutes.
 

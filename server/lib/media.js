@@ -238,6 +238,21 @@ function pendingBytes(pid) { pruneUploads(); let n = 0; for (const u of uploads.
 function pruneUploads(now = Date.now()) {
   for (const [k, u] of uploads) if (u.touched + UPLOAD_IDLE_MS < now) { uploads.delete(k); fs.rm(u.tmp, { force: true }, () => {}); }
 }
+const tmpDirOf = () => path.join(path.resolve(filestore.root()), "media", "tmp");
+/** Half-finished upload files no upload is using (left by a restart or a crash) are deleted after 2 minutes. Returns how many. */
+function sweepTmp(now = Date.now()) {
+  const live = new Set([...uploads.values()].map((u) => path.resolve(u.tmp)));
+  let n = 0, names = [];
+  try { names = fs.readdirSync(tmpDirOf()); } catch { return 0; }
+  for (const name of names) {
+    if (!name.endsWith(".part")) continue;
+    const f = path.resolve(tmpDirOf(), name);
+    if (live.has(f)) continue;
+    try { if (fs.statSync(f).mtimeMs < now - 2 * MIN) { fs.rmSync(f, { force: true }); n++; } } catch { /* gone already */ }
+  }
+  if (n) console.log(`[media] removed ${n} unfinished upload file(s)`);
+  return n;
+}
 /** Open an upload. Returns its id (also the future media id) or throws { code }. */
 function startUpload({ pid, userId, name, kind, size }) {
   pruneUploads();
@@ -245,8 +260,9 @@ function startUpload({ pid, userId, name, kind, size }) {
   if (size > maxUploadBytes()) throw Object.assign(new Error("too_large"), { code: "too_large" });
   if ([...uploads.values()].filter((u) => u.userId === userId).length >= 3) throw Object.assign(new Error("busy"), { code: "busy" });
   const id = newId("med");
-  const tmpDir = path.join(path.resolve(filestore.root()), "media", "tmp");
+  const tmpDir = tmpDirOf();
   fs.mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
+  require("./diskguard").ensureRoom(tmpDir, size); // the whole file must fit and still leave the reserve free
   const tmp = path.join(tmpDir, `${id}.${crypto.randomBytes(4).toString("hex")}.part`);
   fs.writeFileSync(tmp, Buffer.alloc(0), { flag: "wx", mode: 0o600 });
   uploads.set(id, { id, pid, userId, name, kind, size, received: 0, hash: crypto.createHash("sha256"), head: Buffer.alloc(0), mime: null, tmp, touched: Date.now(), busy: false });
@@ -262,6 +278,7 @@ function uploadOf(id, pid, userId) {
 function appendChunk(req, u, offset) {
   if (u.busy) throw Object.assign(new Error("busy"), { code: "busy" });
   if (offset !== u.received) throw Object.assign(new Error("offset"), { code: "offset", expected: u.received });
+  require("./diskguard").ensureRoom(path.dirname(u.tmp), u.size - u.received); // space can run short while a long upload goes on
   u.busy = true;
   return new Promise((resolve, reject) => {
     const out = fs.createWriteStream(u.tmp, { flags: "a" });
@@ -339,7 +356,7 @@ async function context(pid) {
     db.all("SELECT * FROM tv_channels WHERE property_id = ? AND removed_at IS NULL ORDER BY number", [pid]),
     db.all("SELECT * FROM media_items WHERE property_id = ? AND removed_at IS NULL", [pid]),
     db.all("SELECT * FROM tv_channel_items WHERE property_id = ? ORDER BY channel_id, position", [pid]),
-    db.all("SELECT * FROM tv_slots WHERE property_id = ? AND removed_at IS NULL ORDER BY start_min", [pid]),
+    db.all("SELECT * FROM tv_slots WHERE property_id = ? AND removed_at IS NULL ORDER BY start_min, created_at, id", [pid]),
     db.all("SELECT * FROM ad_campaigns WHERE property_id = ? AND removed_at IS NULL AND active = 1 ORDER BY created_at", [pid]),
   ]);
   return { pid, settings: s, channels, items: new Map(items.map((i) => [i.id, i])), playlist, slots, campaigns };
@@ -426,6 +443,65 @@ function onNow(ctx, channel, at = Date.now()) {
   return { now: i >= 0 ? list[i] : null, next: list.slice(i >= 0 ? i + 1 : 0).find((e) => e.start >= at && e.kind !== "ad") || null };
 }
 
+// ------------------------------------------------------------------ programmes at set times: clashes
+// A programme takes a window of minutes in the week on each day it plays. Two windows on the same channel that meet
+// (on dates both are on) clash: the running order keeps the one that starts first and drops the other, so a clash
+// is refused when it is added, and one that appears later (an item got longer) is shown in the guide.
+const WEEK_MIN = 7 * 1440;
+const DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const clock = (min) => { const m = ((min % 1440) + 1440) % 1440; return `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`; };
+const daysText = (days) => { const d = [...String(days)].sort(); return d.length === 7 ? "every day" : d.join("") === "67" ? "weekends" : d.join("") === "12345" ? "weekdays" : d.map((x) => DAY_NAMES[Number(x) - 1]).join(", "); };
+/** [start, end) in minutes of the week, one per day the programme plays. */
+function slotWindows(slot, item, channel) {
+  const len = Math.max(1, Math.ceil(lengthMs(item, null, channel) / MIN));
+  return [...String(slot.days)].map((d) => { const s = (Number(d) - 1) * 1440 + Number(slot.start_min); return [s, s + len]; });
+}
+const datesMeet = (a, b) => (!a.from_date || !b.to_date || a.from_date <= b.to_date) && (!b.from_date || !a.to_date || b.from_date <= a.to_date);
+/** How two programmes meet: null, or which one starts first where they do (Sunday night runs into Monday morning). */
+function meeting(wa, wb) {
+  for (const [a0, a1] of wa) for (const [b0, b1] of wb) for (const k of [-WEEK_MIN, 0, WEEK_MIN]) if (a0 < b1 + k && b0 + k < a1) return { aFirst: a0 <= b0 + k };
+  return null;
+}
+/** The programme on this channel that `cand` would run into, or null. cand: { id?, days, start_min, from_date, to_date } with its item. */
+function slotClash(ctx, channel, cand, candItem) {
+  const wc = slotWindows(cand, candItem, channel);
+  for (const s of ctx.slots) {
+    if (s.channel_id !== channel.id || s.id === cand.id || s.removed_at) continue;
+    const it = ctx.items.get(s.media_id);
+    if (!isSchedulable(it) || !lengthMs(it, null, channel) || !datesMeet(s, cand)) continue;
+    if (meeting(slotWindows(s, it, channel), wc)) return { slot: s, item: it };
+  }
+  return null;
+}
+/** For the guide: the programme that keeps this one off the air (it starts first where they meet), or null. */
+function slotShadowedBy(ctx, channel, slot) {
+  const mine = ctx.items.get(slot.media_id);
+  if (!isSchedulable(mine) || !lengthMs(mine, null, channel)) return null;
+  const wm = slotWindows(slot, mine, channel);
+  const order = ctx.slots.filter((s) => s.channel_id === channel.id);
+  for (const s of order) {
+    if (s.id === slot.id) continue;
+    const it = ctx.items.get(s.media_id);
+    if (!isSchedulable(it) || !lengthMs(it, null, channel) || !datesMeet(s, slot)) continue;
+    const m = meeting(slotWindows(s, it, channel), wm);
+    // a tie (the same start) goes to the one listed first, as the running order does
+    if (m && (m.aFirst && (s.start_min !== slot.start_min || order.indexOf(s) < order.indexOf(slot)))) return { slot: s, item: it };
+  }
+  return null;
+}
+const slotSpan = (slot, item, channel) => `${clock(slot.start_min)}–${clock(Number(slot.start_min) + Math.ceil(lengthMs(item, null, channel) / MIN))}`;
+
+// ------------------------------------------------------------------ films on demand (room TVs)
+const RATING_ORDER = ["all", "pg", "16", "18"];
+/** Films and episodes a room TV may offer on demand: switched on, playable, up to the property's age rating. */
+function onDemandList(ctx, screen) {
+  if (!screen || screen.place !== "room" || !Number(ctx.settings.on_demand)) return [];
+  const top = RATING_ORDER.indexOf(ctx.settings.on_demand_rating || "16");
+  return [...ctx.items.values()]
+    .filter((it) => (it.kind === "film" || it.kind === "episode") && Number(it.on_demand ?? 1) && isSchedulable(it) && Number(it.duration_s) > 0 && RATING_ORDER.indexOf(it.rating) <= top)
+    .sort((a, b) => (a.kind === b.kind ? 0 : a.kind === "film" ? -1 : 1) || String(a.series || a.title).localeCompare(String(b.series || b.title)) || (Number(a.season) || 0) - (Number(b.season) || 0) || (Number(a.episode) || 0) - (Number(b.episode) || 0));
+}
+
 // ------------------------------------------------------------------ screens: pairing and keys
 const pairs = new Map(); // pairId -> { code, secretHash, exp, ip, token, screenId }
 const PAIR_MS = 10 * MIN;
@@ -493,7 +569,9 @@ async function markRoomTv(roomId, online, detail) {
 }
 
 /** Every minute: room TVs that stopped checking in go offline on the Rooms board; old advert plays are dropped. */
+let lastTmpSweep = 0;
 async function tick() {
+  if (Date.now() - lastTmpSweep > 10 * MIN) { lastTmpSweep = Date.now(); sweepTmp(); }
   return tenant.system(async () => {
     const stale = new Date(Date.now() - 3 * MIN).toISOString();
     const rows = await db.all("SELECT s.id, s.room_id FROM tv_screens s JOIN room_devices d ON d.room_id = s.room_id AND d.kind = 'tv' WHERE s.removed_at IS NULL AND s.room_id IS NOT NULL AND d.status = 'online' AND (s.last_seen_at IS NULL OR s.last_seen_at < ?)", [stale]);
@@ -541,8 +619,9 @@ async function seedIfEmpty(pid) {
 
 module.exports = {
   parseIds,
-  mediaRoot, propertyFolder, validFolder, filePath, durationOf, sniff, guess, settings, ensureSettings, scan, startUpload, uploadOf, appendChunk, finishUpload, cancelUpload, maxUploadBytes, quotaBytes, pendingBytes, CHUNK_MAX,
+  mediaRoot, propertyFolder, validFolder, filePath, durationOf, sniff, guess, settings, ensureSettings, scan, startUpload, uploadOf, appendChunk, finishUpload, cancelUpload, sweepTmp, maxUploadBytes, quotaBytes, pendingBytes, CHUNK_MAX,
   signedUrl, checkSignature, context, buildDay, scheduleFor, onNow, localDay, dayStart, lengthMs, isSchedulable, isImage,
+  slotClash, slotShadowedBy, slotSpan, daysText, clock, onDemandList, RATING_ORDER,
   startPairing, pollPairing, findPairing, pairs, newScreenKey, screenByKey, messagesFor, channelsFor, markRoomTv, tick, seedIfEmpty, iso,
   PLAYABLE, DEMO_CHANNELS,
 };

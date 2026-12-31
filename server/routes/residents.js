@@ -40,7 +40,8 @@ function profile(row) {
   const phone = value("phone", 32);
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) invalid("Check email address");
   if (phone && !/^\+?[0-9 ()-]+$/.test(phone)) invalid("Check phone number");
-  return { reference, name: value("name", 100, true), programme: value("programme", 100), phone, email };
+  // No programme or institution: Maiki keeps only what a stay needs (a "programme" sent by an old list is ignored).
+  return { reference, name: value("name", 100, true), phone, email };
 }
 
 const list = endpoint(async (pid, auth, body, params, q) => {
@@ -49,7 +50,7 @@ const list = endpoint(async (pid, auth, body, params, q) => {
   if (!Number.isSafeInteger(offset) || offset < 0) invalid("Invalid offset");
   // Names are sealed (lib/pii.js), so search and sort happen here after opening them.
   const needle = (search || "").toLowerCase();
-  const all = (await db.all("SELECT id,name,reference,programme FROM residents WHERE property_id=?", [pid]))
+  const all = (await db.all("SELECT id,name,reference FROM residents WHERE property_id=?", [pid]))
     .map(pii.openResident)
     .filter((r) => pii.has(r.name, needle) || pii.has(r.reference, needle))
     .sort((a, b) => String(a.name ?? "").localeCompare(String(b.name ?? "")) || a.reference.localeCompare(b.reference));
@@ -60,6 +61,7 @@ const list = endpoint(async (pid, auth, body, params, q) => {
 const detail = endpoint(async (pid, auth, body, { residentId }) => {
   const resident = pii.openResident(await db.get("SELECT * FROM residents WHERE id=? AND property_id=?", [residentId, pid]));
   if (!resident) throw new HttpError(404, "not_found");
+  delete resident.programme;
   const stays = await db.all(
     `SELECT s.id,s.status,s.arrival_at,s.checked_in_at,s.departure_at,s.checked_out_at,r.number,t.name AS term
     FROM room_stays s JOIN rooms r ON r.id=s.room_id LEFT JOIN academic_terms t ON t.id=s.term_id
@@ -105,7 +107,7 @@ const intake = endpoint(async (pid, auth, body) => {
         pii.seal(p.name),
         pii.seal(p.phone),
         pii.seal(p.email),
-        p.programme,
+        "",
         new Date().toISOString(),
       ]);
       added.push(rid);
@@ -120,8 +122,8 @@ const update = endpoint(async (pid, auth, body, { residentId }) => {
   const p = profile(body);
   if (!Number.isInteger(body.revision)) invalid("Missing revision");
   const result = await db.run(
-    "UPDATE residents SET name=?,phone=?,email=?,programme=?,revision=revision+1 WHERE property_id=? AND id=? AND reference=? AND revision=?",
-    [pii.seal(p.name), pii.seal(p.phone), pii.seal(p.email), p.programme, pid, residentId, p.reference, body.revision],
+    "UPDATE residents SET name=?,phone=?,email=?,programme='',revision=revision+1 WHERE property_id=? AND id=? AND reference=? AND revision=?",
+    [pii.seal(p.name), pii.seal(p.phone), pii.seal(p.email), pid, residentId, p.reference, body.revision],
   );
   if (!result.changes) throw new HttpError(409, "changed", "Profile changed. Reopen it to review.");
   await repo.audit(auth.sub, "resident.updated", { propertyId: pid, residentId });
@@ -188,4 +190,13 @@ const queue = endpoint(async (pid, actor, body) => {
   require("../lib/events").publish({ type: "room", propertyId: pid, change: "allocation_queue" });
   return { ok: true };
 });
-module.exports = { list, detail, intake, update, term, allocate, queue };
+// Programme / institution is no longer kept: blank any saved before (run at startup, a no-op after the first time).
+// The column stays (it is NOT NULL in migration 036) and is always ''. Returns how many profiles were cleared.
+async function eraseProgrammes() {
+  const r = await db.run("UPDATE residents SET programme = '' WHERE programme <> ''");
+  const n = Number(r.changes || 0);
+  if (n) await repo.audit("system", "residents.programme_erased", { profiles: n });
+  return n;
+}
+
+module.exports = { list, detail, intake, update, term, allocate, queue, eraseProgrammes };

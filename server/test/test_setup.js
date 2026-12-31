@@ -90,6 +90,52 @@ const jpeg = () => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x1
   const acts0 = (await call("GET", "/v1/audit-log?q=room", null, admin)).j.entries.map((e) => e.action);
   T("adding types and rooms is audited", ["room_type.created", "room_type.deleted", "room.created"].every((x) => acts0.includes(x)));
 
+  // ================= the super admin changes one room's type (and so its price)
+  {
+    const setup = (await call("GET", `${P}/setup`, null, admin)).j;
+    const types = Object.fromEntries(setup.roomTypes.map((t) => [t.id, t]));
+    T("setup lists every room with its type", Array.isArray(setup.rooms) && setup.rooms.length > 0 && setup.rooms.every((x) => x.id && x.number && "roomTypeId" in x));
+    const board = (await call("GET", `${P}/rooms`, null, front)).j.rooms;
+    const vacantStd = setup.rooms.filter((x) => x.roomTypeId === "rt_standard" && board.find((b) => b.number === x.number)?.state === "vacant").map((x) => x.number);
+    const [inRoom, freshRoom, fullRoom] = vacantStd;
+    const roomId = (n) => setup.rooms.find((x) => x.number === n).id;
+    const other = setup.roomTypes.find((t) => t.id !== "rt_standard" && t.maxGuests >= 2 && t.nightlyRateKes !== types.rt_standard.nightlyRateKes);
+    T("(three empty standard rooms to work with)", !!fullRoom && !!other, vacantStd.join());
+    await call("POST", `${P}/rooms/${inRoom}/action`, { action: "check_in" }, front);
+    const before = (await call("GET", `${P}/rooms/${inRoom}`, null, front)).j.stays.find((s) => s.status === "in_house");
+
+    const propAdminId = (await call("POST", "/v1/admin/users", { name: "Kili Setup Admin", role: "admin", propertyId: "prop_kilimani" }, admin)).j.user.id;
+    const propAdmin = await tok(propAdminId);
+    T("a property admin cannot change a room's type (super admin only)", (await call("POST", `/v1/rooms/${roomId(inRoom)}/type`, { roomTypeId: other.id }, propAdmin)).s === 403);
+    T("...nor can the front desk", (await call("POST", `/v1/rooms/${roomId(inRoom)}/type`, { roomTypeId: other.id }, front)).s === 403);
+
+    r = await call("POST", `/v1/rooms/${roomId(inRoom)}/type`, { roomTypeId: other.id }, admin);
+    T("the super admin moves an occupied room to another type", r.s === 200 && r.j.room.roomTypeId === other.id && r.j.staysKeepingTheirPrice === 1, JSON.stringify(r.j).slice(0, 160));
+    const d = (await call("GET", `${P}/rooms/${inRoom}`, null, front)).j;
+    T("the room now has the new type's price and amenities", d.type.nightlyRateKes === other.nightlyRateKes && d.amenities.map((a) => a.code).sort().join() === [...other.amenities].sort().join());
+    const after = d.stays.find((s) => s.status === "in_house");
+    T("the guest already in the room keeps the price they were given", before && after && after.id === before.id && Number(after.rate_kes) === Number(before.rate_kes) && Number(before.rate_kes) === types.rt_standard.nightlyRateKes);
+    await call("POST", `/v1/rooms/${roomId(freshRoom)}/type`, { roomTypeId: other.id }, admin);
+    await call("POST", `${P}/rooms/${freshRoom}/action`, { action: "check_in" }, front);
+    const fresh = (await call("GET", `${P}/rooms/${freshRoom}`, null, front)).j.stays.find((s) => s.status === "in_house");
+    T("the next stay in a moved room gets the new price", fresh && Number(fresh.rate_kes) === other.nightlyRateKes);
+    const st = (await call("GET", `${P}/setup`, null, admin)).j.roomTypes;
+    T("the room counts per type follow", st.find((t) => t.id === other.id).roomNumbers.includes(inRoom) && !st.find((t) => t.id === "rt_standard").roomNumbers.includes(inRoom));
+
+    T("moving a room to the type it already has is refused", (await call("POST", `/v1/rooms/${roomId(inRoom)}/type`, { roomTypeId: other.id }, admin)).s === 400);
+    T("...and to a type that does not exist", (await call("POST", `/v1/rooms/${roomId(inRoom)}/type`, { roomTypeId: "rt_nope" }, admin)).s === 400);
+    T("an unknown room is 404", (await call("POST", "/v1/rooms/room_prop_kilimani_X999/type", { roomTypeId: other.id }, admin)).s === 404);
+    const single = (await call("POST", `${P}/room-types`, { name: "Single Cabin", beds: "1 single bed", maxGuests: 1, sizeSqm: 9, nightlyRateKes: 2500 }, admin)).j.roomType;
+    await call("POST", `${P}/rooms/${fullRoom}/action`, { action: "check_in", guests: 2 }, front);
+    r = await call("POST", `/v1/rooms/${roomId(fullRoom)}/type`, { roomTypeId: single.id }, admin);
+    T("a type too small for the guests in the room is refused (409)", r.s === 409 && r.j.error === "too_many_guests", JSON.stringify(r.j).slice(0, 120));
+    T("...and the room keeps its type", (await call("GET", `${P}/setup`, null, admin)).j.rooms.find((x) => x.number === fullRoom).roomTypeId === "rt_standard");
+
+    const ent = (await call("GET", "/v1/audit-log?action=room.type_changed&limit=10", null, admin)).j.entries || [];
+    const e = ent.find((x) => x.details.room === inRoom);
+    T("each change is audited with the old and new type and price", ent.length === 2 && !!e && e.details.from.roomTypeId === "rt_standard" && e.details.from.nightlyRateKes === types.rt_standard.nightlyRateKes && e.details.to.roomTypeId === other.id && e.details.staysKeepingTheirPrice === 1);
+  }
+
   // ================= facility prices and editing
   r = await call("POST", "/v1/facilities/fac_laundry/edit", { priceKes: 250, priceUnit: "per_kg" }, admin);
   T("an admin sets a facility price with its unit", r.s === 200 && r.j.facility.priceKes === 250 && r.j.facility.priceUnit === "per_kg");

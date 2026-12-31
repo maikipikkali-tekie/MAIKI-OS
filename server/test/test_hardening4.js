@@ -70,7 +70,8 @@ const inHours = (h) => new Date(Date.now() + h * 3600000).toISOString();
     JSON.stringify(raw[0] || {}).slice(0, 160));
   T("nothing readable is left in those columns", !raw.some((x) => /Zawadi|Amani|Baraka|711|example\.org/.test(x.name + x.phone + x.email)));
   T("an empty phone or email stays empty (nothing to hide)", raw[2] && raw[2].phone === "" && raw[2].email === "" && SEALED.test(raw[2].name));
-  T("references and programmes stay plain (they are how records are matched)", raw[0]?.reference === "H4-001" && raw[0]?.programme === "Nursing");
+  T("references stay plain (they are how records are matched)", raw[0]?.reference === "H4-001");
+  T("a programme or institution sent with the list is not kept", raw.length === 3 && raw.every((x) => x.programme === ""), JSON.stringify(raw.map((x) => x.programme)));
   T("the same name sealed twice looks different (no telling who is who by comparing)", raw[0] && raw[1] && raw[0].name !== raw[1].name);
 
   r = await call("GET", `${P}/residents?q=`, null, front);
@@ -87,6 +88,7 @@ const inHours = (h) => new Date(Date.now() + h * 3600000).toISOString();
   T("a bad offset is still refused", r.s === 400);
   r = await call("GET", `${P}/residents/${ids[0]}`, null, front);
   T("a resident's page shows the phone and email in plain words", r.s === 200 && r.j.resident.name === "Zawadi Otieno" && r.j.resident.phone === "+254 711 000 101" && r.j.resident.email === "zawadi@example.org");
+  T("...and no programme or institution", r.j.resident && !("programme" in r.j.resident) && !JSON.stringify(r.j).includes("Nursing"));
   const rev = r.j.resident?.revision;
   r = await call("POST", `${P}/residents/${ids[0]}`, { reference: "H4-001", name: "Zawadi A. Otieno", phone: "+254 711 000 199", email: "z.otieno@example.org", programme: "Nursing", revision: rev }, front);
   T("editing a resident works", r.s === 200, JSON.stringify(r.j).slice(0, 120));
@@ -94,6 +96,9 @@ const inHours = (h) => new Date(Date.now() + h * 3600000).toISOString();
   T("the edited details are sealed too", raw[0] && SEALED.test(raw[0].name) && SEALED.test(raw[0].phone) && !/Zawadi|199/.test(raw[0].name + raw[0].phone));
   r = await call("GET", `${P}/residents/${ids[0]}`, null, front);
   T("and read back as edited", r.j.resident?.name === "Zawadi A. Otieno" && r.j.resident?.phone === "+254 711 000 199");
+  raw = (await sqlRetry("SELECT programme FROM residents WHERE reference = 'H4-001'")).rows || [];
+  T("an edit that sends a programme does not store it", raw[0] && raw[0].programme === "");
+  T("the list sends no programme either", !JSON.stringify((await call("GET", `${P}/residents?q=`, null, front)).j.rows || []).includes("programme"));
   r = await call("POST", `${P}/residents`, { rows: [{ reference: "H4-002", name: "Someone Else" }], commit: true }, front);
   T("a reference already registered is still refused", r.s === 409 || (r.s === 200 && !r.j.ids), `${r.s}`);
 
@@ -135,6 +140,10 @@ const inHours = (h) => new Date(Date.now() + h * 3600000).toISOString();
   const oldStay = (await sqlRetry("SELECT resident FROM room_stays WHERE id = ?", [stayId])).rows || [];
   T("after a restart, details stored the old way are sealed", raw[0] && SEALED.test(raw[0].name) && SEALED.test(raw[0].phone) && SEALED.test(raw[0].email) && oldStay[0] && SEALED.test(oldStay[0].resident),
     JSON.stringify({ r: raw[0], s: oldStay[0] }).slice(0, 160));
+  raw = (await sqlRetry("SELECT programme FROM residents WHERE reference = 'H4-OLD'")).rows || [];
+  T("after a restart, a programme saved before is erased", raw[0] && raw[0].programme === "", JSON.stringify(raw[0] || {}));
+  const erased = (await sqlRetry("SELECT details FROM audit_log WHERE action = 'residents.programme_erased'")).rows || [];
+  T("...and the erase is audited once, with how many profiles", erased.length === 1 && (typeof erased[0].details === "string" ? JSON.parse(erased[0].details) : erased[0].details).profiles === 1, JSON.stringify(erased));
   const front2 = await dev("u_frontdesk");
   r = await call("GET", `${P}/residents/resident_h4old`, null, front2);
   T("and still read the same", r.j.resident?.name === "Old Style Resident" && r.j.resident?.email === "old@example.org");

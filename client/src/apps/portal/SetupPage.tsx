@@ -75,6 +75,8 @@ function GuestWifiSetup({ info, pid, onSaved }: { info: SetupOverview["guestInfo
 type RoomAdding = null | { k: "type" } | { k: "room"; typeId: string };
 
 function RoomsSetup({ data, pid, onSaved }: { data: SetupOverview; pid: string; onSaved: () => Promise<void> }) {
+  const { me } = usePortal();
+  const superAdmin = !!me.superAdmin;
   const [adding, setAdding] = useState<RoomAdding>(null);
   const labels = Object.fromEntries(data.amenities.map((a) => [a.code, a.label]));
   const done = () => { setAdding(null); onSaved(); };
@@ -103,7 +105,57 @@ function RoomsSetup({ data, pid, onSaved }: { data: SetupOverview; pid: string; 
       <div className="grid gap-4 lg:grid-cols-3">
         {data.roomTypes.map((t) => <RateCard key={t.id + t.nightlyRateKes + t.name + t.amenities.join()} t={t} labels={labels} amenities={data.amenities} onSaved={onSaved} onAddRoom={() => setAdding({ k: "room", typeId: t.id })} />)}
       </div>
+      {superAdmin && data.roomTypes.length > 1 && data.rooms.length > 0 && <RoomTypeChange data={data} onSaved={onSaved} />}
     </section>
+  );
+}
+
+// ---------------------------------------------------------------- the super admin moves one room to another type
+function RoomTypeChange({ data, onSaved }: { data: SetupOverview; onSaved: () => Promise<void> }) {
+  const toast = useToast();
+  const [roomId, setRoomId] = useState("");
+  const [typeId, setTypeId] = useState("");
+  const room = data.rooms.find((r) => r.id === roomId);
+  const typeOf = (id: string | null | undefined) => data.roomTypes.find((t) => t.id === id);
+  const from = typeOf(room?.roomTypeId);
+  const to = typeOf(typeId);
+  const ready = !!room && !!to && to.id !== room.roomTypeId;
+  const save = async () => {
+    if (!room || !to) return;
+    try {
+      const r = await post<{ staysKeepingTheirPrice: number }>(`/v1/rooms/${room.id}/type`, { roomTypeId: to.id });
+      toast(`Room ${room.number} is now ${to.name} (${kes(to.nightlyRateKes)} a night)${r.staysKeepingTheirPrice ? "; booked stays keep their price" : ""}`);
+      setRoomId(""); setTypeId("");
+      await onSaved();
+    } catch (e) { toast(errText(e), true); }
+  };
+  return (
+    <Card className="room-type-change mt-4">
+      <h3 className="flex items-center gap-1.5 text-base font-semibold"><Tag className="size-4" />Change a room's type</h3>
+      <p className="mb-2 text-sm text-mute">Moves one room to another type, and so to that type's price and amenities. A stay already booked or in the room keeps the price it was given; the new price applies from the next booking. Super admin only.</p>
+      <div className="grid gap-x-4 sm:grid-cols-2">
+        <div>
+          <Label htmlFor="rtc-room">Room</Label>
+          <Select id="rtc-room" value={roomId} onChange={(e) => { setRoomId(e.target.value); setTypeId(""); }}>
+            <option value="">Choose a room</option>
+            {data.rooms.map((r) => <option key={r.id} value={r.id}>{r.number}{typeOf(r.roomTypeId) ? ` · ${typeOf(r.roomTypeId)!.name}` : ""}</option>)}
+          </Select>
+        </div>
+        <div>
+          <Label htmlFor="rtc-type">New type</Label>
+          <Select id="rtc-type" value={typeId} disabled={!room} onChange={(e) => setTypeId(e.target.value)}>
+            <option value="">Choose a type</option>
+            {data.roomTypes.filter((t) => t.id !== room?.roomTypeId).map((t) => <option key={t.id} value={t.id}>{t.name} · {kes(t.nightlyRateKes)} a night</option>)}
+          </Select>
+        </div>
+      </div>
+      {ready && (
+        <div className="room-type-preview mt-2 rounded-lg border border-edge/10 px-3 py-2 text-[13px]">
+          Room {room!.number}: {from ? `${from.name}, ${kes(from.nightlyRateKes)}` : "no type"} → <b>{to!.name}, {kes(to!.nightlyRateKes)}</b> a night
+        </div>
+      )}
+      <AsyncButton size="sm" className="room-type-save mt-3" disabled={!ready} onClick={save}>Change the room's type</AsyncButton>
+    </Card>
   );
 }
 

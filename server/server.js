@@ -288,7 +288,8 @@ const routes = [
   route("POST", "/v1/room-types/:typeId", setup.updateRoomType),
   route("POST", "/v1/room-types/:typeId/delete", setup.deleteRoomType),
   route("POST", "/v1/properties/:propertyId/room-types", setup.createRoomType),
-  route("POST", "/v1/properties/:propertyId/rooms", setup.createRoom),
+  route("POST", "/v1/properties/:propertyId/rooms", setup.createRoom),
+  route("POST", "/v1/rooms/:roomId/type", setup.changeRoomType),
   route("GET", "/v1/properties/:propertyId/maintenance", hospitality.list),
   route("POST", "/v1/properties/:propertyId/maintenance", hospitality.createMaintenance),
   route("POST", "/v1/maintenance/:requestId/assign", hospitality.assign),
@@ -647,7 +648,8 @@ async function start() {
   await threats.loadBlocks(); // addresses still under a block
   await userstate.load(); // live role / property / switched-off state for every account
   { const n = await require("./lib/notify").sealStoredPhones(); if (n) console.log(`[startup] sealed ${n} stored phone number(s) with the master key`); }
-  { const n = await require("./lib/tenant").system(() => require("./lib/pii").sealStored(require("./db/connection"))); if (n) console.log(`[startup] sealed ${n} stored guest and resident detail(s) with the master key`); }
+  { const n = await require("./lib/tenant").system(() => require("./lib/pii").sealStored(require("./db/connection"))); if (n) console.log(`[startup] sealed ${n} stored guest and resident detail(s) with the master key`); }
+  { const n = await require("./lib/tenant").system(() => require("./routes/residents").eraseProgrammes()); if (n) console.log(`[startup] erased the programme / institution of ${n} resident profile(s)`); }
   await require("./lib/auditchain").sealAfterUpgrade(migrated.includes("048_audit_seal")); // first start with the keyed audit seal
   await propnames.load(); // property names for ticket cards
   if (process.env.MAIKI_DEV_LOGIN === "1") console.warn("[auth] WARNING: MAIKI_DEV_LOGIN=1 lets anyone sign in with just a user ID. For local demos and tests ONLY.");

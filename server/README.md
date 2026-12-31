@@ -8,9 +8,9 @@ Run commands from the repository root (see the root README). From this folder:
 ```
 npm start          # API on http://localhost:4000 (and the built web apps, if client/dist exists)
 npm run dev        # API in demo mode with sample tickets
-npm test           # 2473 API checks on throwaway databases (SQLite)
+npm test           # 2493 API checks on throwaway databases (SQLite)
 npm run test:pg    # the same checks on a real PostgreSQL server
-npm run test:ui    # 322 browser checks (build the client first; needs Playwright + Chromium)
+npm run test:ui    # 324 browser checks (build the client first; needs Playwright + Chromium)
 npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (build the client first)
 ```
 `MAIKI_DEV_LOGIN=1` lets anyone sign in with just a user ID. Demos and tests only, never on a real server.
@@ -255,7 +255,10 @@ npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (b
 - **Prices & setup** (permission `property.setup`: admins, grantable to managers): `GET /v1/properties/:id/setup` (room types with rates and rooms,
   every facility including removed ones), `POST /v1/room-types/:id {nightlyRateKes?, name?, description?, beds?, maxGuests?, sizeSqm?}`,
   `POST /v1/properties/:id/facilities` (add), `POST /v1/facilities/:id/edit`, `/remove {reason?}` (hidden, history kept; 409 while open tickets),
-  `/restore`. `POST /v1/properties/:id/room-types {name, beds, maxGuests, sizeSqm, nightlyRateKes, description?, amenities?}` adds a type;
+  `/restore`. `POST /v1/rooms/:roomId/type {roomTypeId}` moves one room to another type of its property, and so to its price and
+  amenities: **super admin only**, with a fresh sign-in, audited `room.type_changed` (old and new type and price). A stay already
+  booked or in the room keeps the price it was given (`room_stays.rate_kes`); 409 `too_many_guests` when a stay has more guests than
+  the new type takes. `POST /v1/properties/:id/room-types {name, beds, maxGuests, sizeSqm, nightlyRateKes, description?, amenities?}` adds a type;
   `POST /v1/room-types/:id/delete` only while no rooms use it; `amenities` on a type edit updates every room of that type (`room_type_amenities`).
   `POST /v1/properties/:id/rooms {number, roomTypeId, floor?, devices?}` adds a vacant room (floor read from 501 / 1203 / G02 if not given)
   with its type's amenities and the chosen devices. Facilities have `priceKes` (null = free) and `priceUnit` (per_visit, per_person, per_hour, per_day, per_night, per_kg, per_item);
@@ -382,7 +385,9 @@ npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (b
 - **Guest and resident details sealed at rest** (`lib/pii.js`): resident names, phone numbers and email addresses
   (`residents`) and the name on each stay (`room_stays.resident`) are sealed with `MAIKI_MASTER_KEY`. Search and sorting by
   name happen in the app after opening. Details stored before this are sealed at startup; under another key they read as
-  unknown (null), never as an error. References and programmes stay plain (they are how records are matched).
+  unknown (null), never as an error. References stay plain (they are how records are matched). No programme or institution is
+  kept: the field is ignored when sent, never returned, and values saved before were erased once at startup (audited
+  `residents.programme_erased`).
 - **Network collector reports signed** (`routes/netplatform.js`): each report carries an HMAC-SHA256 of `timestamp.body` with the
   collector's own password (24 random bytes, stored sealed with `MAIKI_MASTER_KEY`, shown once), a 5-minute freshness window and a
   replay refusal; 4 MB. Limits: 60 a minute per sender before the signature is checked (forged reports can't use up the box's

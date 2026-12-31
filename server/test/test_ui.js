@@ -635,6 +635,15 @@ const untilQueued = async (page, owner, n, ms = 15000) => { const t0 = Date.now(
   const r501 = (await api("GET", "/v1/properties/prop_kilimani/rooms/501", null, await dev("u_frontdesk"))).j;
   T("it starts empty with its type's amenities", r501.room.state === "vacant" && r501.type.name === "Family Suite" && r501.amenities.some((a) => a.code === "balcony"));
 
+  // the super admin moves room 501 to another type (and so another price)
+  await ad.click(".nav a:has-text('Prices & setup')"); await ad.waitForSelector(".room-type-change");
+  const r501id = (await ad.locator("#rtc-room option", { hasText: /^501/ }).getAttribute("value"));
+  await ad.selectOption("#rtc-room", r501id);
+  await ad.selectOption("#rtc-type", "rt_standard");
+  T("changing a room's type previews the old and new price", /501: Family Suite, KES 15,000 → Standard Studio, KES 7,000 a night/.test(await ad.locator(".room-type-preview").innerText()), await ad.locator(".room-type-preview").innerText().catch(() => ""));
+  await ad.click(".room-type-save"); await ad.waitForSelector("text=Room 501 is now Standard Studio");
+  T("the room moves to the new type and price", (await api("GET", "/v1/properties/prop_kilimani/rooms/501", null, await dev("u_frontdesk"))).j.type.nightlyRateKes === 7000 && (await ad.locator(".rate-card:has-text('Family Suite') >> text=0 rooms").count()) === 1);
+
   // ---------- admin: routine maintenance in Prices & setup
   await ad.click(".nav a:has-text('Prices & setup')"); await ad.waitForSelector(".routine-setup");
   await ad.click(".add-routine"); await ad.fill("#rt-title", "Service the generator");

@@ -100,7 +100,7 @@ is caught by **Security › Verify integrity**.
 
 ## Every file
 
-Made by `node scripts/codemap.js` from the note at the top of each file (485 files). Migrations are numbered and run in order; each has a SQLite and a PostgreSQL twin.
+Made by `node scripts/codemap.js` from the note at the top of each file (487 files). Migrations are numbered and run in order; each has a SQLite and a PostgreSQL twin.
 
 ### .claude/skills
 
@@ -188,7 +188,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (485 fil
 | [RaisePage.tsx](client/src/apps/portal/RaisePage.tsx) | Raise a ticket: staff report a problem in a room or facility; |
 | [ReportEnergy.tsx](client/src/apps/portal/ReportEnergy.tsx) | Reports › Energy: everything the property's power system did in the period. |
 | [ReportsPage.tsx](client/src/apps/portal/ReportsPage.tsx) | Reports: how the property is doing over a date range. |
-| [Residents.tsx](client/src/apps/portal/Residents.tsx) | Residents: people on longer stays (students, tenants, staff housing). |
+| [Residents.tsx](client/src/apps/portal/Residents.tsx) | Residents: people on longer stays (tenants, staff housing, long-stay guests). |
 | [RoomHardware.tsx](client/src/apps/portal/RoomHardware.tsx) | Room hardware: what in-room devices report (locks, meters, sensors) and the key-card jobs left by check-ins and check-outs. |
 | [RoomPanel.tsx](client/src/apps/portal/RoomPanel.tsx) | The selected room: what state it is in, what you can do next (one tap), and what is in it. |
 | [RoomsPage.tsx](client/src/apps/portal/RoomsPage.tsx) | Rooms board: see every room's state at a glance, filter, and act on a room in one tap. |
@@ -258,6 +258,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (485 fil
 | [Caddyfile](deploy/Caddyfile) | HTTPS in front of Maiki OS. Caddy gets and renews the certificate by itself (ports 80 and 443 must reach this server, and MAIKI_DOMAIN must point at it in DNS). |
 | [backup.sh](deploy/backup.sh) | One dated file with the database and the files (ticket photos, phone-alert keys). |
 | [count-rows.sql](deploy/count-rows.sql) | Rows per table, to compare a copy with the original (backup.sh, restore.sh). |
+| [create-media-vm.log](deploy/create-media-vm.log) | ********************* |
 | [create-media-vm.ps1](deploy/create-media-vm.ps1) | Creates the media server VM ("maiki-media") next to the app VM on this Hyper-V PC. |
 | [create-vm.ps1](deploy/create-vm.ps1) | Creates the rehearsal VM on a Windows PC with Hyper-V. |
 | [docker-compose.yml](deploy/docker-compose.yml) | Maiki OS on one server: the app behind Caddy (HTTPS). |
@@ -454,6 +455,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (485 fil
 | [mediaprobe.js](server/lib/mediaprobe.js) | Lengths and types of video and picture files, read from their headers (no ffmpeg). |
 | [mediastore.js](server/lib/mediastore.js) | The property's media server, from the app's side (the box runs media-store.js; |
 | [modules.js](server/lib/modules.js) | Whole modules can be paused on a deployment: |
+| [movefile.js](server/lib/movefile.js) | Moves a finished file into place. A rename is instant, but it only works inside one mount: |
 | [netplatform.js](server/lib/netplatform.js) | The network platform: switches, router and access points with their ports, VLANs and traffic, and every device seen on the property's network. |
 | [notify.js](server/lib/notify.js) | Alerts to people's phones (SMS and WhatsApp) for ticket events. |
 | [nova.js](server/lib/nova.js) | Read a site snapshot from an installer-provided JSON endpoint. |

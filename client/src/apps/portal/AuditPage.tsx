@@ -73,7 +73,9 @@ const LABELS: Record<string, string> = {
   "setup.room_type": "Changed a room type's details",
   "room_type.created": "Added a room type",
   "room_type.deleted": "Deleted a room type",
-  "room.created": "Added a room",
+  "room.created": "Added a room",
+  "room.type_changed": "Changed a room's type (and so its price)",
+  "residents.programme_erased": "Erased residents' programme / institution details",
   "facility.created": "Added a facility",
   "facility.updated": "Changed a facility's details",
   "facility.removed": "Removed a facility",
@@ -121,7 +123,7 @@ const label = (a: string) => LABELS[a] || (a.startsWith("room.") ? "Room: " + a.
 
 /** Red: someone may be trying something. Amber: powerful actions worth a second look. */
 const ALERTS = new Set(["security.auto_block", "auth.recheck_required", "auth.lockdown_refused", "auth.failed", "auth.locked", "auth.blocked", "ticket.access_denied", "guest.session_failed", "webhook.rejected"]);
-const SENSITIVE = new Set(["room.created", "room_type.deleted", "price.room_rate", "price.facility", "facility.removed", "security.ip_blocked", "security.ip_unblocked", "security.alert_resolved", "security.lockdown_started", "security.lockdown_ended", "apikey.created", "apikey.revoked", "webhook.added", "integration.added", "media.store_saved", "media.store_removed", "media.local_copies_deleted", "user.created", "user.updated", "user.disabled", "user.enabled", "access.granted", "access.revoked", "access.reset", "auth.mfa_reset", "auth.password_reset", "network.failover", "guest.code_issued", "guest.code_revoked", "pos_link.save", "auth.password_changed", "auth.mfa_enrolled", "auth.signout_all"]);
+const SENSITIVE = new Set(["room.created", "room.type_changed", "residents.programme_erased", "room_type.deleted", "price.room_rate", "price.facility", "facility.removed", "security.ip_blocked", "security.ip_unblocked", "security.alert_resolved", "security.lockdown_started", "security.lockdown_ended", "apikey.created", "apikey.revoked", "webhook.added", "integration.added", "media.store_saved", "media.store_removed", "media.local_copies_deleted", "user.created", "user.updated", "user.disabled", "user.enabled", "access.granted", "access.revoked", "access.reset", "auth.mfa_reset", "auth.password_reset", "network.failover", "guest.code_issued", "guest.code_revoked", "pos_link.save", "auth.password_changed", "auth.mfa_enrolled", "auth.signout_all"]);
 const severity = (a: string) => (ALERTS.has(a) ? "alert" : SENSITIVE.has(a) ? "sensitive" : "info");
 
 const CATEGORIES: { key: string; label: string; match: (a: string) => boolean }[] = [
@@ -131,7 +133,7 @@ const CATEGORIES: { key: string; label: string; match: (a: string) => boolean }[
   { key: "access", label: "People & access", match: (a) => a.startsWith("access.") || a.startsWith("user.") },
   { key: "ticket", label: "Tickets", match: (a) => a.startsWith("ticket.") },
   { key: "room", label: "Rooms & guests", match: (a) => a.startsWith("room.") || a.startsWith("guest.") },
-  { key: "price", label: "Prices & setup", match: (a) => a.startsWith("price.") || a.startsWith("setup.") || a.startsWith("room_type.") || a === "room.created" || /^facility\.(created|updated|removed|restored)$/.test(a) },
+  { key: "price", label: "Prices & setup", match: (a) => a.startsWith("price.") || a.startsWith("setup.") || a.startsWith("room_type.") || a === "room.created" || a === "room.type_changed" || /^facility\.(created|updated|removed|restored)$/.test(a) },
   { key: "ops", label: "Facilities & maintenance", match: (a) => a.startsWith("facility.") || a.startsWith("maintenance.") },
   { key: "network", label: "Network", match: (a) => a.startsWith("network.") },
   { key: "pay", label: "Payments", match: (a) => /^(invoice|payment|webhook)\./.test(a) },

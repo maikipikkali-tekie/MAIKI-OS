@@ -324,7 +324,9 @@ export interface RoomTypeSetup {
 export interface SetupFacility extends Facility { openTickets: number; removedAt: string | null; removedBy: string | null }
 export interface SetupOverview {
   roomTypes: RoomTypeSetup[]; facilities: SetupFacility[]; kinds: FacilityKind[]; priceUnits: PriceUnit[];
-  amenities: { code: string; label: string }[]; roomNumbers: string[]; floors: number[];
+  amenities: { code: string; label: string }[]; roomNumbers: string[]; floors: number[];
+  /** Every room and its type (the super admin can move a room to another type). */
+  rooms: { id: string; number: string; roomTypeId: string | null }[];
   /** What the guest page's Wi-Fi card shows. An empty name hides the card. */
   guestInfo: { wifiName: string; wifiPassword: string };
 }

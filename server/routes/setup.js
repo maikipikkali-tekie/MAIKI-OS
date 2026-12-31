@@ -84,8 +84,9 @@ async function overview(req, res, params) {
   if (!allowed(req, res, params.propertyId)) return;
   const prop = await repo.getProperty(params.propertyId);
   if (!prop) throw new HttpError(404, "not_found");
-  const rooms = await db.all("SELECT number, floor FROM rooms WHERE property_id = ?", [params.propertyId]);
+  const rooms = await db.all("SELECT id, number, floor, room_type_id FROM rooms WHERE property_id = ?", [params.propertyId]);
   json(res, 200, {
+    rooms: rooms.map((r) => ({ id: r.id, number: r.number, roomTypeId: r.room_type_id || null })).sort((a, b) => a.number.localeCompare(b.number, "en", { numeric: true })),
     roomTypes: await loadTypes(params.propertyId), facilities: await loadFacilities(params.propertyId), kinds: pd.FACILITY_KINDS, priceUnits: pd.PRICE_UNITS,
     amenities: Object.entries(pd.AMENITIES).map(([code, label]) => ({ code, label })),
     roomNumbers: rooms.map((r) => r.number).sort(), floors: [...new Set(rooms.map((r) => Number(r.floor)))].sort((a, b) => a - b),
@@ -211,6 +212,39 @@ async function createRoom(req, res, params, body) {
   json(res,201,{room:{number,floor,roomTypeId:type.id,roomType:type.name,state:"vacant"},units});
 }
 
+// POST /v1/rooms/:roomId/type   { roomTypeId }
+// Moves one room to another room type of its property, and so to that type's price and amenities. Super admin only,
+// with a fresh sign-in. A stay already booked or in the room keeps the price it was given (room_stays.rate_kes); the
+// new price applies from the next booking. Refused when a stay has more guests than the new type allows.
+async function changeRoomType(req, res, params, body) {
+  const auth = requireAuth(req, res); if (!auth) return;
+  const room = await db.get("SELECT * FROM rooms WHERE id = ?", [params.roomId]);
+  if (!room || !scope.canReach(auth, room.property_id)) throw new HttpError(404, "not_found");
+  if (!scope.isSuper(auth)) throw new HttpError(403, "forbidden", "only the super admin can change a room's type");
+  stepup.requireFresh(auth);
+  const to = await db.get("SELECT * FROM room_types WHERE id = ? AND property_id = ?", [String(body.roomTypeId || ""), room.property_id]);
+  if (!to) throw new HttpError(400, "invalid_request", "choose a room type of this property");
+  if (to.id === room.room_type_id) throw new HttpError(400, "invalid_request", `room ${room.number} is already ${to.name}`);
+  const from = room.room_type_id ? await db.get("SELECT * FROM room_types WHERE id = ?", [room.room_type_id]) : null;
+  const stays = await db.all("SELECT guests FROM room_stays WHERE room_id = ? AND status IN ('confirmed','waiting','in_house')", [room.id]);
+  const most = Math.max(0, ...stays.map((s) => Number(s.guests || 1)));
+  if (!room.bed_label && most > Number(to.max_guests))
+    throw new HttpError(409, "too_many_guests", `a stay in room ${room.number} has ${most} guests; ${to.name} takes up to ${to.max_guests}`);
+  await db.atomic(async () => {
+    await db.run("UPDATE rooms SET room_type_id = ?, revision = revision + 1 WHERE id = ?", [to.id, room.id]);
+    await copyAmenitiesToRoom(room.id, await typeAmenities(to.id));
+    await require("../db/accommodation").record(room.id, "type_changed", auth.sub);
+  });
+  await repo.audit(auth.sub, "room.type_changed", {
+    propertyId: room.property_id, roomId: room.id, room: room.number,
+    from: from ? { roomTypeId: from.id, roomType: from.name, nightlyRateKes: Number(from.nightly_rate_kes) } : null,
+    to: { roomTypeId: to.id, roomType: to.name, nightlyRateKes: Number(to.nightly_rate_kes) },
+    staysKeepingTheirPrice: stays.length,
+  });
+  require("../lib/events").publish({ type: "room", propertyId: room.property_id, change: "type" });
+  json(res, 200, { room: { id: room.id, number: room.number, roomTypeId: to.id, roomType: to.name, nightlyRateKes: Number(to.nightly_rate_kes) }, staysKeepingTheirPrice: stays.length });
+}
+
 // Reads and checks facility fields. `base` is the current row when editing (missing fields keep their value).
 function facilityFields(body, base) {
   const out = {};
@@ -323,4 +357,4 @@ async function guestInfo(req, res, params, body) {
   json(res, 200, { guestInfo: { wifiName: name || "", wifiPassword: pass || "" } });
 }
 
-module.exports = { guestInfo, overview, updateRoomType, createRoomType, deleteRoomType, createRoom, createFacility, editFacility, removeFacility, restoreFacility };
+module.exports = { guestInfo, overview, updateRoomType, createRoomType, deleteRoomType, createRoom, changeRoomType, createFacility, editFacility, removeFacility, restoreFacility };

@@ -55,13 +55,14 @@ async function run() {
     const download=page.waitForEvent("download");
     await click("Download CSV template");
     const header=(await require("node:fs/promises").readFile(await (await download).path(),"utf8")).trim();
-    const csv=header+'\r\nST-019,"Example, Jane",Design,,';
+    assert.equal(header.replace(/"/g,""),"reference,name,phone,email"); // no programme or institution
+    const csv=header+'\r\nST-019,"Example, Jane",,';
     await page.getByLabel("Resident CSV",{exact:true}).setInputFiles({name:"demo.csv",mimeType:"text/csv",buffer:Buffer.from(csv)});
     await click("Review records");
     await click("Import 1 resident");
     await click("Group booking");
     await page.getByLabel("Group semester").selectOption({label:"Semester A"});
-    await page.getByPlaceholder("UNI/123,599B").fill("ST-019,109");
+    await page.getByPlaceholder("RES-123,599B").fill("ST-019,109");
     await click("Preview allocations");
     await page.getByRole("button",{name:"Reserve 1 place"}).waitFor();
     await click("Directory");
@@ -78,9 +79,10 @@ async function run() {
     await click("Confirm allocation");
     await page.getByText(/Semester A · confirmed/).waitFor();
     await click("Edit profile");
-    await page.getByLabel("Programme or institution").fill("Engineering");
+    assert.equal(await page.getByLabel("Programme or institution").count(),0);
+    await page.getByLabel("Phone").fill("+254 700 111 222");
     await click("Save profile");
-    await page.getByText("Engineering",{exact:true}).waitFor();
+    await page.getByText(/\+254 700 111 222/).first().waitFor();
     console.log("Resident UI passed: term, CSV template, preview, intake, booking, history and profile edit");
     const rooms=base+"/v1/properties/prop_kilimani/rooms";
     const headers={authorization:"Bearer "+token};

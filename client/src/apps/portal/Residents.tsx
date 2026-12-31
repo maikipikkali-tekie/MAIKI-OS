@@ -1,4 +1,4 @@
-// Residents: people on longer stays (students, tenants, staff housing). Paste or type an intake list, keep each
+// Residents: people on longer stays (tenants, staff housing, long-stay guests). Paste or type an intake list, keep each
 // person's profile, set terms or semesters, allocate rooms (one person or a whole group), and run the waiting list.
 // Names and contact details are sealed on the server; every change is audited there.
 import { useState } from "react";
@@ -13,11 +13,14 @@ import { usePortal } from "./context";
 
 const field = "mt-1 w-full rounded-lg border border-edge/20 bg-panel px-3 py-2 text-sm text-fg";
 const panel = "space-y-3 rounded-xl border border-edge/15 p-3 text-sm";
-const columns = ["reference", "name", "programme", "phone", "email"] as const;
+// No programme or institution: only what a stay needs. A list made with the old five-column template still imports
+// (its programme column is dropped here and never sent).
+const columns = ["reference", "name", "phone", "email"] as const;
+const OLD_HEADER = "reference,name,programme,phone,email";
 type Profile = Record<(typeof columns)[number], string>;
 type Person = Profile & { id: string; revision: number };
 type Term = { id: string; name: string; starts_at: string; ends_at: string };
-type Directory = { rows: Pick<Person, "id" | "name" | "reference" | "programme">[]; total: number; terms: Term[] };
+type Directory = { rows: Pick<Person, "id" | "name" | "reference">[]; total: number; terms: Term[] };
 type History = {
   id: string;
   number: string;
@@ -29,8 +32,8 @@ type History = {
   checked_out_at: string | null;
 };
 type Review = Partial<Profile> & { row: number; error?: string };
-const labels = { reference: "Student ID or resident reference", name: "Full name", programme: "Programme or institution", phone: "Phone", email: "Email" };
-const blank: Profile = { name: "", reference: "", phone: "", email: "", programme: "" };
+const labels = { reference: "Resident reference", name: "Full name", phone: "Phone", email: "Email" };
+const blank: Profile = { name: "", reference: "", phone: "", email: "" };
 const when = (v: string | null) =>
   v ? new Date(v).toLocaleString("en-GB", { timeZone: "Africa/Nairobi", dateStyle: "medium", timeStyle: "short" }) : "Unscheduled";
 
@@ -49,7 +52,8 @@ function parseIntake(text: string): Profile[] {
         .toLowerCase(),
     )
     .join(",");
-  if (header !== columns.join(",")) throw Error("Use the template header with all five columns.");
+  const old = header === OLD_HEADER;
+  if (!old && header !== columns.join(",")) throw Error("Use the template header with all four columns.");
   if (!lines.length || lines.length > 250) throw Error("Choose a CSV with 1–250 records.");
   return lines.map((line, index) => {
     // One record per line. Accept quoted commas and doubled quotation marks.
@@ -61,7 +65,8 @@ function parseIntake(text: string): Profile[] {
       fields.push((m[1] ?? m[2]).replace(/""/g, '"'));
       rest = rest.slice(m[0].length);
     }
-    if (fields.length !== columns.length) throw Error("Expected five columns in record " + (index + 1));
+    if (old) fields.splice(2, 1);
+    if (fields.length !== columns.length) throw Error(`Expected ${old ? "five" : "four"} columns in record ` + (index + 1));
     return Object.fromEntries(columns.map((k, i) => [k, fields[i]])) as Profile;
   });
 }
@@ -89,7 +94,7 @@ function Intake({ url, done }: { url: string; done: () => void }) {
   };
   return (
     <div className={panel}>
-      <p>One student per row, up to 250 per batch. Include a unique reference and name. Leave optional fields empty. Import creates profiles only.</p>
+      <p>One resident per row, up to 250 per batch. Include a unique reference and name. Leave optional fields empty. Import creates profiles only.</p>
       <Button size="sm" variant="ghost" onClick={() => download("resident-intake.csv", [[...columns]])}>
         Download CSV template
       </Button>
@@ -484,7 +489,7 @@ function Profile({ url, id, board, terms, refresh }: { url: string; id: string; 
             }}
           />
         ) : (
-          <p className="break-words text-mute">{[resident.programme, resident.phone, resident.email].filter(Boolean).join(" · ") || "No contact details"}</p>
+          <p className="break-words text-mute">{[resident.phone, resident.email].filter(Boolean).join(" · ") || "No contact details"}</p>
         )}
       </div>
       <Allocation person={resident} terms={terms} board={board} refresh={reload} />
@@ -567,7 +572,7 @@ function GroupBooking({ url, terms, refresh }: { url: string; terms: Term[]; ref
           rows={5}
           disabled={busy}
           value={text}
-          placeholder="UNI/123,599B"
+          placeholder="RES-123,599B"
           onChange={(e) => {
             edit(e.target.value);
             show([]);
@@ -671,7 +676,7 @@ export function Residents({ board, refresh }: { board: RoomBoard; refresh: () =>
             <input
               className={field}
               aria-label="Search resident directory"
-              placeholder="Search name or student ID"
+              placeholder="Search name or reference"
               maxLength={100}
               value={q}
               onChange={(e) => {
@@ -692,7 +697,7 @@ export function Residents({ board, refresh }: { board: RoomBoard; refresh: () =>
                   <b>{r.name}</b>
                   <br />
                   <span className="text-xs text-mute">
-                    {r.reference} · {r.programme}
+                    {r.reference}
                   </span>
                 </button>
               ))}

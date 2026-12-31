@@ -103,6 +103,23 @@ async function backups(req, res) {
   if (!require("../lib/scope").isSuper(auth)) throw new HttpError(403, "forbidden", "only the super admin sees the backups");
   res.end(JSON.stringify(await require("../lib/backupStatus").read()));
 }
+// GET /v1/admin/servers   is every server OK: this one, the database, each property's media server, relay and network box
+async function servers(req, res) {
+  const auth = requireAuth(req, res); if (!auth) return;
+  if (!require("../lib/scope").isSuper(auth)) throw new HttpError(403, "forbidden", "only the super admin sees every server");
+  res.end(JSON.stringify(await require("../lib/servers").overview()));
+}
+// POST /v1/admin/servers/check   check every media server now, then answer as GET does
+async function checkServers(req, res) {
+  const auth = requireAuth(req, res); if (!auth) return;
+  if (!require("../lib/scope").isSuper(auth)) throw new HttpError(403, "forbidden", "only the super admin checks every server");
+  const hit = require("../lib/ratelimit").hit(`servers-check:${auth.sub}`, 6, 60000);
+  if (!hit.allowed) throw new HttpError(429, "rate_limited", "too many checks; wait a minute");
+  const S = require("../lib/servers");
+  const r = await S.checkMediaServers();
+  await repo.audit(auth.sub, "servers.checked", r);
+  res.end(JSON.stringify(await S.overview()));
+}
 // GET /v1/me/inbox[?unread=1]   your newest in-app messages and how many are unread
 async function myInbox(req, res) {
   const auth = requireAuth(req, res); if (!auth) return;
@@ -164,4 +181,4 @@ async function removePush(req, res, params, body) {
   res.end(JSON.stringify({ ok: true, removed: n, devices: await wp.count(auth.sub) }));
 }
 
-module.exports = { setMyEmail, confirmMyEmail, removeMyEmail, backups, myPush, addPush, removePush, setMyLang, me, setMyNotifications, listNotifications, runNotifications, myInbox, readInbox };
+module.exports = { setMyEmail, confirmMyEmail, removeMyEmail, backups, servers, checkServers, myPush, addPush, removePush, setMyLang, me, setMyNotifications, listNotifications, runNotifications, myInbox, readInbox };

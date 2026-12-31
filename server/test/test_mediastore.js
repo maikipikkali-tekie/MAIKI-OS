@@ -200,6 +200,17 @@ const filesUnder = (dir) => { const out = []; const walk = (d) => { let e = []; 
   T("--delete-local frees the app server's copy only where the media server's copy checks out", out.status === 0 && !fs.existsSync(fileA) && fs.existsSync(fileB), out.stdout + out.stderr);
   T("...and the moved one still plays", (await call("GET", a2.url)).s === 200);
 
+  // ================= every server at a glance (Admin page, next to Backups)
+  const other = (await call("POST", "/v1/properties", { name: "Boxless Lodge", kind: "hotel", city: "Nairobi" }, admin)).j.property;
+  r = await call("GET", "/v1/admin/servers", null, admin);
+  const kil = (j) => (j.properties || []).find((p) => p.id === "prop_kilimani") || {};
+  T("the super admin sees every server: this one, the database and the media server", r.s === 200 && r.j.app.state && r.j.database.state === "ok" && kil(r.j).media && kil(r.j).media.state === "ok" && kil(r.j).media.host === `127.0.0.1:${STORE}`, JSON.stringify(r.j).slice(0, 300));
+  T("...with its free space", Number(kil(r.j).media.freeBytes) > 0 && Number(kil(r.j).media.totalBytes) > 0);
+  T("...and a property without a box says so", (r.j.properties || []).some((p) => p.id === (other && other.id) && p.media === null && p.relay === null && p.collector === null), JSON.stringify(other));
+  T("no secret is in the answer", !r.b.toString().includes(PASSWORD) && !/sealed/.test(r.b.toString()));
+  T("a property manager may not see every server (403)", (await call("GET", "/v1/admin/servers", null, mgr)).s === 403 && (await call("POST", "/v1/admin/servers/check", {}, mgr)).s === 403);
+  T("nobody signed in: 401", (await call("GET", "/v1/admin/servers")).s === 401);
+
   // ================= the media server goes down
   store.kill("SIGKILL");
   await sleep(300);
@@ -215,13 +226,20 @@ const filesUnder = (dir) => { const out = []; const walk = (d) => { let e = []; 
   T("it is shown as offline", (await call("GET", `${K}/media/store`, null, admin)).j.store.status === "offline");
   T("the rest of the app works: health, sign-in and the TV channels", (await call("GET", "/v1/health")).s === 200 && !!(await tok("u_frontdesk")) && (await call("GET", `${K}/media`, null, mgr)).s === 200);
   T("a film still on the app server still plays", (await call("GET", b2.url)).s === 200);
-  T("the outage is audited", (await audit("media.store_unreachable")).length >= 1);
+  T("the outage is audited once, not for every failed call", (await audit("media.store_unreachable")).length === 1, String((await audit("media.store_unreachable")).length));
+  r = await call("POST", "/v1/admin/servers/check", {}, admin);
+  T("Check now shows the media server down, and the whole answer as not OK", r.s === 200 && kil(r.j).media.state === "bad" && kil(r.j).state === "bad" && r.j.state === "bad" && r.j.summary.bad >= 1, JSON.stringify(r.j).slice(0, 300));
+  T("...in plain words", /cannot be reached/i.test(kil(r.j).media.message), kil(r.j).media.message);
+  T("...audited, and still one outage entry", (await audit("servers.checked")).length === 1 && (await audit("media.store_unreachable")).length === 1);
   T("the media server cannot be removed while items are kept on it", (await call("POST", `${K}/media/store`, { remove: true }, admin)).s === 409);
 
   // back up: everything plays again
   store = startStore(STORE, STORE_DIR, 0);
   await waitStore(STORE);
   T("back again: the film plays", (await call("GET", big.url)).s === 200);
+  r = await call("POST", "/v1/admin/servers/check", {}, admin);
+  T("Check now shows it OK again", r.s === 200 && kil(r.j).media.state === "ok", JSON.stringify(kil(r.j)));
+  T("coming back is audited", (await audit("media.store_back_online")).length === 1);
 
   // a full media server: a new address needs its password typed again
   T("a new address without its password is refused", (await call("POST", `${K}/media/store`, { url: `http://127.0.0.1:${FULL}` }, admin)).s === 400);

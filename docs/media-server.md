@@ -68,6 +68,7 @@ The app and the media server reach each other only on addresses that stay the sa
      `sudo cat /srv/maiki/secrets/relay-password`. Press **Test** (it lists `cam-test`), then **Save relay**.
 
 From then on, new uploads go straight to the media server, and nothing is staged on the app server's disk.
+The super admin's **Admin** page shows it under **Servers**, next to **Backups**, with its free space. It is checked every 5 minutes, and **Check now** checks it at once.
 
 ## Moving what is already on the app server
 

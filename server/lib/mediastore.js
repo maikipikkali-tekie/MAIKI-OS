@@ -118,9 +118,11 @@ async function ok(t, method, pathq, opts) {
 }
 
 /** Free space and that the password works: { freeBytes, totalBytes, reserveBytes }. Notes the result. */
-async function info(pid, t) {
+async function info(pid, t, opts) {
   try {
-    const b = await ok(t, "GET", "/v1/info");
+    const b = await ok(t, "GET", "/v1/info", opts);
+    const before = await row(pid);
+    if (before && before.status === "offline") try { await require("../db/repository").audit("system", "media.store_back_online", { propertyId: pid, downSince: iso(before.last_check_at) }); } catch { /* still marked online below */ }
     await db.run("UPDATE media_stores SET status = 'online', last_check_at = ?, last_error = '', free_bytes = ?, total_bytes = ? WHERE property_id = ?", [nowIso(), b.freeBytes, b.totalBytes, pid]);
     return b;
   } catch (e) { await noteDown(pid, e); throw e; }
@@ -151,7 +153,9 @@ async function noteDown(pid, e) {
   if (!e || e.code !== "media_server_unreachable") return;
   const r = await row(pid);
   if (!r) return;
+  const wasDown = r.status === "offline"; // the audit trail gets the moment it went down, not every failed check after
   await db.run("UPDATE media_stores SET status = 'offline', last_check_at = ?, last_error = ? WHERE property_id = ?", [nowIso(), String(e.message).slice(0, 200), pid]);
+  if (!wasDown) try { await require("../db/repository").audit("system", "media.store_unreachable", { propertyId: pid, reason: String(e.message).slice(0, 200) }); } catch { /* the inbox has it */ }
   const day = nowIso().slice(0, 10);
   if (r.alerted_at && iso(r.alerted_at).slice(0, 10) === day) return;
   await db.run("UPDATE media_stores SET alerted_at = ? WHERE property_id = ?", [nowIso(), pid]);
@@ -160,7 +164,6 @@ async function noteDown(pid, e) {
     const managers = await db.all("SELECT id FROM users WHERE disabled_at IS NULL AND ((property_id = ? AND role IN ('manager','admin')) OR (role = 'admin' AND property_id IS NULL))", [pid]);
     await require("./inbox").add(managers.map((m) => m.id), { propertyId: pid, kind: "media_server_down", title: `The media server cannot be reached: ${String(e.message).slice(0, 120)}. Uploads and films stored there wait until it is back.`, link: "#/media", dedupeKey: `media-store:down:${pid}:${day}` });
   } catch (err) { console.error("[media-store] alert:", err.message); }
-  try { await require("../db/repository").audit("system", "media.store_unreachable", { propertyId: pid, reason: String(e.message).slice(0, 200) }); } catch { /* the inbox has it */ }
 }
 
 module.exports = { DEFAULT_PORT, resolve, row, target, save, remove, shape, call, info, startUpload, appendPiece, finishUpload, cancelUpload, deleteFile, list, stat, placeOf, playPath, openFile, noteDown, unreachable };

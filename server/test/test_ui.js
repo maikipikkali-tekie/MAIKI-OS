@@ -485,6 +485,10 @@ const untilQueued = async (page, owner, n, ms = 15000) => { const t0 = Date.now(
   await ad.goto(BASE + "/#/admin"); await ad.waitForSelector(".people");
   await ad.waitForSelector("[data-testid=backups-card]");
   T("the super admin's Admin page shows the backup state (not set up in development) and the recovery targets", (await ad.locator("[data-testid=backups-card]:has-text('Not set up')").count()) === 1 && (await ad.locator("[data-testid=backups-card]:has-text('back within 2 h')").count()) === 1);
+  await ad.waitForSelector("[data-testid=servers-card] [data-server=app]");
+  T("next to it, every server: this one and the database, each with its state in words", (await ad.locator("[data-testid=servers-card] [data-server=app]:has-text('App server')").count()) === 1 && (await ad.locator("[data-testid=servers-card] [data-server=database][data-state=ok]:has-text('OK')").count()) === 1);
+  await ad.click("[data-testid=servers-check]"); await ad.waitForSelector("text=Checked every server");
+  T("Check now checks them again", (await ad.locator("[data-testid=servers-summary]:has-text('OK')").count()) === 1);
   await ad.click("button:has-text('Add person')");
   await ad.fill("#np-name", "Neema Achieng"); await ad.selectOption("#np-role", "housekeeping");
   await ad.click("button:has-text('Create account')"); await ad.waitForSelector(".secret-box");
@@ -967,7 +971,7 @@ const untilQueued = async (page, owner, n, ms = 15000) => { const t0 = Date.now(
   await pa.goto(BASE + "/"); await pa.evaluate((t) => sessionStorage.setItem("maiki.token", t), await dev(kAdmin.id));
   await pa.goto(BASE + "/#/admin"); await pa.reload(); await pa.waitForSelector(".people .person-row");
   T("a property admin's Admin page shows only their property and its people", (await pa.locator(".prop-card").count()) === 1 && (await pa.locator(".prop-card[data-prop=prop_karen_gardens]").count()) === 1 && (await pa.locator(".person-row[data-user=u_manager]").count()) === 0 && (await pa.locator(".system-totals").count()) === 0);
-  T("a property admin sees no backups card", (await pa.locator("[data-testid=backups-card]").count()) === 0);
+  T("a property admin sees no backups or servers card", (await pa.locator("[data-testid=backups-card]").count()) === 0 && (await pa.locator("[data-testid=servers-card]").count()) === 0);
   T("a property admin has no switcher and no system-wide pages", (await pa.locator("#prop-switch").count()) === 0 && (await pa.locator(".nav a:has-text('Audit')").count()) === 0 && (await pa.locator(".nav a:has-text('Roles & access')").count()) === 0 && (await pa.locator(".who:has-text('Property admin')").count()) === 1);
   await pa.click("button:has-text('Add person')");
   T("a property admin cannot make admins", (await pa.locator("#np-role option[value=admin]").count()) === 0 && (await pa.locator("#np-prop option").count()) === 1);

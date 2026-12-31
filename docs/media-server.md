@@ -33,14 +33,29 @@ The app and the media server reach each other only on addresses that stay the sa
    & "E:\MAIKI OS\maiki-os\deploy\create-media-vm.ps1" -DryRun   # look first
    & "E:\MAIKI OS\maiki-os\deploy\create-media-vm.ps1"
    ```
-   This creates `maiki-media` with 2 processors, 2 GB of memory, a 20 GB system disk and a 100 GB data disk (both
-   disks grow as they fill), with one card on `MaikiLAN` and one on `InternalNet`. The VM starts by itself with the PC.
+   This creates `maiki-media` with 2 processors and a 20 GB system disk, with one card on `MaikiLAN` and one on
+   `InternalNet`, then starts the Ubuntu installer. The 100 GB data disk is added only after Ubuntu is installed (step
+   2), so the installer shows one disk and the system cannot land on the media disk. Both disks grow as they fill. The
+   VM starts by itself with the PC.
+
+   Memory is dynamic: 1.5 GB at start, then 1 to 2 GB as needed, so it gives memory back to the PC when idle. The
+   script starts the VM only when the PC has at least 2 GB free. If it stops with "Not enough free memory", close some
+   browser tabs or programs and run it again. Running it again is safe: it keeps what is there and starts a VM that is
+   off.
 
    Add `-PinAppVm` to fix the app VM's card IDs as well. That switches the app VM off for about a minute; it asks first.
 2. **Install Ubuntu Server** in the window that opens:
    - tick *Install OpenSSH server*;
    - choose your own user name and password;
-   - install onto the **20 GB** disk and leave the 100 GB disk empty.
+   - install onto the **20 GB** disk, the only one shown.
+
+   When it has restarted, run the script from step 1 again (as Administrator). It adds the 100 GB data disk while the
+   VM runs, and takes the installer out.
+
+   If Ubuntu was installed onto the wrong disk, start over with
+   `& "E:\MAIKI OS\maiki-os\deploy\create-media-vm.ps1" -Reinstall`. It asks first, shuts the VM down, deletes the
+   data disk and boots the installer again. After a reinstall the box has a new identity, so on this PC run
+   `ssh-keygen -R <box address>`, then `ssh-copy-id <you>@<box address>`.
 3. **Copy the code onto the box and run the setup.** From this PC:
    ```bash
    scp /e/VMs/maiki.tgz <you>@<box address>:~        # the same package the app VM gets
@@ -68,6 +83,21 @@ The app and the media server reach each other only on addresses that stay the sa
      `sudo cat /srv/maiki/secrets/relay-password`. Press **Test** (it lists `cam-test`), then **Save relay**.
 
 From then on, new uploads go straight to the media server, and nothing is staged on the app server's disk.
+
+### One box for several properties
+One media server can serve more than one property on the same site, while each waits for its own:
+- **Films and uploads:**
+  - enter the same address and store password on each property's **Media server** card;
+  - each property's uploads go to their own folder (`/srv/maiki/uploads/<property>`);
+  - give each property its own library folder in TV settings (for example its property ID).
+- **Cameras:**
+  - recordings and camera alarms go to one **home property**, the one named in the setup command;
+  - only that property gets the **Site relay** card filled in.
+- **Only for one owner:** the properties share the store password, so do this only when they have the same owner.
+- **Splitting later:**
+  1. set up the new box;
+  2. run the move script for the property that leaves;
+  3. change that property's Media server address in the portal.
 The super admin's **Admin** page shows it under **Servers**, next to **Backups**, with its free space. It is checked every 5 minutes, and **Check now** checks it at once.
 
 ## Moving what is already on the app server

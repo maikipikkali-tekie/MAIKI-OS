@@ -30,6 +30,19 @@ KEEP="${RELAY_KEEP_HOURS:-72}"
 [[ "$KEEP" =~ ^[0-9]+$ ]] || stop "RELAY_KEEP_HOURS must be a whole number of hours"
 OWNER="${SUDO_USER:-}"
 
+# ---------------------------------------------------------------- 0. the system disk
+# Ubuntu's installer gives the system only part of its LVM disk (10 of 17 GB on a 20 GB disk): give it the rest, so
+# Docker's images and logs have room. Only grows; nothing is formatted.
+rootdev="$(findmnt -no SOURCE /)"
+if command -v lvs >/dev/null && lvs "$rootdev" >/dev/null 2>&1; then
+  vg="$(lvs --noheadings -o vg_name "$rootdev" | tr -d ' ')"
+  vgfree="$(vgs --noheadings --units b --nosuffix -o vg_free "$vg" | tr -d ' ')"
+  if [ "${vgfree:-0}" -gt $((1024 ** 3)) ]; then
+    say "== 0. Giving the system the rest of its disk ($((vgfree / 1024 ** 3)) GB more)"
+    lvextend -q -r -l +100%FREE "$rootdev"
+  fi
+fi
+
 # ---------------------------------------------------------------- 1. the data disk
 say "== 1. Data disk"
 if mountpoint -q "$DATA"; then
@@ -184,6 +197,16 @@ MAIKI_APP_URL=$APP
 EOF
 chmod 600 "$HERE/.env"
 
+# A copy of the app server's image saves the build (and a small box may not have the memory for one):
+#   ssh <you>@<app server> 'docker save maiki-os:latest | gzip' | ssh <you>@<box> 'cat > ~/maiki-image.tar.gz'
+if ! docker image inspect maiki-os:latest >/dev/null 2>&1; then
+  home="$( [ -n "$OWNER" ] && getent passwd "$OWNER" | cut -d: -f6 || true)"
+  tarball="${home:-/root}/maiki-image.tar.gz"
+  if [ -f "$tarball" ]; then
+    say "Loading the Maiki image from $tarball…"
+    gunzip -c "$tarball" | docker load
+  fi
+fi
 if ! docker image inspect maiki-os:latest >/dev/null 2>&1; then
   say "Building the Maiki image here (10 to 20 minutes the first time)…"
   docker build -t maiki-os:latest "$REPO"

@@ -19,6 +19,7 @@ deploy/.env*
 
 # local record written by deploy/fix-vm-network.ps1 (addresses of this PC)
 deploy/fix-vm-network.log
+deploy/create-media-vm.log
 # machine-specific Compose settings (see DEPLOY.md, "Site down after the VM restarts?")
 deploy/docker-compose.override.yml
 # the site relay's settings on a server (relay password, camera addresses): written by deploy/relay-setup.sh

@@ -74,6 +74,27 @@ const filesUnder = (dir) => { const out = []; const walk = (d) => { let e = []; 
   const K = "/v1/properties/prop_kilimani";
   const audit = async (a) => (await call("GET", `/v1/audit-log?action=${a}&limit=100`, null, admin)).j.entries || [];
 
+  // ================= finishing a file across Docker mounts (the box mounts tmp/ and uploads/ separately: EXDEV)
+  {
+    const { moveFile } = require("../lib/movefile");
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), "maiki-move-"));
+    const put = (n, s) => { fs.writeFileSync(path.join(d, n), s); return path.join(d, n); };
+    const exdev = () => Object.assign(new Error("cross-device link not permitted"), { code: "EXDEV" });
+    const crossMount = { ...fs.promises, rename: async () => { throw exdev(); } };
+    let a = put("a.part", "film-a");
+    T("a file in the same mount is renamed into place", (await moveFile(a, path.join(d, "a.mp4"))) === "renamed" && fs.readFileSync(path.join(d, "a.mp4"), "utf8") === "film-a" && !fs.existsSync(a));
+    a = put("b.part", "film-b");
+    T("across mounts (EXDEV) it is copied whole and the part file removed", (await moveFile(a, path.join(d, "b.mp4"), crossMount)) === "copied" && fs.readFileSync(path.join(d, "b.mp4"), "utf8") === "film-b" && !fs.existsSync(a));
+    a = put("c.part", "film-c-new"); put("c.mp4", "film-c-old");
+    let err = null; try { await moveFile(a, path.join(d, "c.mp4"), crossMount); } catch (e) { err = e; }
+    T("...never over a file already there (both kept)", err && err.code === "EEXIST" && fs.readFileSync(path.join(d, "c.mp4"), "utf8") === "film-c-old" && fs.existsSync(a));
+    a = put("e.part", "film-e");
+    const halfway = { ...crossMount, copyFile: async (s, t) => { fs.writeFileSync(t, "fil"); throw Object.assign(new Error("no space left"), { code: "ENOSPC" }); } };
+    err = null; try { await moveFile(a, path.join(d, "e.mp4"), halfway); } catch (e) { err = e; }
+    T("...and a copy that fails half way leaves no half file (the part file is kept)", err && err.code === "ENOSPC" && !fs.existsSync(path.join(d, "e.mp4")) && fs.existsSync(a));
+    fs.rmSync(d, { recursive: true, force: true });
+  }
+
   // ================= the store on its own: who it trusts
   let r = await req(STORE, "GET", "/health");
   T("store /health says only ok", r.s === 200 && JSON.stringify(r.j) === '{"ok":true}');

@@ -19,6 +19,7 @@ const crypto = require("crypto");
 const sign = require("./lib/storesign");
 const { durationOf, sniff } = require("./lib/mediaprobe");
 const disk = require("./lib/diskguard");
+const { moveFile } = require("./lib/movefile");
 
 const PORT = Number(process.env.MAIKI_STORE_PORT || 8890);
 const HOST = process.env.MAIKI_STORE_HOST || "0.0.0.0";
@@ -150,7 +151,7 @@ async function finishUpload(u) {
   const file = `${u.id}.${EXT_OF[u.head]}`;
   const dest = fileOf("uploads", u.pid, file);
   fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o750 });
-  fs.renameSync(u.tmp, dest);
+  await moveFile(u.tmp, dest);   // a plain rename fails across Docker mounts (EXDEV): then copied
   return { file, mime: u.head, size: u.size, sha256: await hashFile(dest), duration: u.head.startsWith("video/") ? durationOf(dest, u.head) : null };
 }
 

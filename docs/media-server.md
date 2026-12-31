@@ -126,6 +126,38 @@ in the list keep their channels and programmes, because they are matched by thei
 - From Windows: WinSCP (SFTP to the box's address, its user and password), or in Git Bash
   `scp -r "Season 1" <you>@<box address>:/srv/maiki/library/<folder>/`.
 - Name films `Title (Year).mp4` and episodes `Show S01E03 Title.mp4`, optionally inside a folder named after the show.
+  Downloaded names work too: release tags such as `1080p.WEBRip.x264-GROUP` are left out of the title.
+
+### The film converter
+Films from a disk or a download often do not play in a browser or on a room TV:
+- **MKV** files do not play in any browser.
+- **DTS and Dolby sound** (AC-3, E-AC-3, "DD5.1", "DDP5.1") play silently.
+- **x265 10-bit** pictures cannot be decoded by many TVs and browsers.
+- **An index at the end of the file** makes a film slow to start and to seek.
+
+The box's `converter` service (`deploy/media-box/convert.sh`) fixes all four by itself:
+- **When it runs:** every 10 minutes it looks through `/srv/maiki/library`, one film at a time, at the lowest priority.
+- **Pictures:**
+  - already H.264 8-bit: copied as they are. That is quick, a few minutes a film.
+  - anything else: made into H.264, at most 1920 wide. That is slow on a 2-core box: about the film's length or longer.
+- **Sound:** AAC is copied. DTS and Dolby become AAC stereo.
+- **The new file** is an MP4 with the index at the front, put in the film's place: same folder, same name, `.mp4`.
+  - Press **Scan the folder** afterwards.
+  - A film already listed as an MP4 keeps its channels and programmes.
+- **The original** moves to `/srv/maiki/library/.originals/`. Once you are happy, set `KEEP_ORIGINALS=no` in
+  `deploy/media-box/.env`; after that, each original is deleted once its MP4 has opened and its length matches.
+  The `.originals` folder you empty by hand.
+- **It leaves a film alone:**
+  - while it is still being copied (changed in the last 2 minutes);
+  - while the disk lacks room for one more copy plus the 2 GB reserve.
+- **A film that fails** is listed in `library/.convert/failed`. It is not tried again until its size changes.
+- **Subtitle tracks** are not carried over. They stay in the original.
+
+```bash
+cd ~/maiki-os/deploy/media-box
+docker compose logs -f converter            # what it is doing
+cat /srv/maiki/library/.convert/last-pass   # when it last looked
+```
 
 **The relay on the app server:** after the box's relay is registered, start the app VM without `--profile relay`. Its
 test recordings are not moved.

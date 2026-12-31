@@ -27,7 +27,7 @@ const size = (b: number) => (b >= 1073741824 ? `${(b / 1073741824).toFixed(1)} G
 const ago = (iso: string | null, now: number) => { if (!iso) return "never"; const s = Math.max(0, (now - Date.parse(iso)) / 1000); return s < 60 ? "just now" : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 86400 ? `${Math.floor(s / 3600)} h ago` : when(iso); };
 const today = () => new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 10);
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-const NEEDS: Record<NonNullable<MediaItem["needs"]>, string> = { convert: "Convert to MP4 to play", missing: "File missing from the folder", length: "Set its length" };
+const NEEDS: Record<NonNullable<MediaItem["needs"]>, string> = { convert: "Needs converting to MP4 (a media server does it by itself: scan again later)", missing: "File missing from the folder", length: "Set its length" };
 
 type Tab = "air" | "guide" | "channels" | "library" | "ads" | "screens" | "settings";
 
@@ -254,7 +254,7 @@ function ItemSheet({ item, d, episodes, onPick, onClose, onTab, reload }: { item
   };
   return (
     <Sheet title={item.title} onClose={onClose} className="media-sheet"
-      hero={ok && item.url ? (image ? <img className="cine-art" src={item.url} alt={item.title} /> : <video key={item.id} className="cine-art" src={item.url} controls autoPlay muted playsInline />) : <div className="cine-art cine-art-tint" style={tint(item.title)}><span>{item.title}</span></div>}>
+      hero={ok && item.url ? (image ? <img className="cine-art" src={item.url} alt={item.title} /> : <FilmVideo key={item.id} className="cine-art" src={item.url} label={item.title} />) : <div className="cine-art cine-art-tint" style={tint(item.title)}><span>{item.title}</span></div>}>
       <div className="cine-live">{KIND[item.kind]}{item.series ? ` · ${item.series}` : ""}</div>
       <h2 className="cine-title text-[clamp(1.6rem,3.5vw,2.6rem)]">{item.title}</h2>
       <div className="cine-meta">{factsOf(item)}</div>
@@ -603,7 +603,7 @@ function Library({ d, reload }: { d: MediaOverview; reload: () => void }) {
           {d.can.manage && <AsyncButton variant="ghost" onClick={scan} className="media-scan"><FolderSync className="size-4" />Look for new files</AsyncButton>}
           {d.can.manage && <Uploader maxMb={d.settings.maxUploadMb} onDone={() => { reload(); lib.reload(); }} />}
         </div>
-        <p className="mt-2 text-xs text-mute">Copy films into <b>Films</b>, series into <b>Shows</b> (names like "Series S01E02"), adverts into <b>Adverts</b>. MP4 (H.264) and WebM play on every TV; MKV and AVI need converting first.</p>
+        <p className="mt-2 text-xs text-mute">Copy films into <b>Films</b>, series into <b>Shows</b> (names like "Series S01E02"), adverts into <b>Adverts</b>. MP4 (H.264) and WebM play on every TV. On a media server, MKV, AVI and MOV files, DTS or Dolby sound and x265 are converted to MP4 by themselves, one film at a time: scan again later.</p>
       </Card>
       <div className="flex flex-wrap items-center gap-2">
         {(["", "film", "episode", "video", "advert", "image"] as const).map((k) => (
@@ -633,10 +633,22 @@ function Library({ d, reload }: { d: MediaOverview; reload: () => void }) {
     </div>
   );
 }
+/** A film or video with its sound on and no download button (nor "Save video as" on right-click). Opening it is a
+ *  click, so browsers let it start with sound; if one still refuses, it starts muted and the sound button turns it on. */
+function FilmVideo({ src, className, label, autoPlay = true }: { src?: string; className?: string; label: string; autoPlay?: boolean }) {
+  const ref = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    const v = ref.current;
+    if (!v || !autoPlay) return;
+    v.muted = false;
+    v.play().catch(() => { v.muted = true; v.play().catch(() => { /* the play button is there */ }); });
+  }, [src, autoPlay]);
+  return <video ref={ref} className={`${className || ""} film-video`} src={src} controls controlsList="nodownload" playsInline aria-label={label} onContextMenu={(e) => e.preventDefault()} />;
+}
 function Preview({ item, onClose }: { item: MediaItem; onClose: () => void }) {
   return (
     <Sheet title={`Preview ${item.title}`} onClose={onClose} className="media-preview"
-      hero={isImage(item) ? <img src={item.url} alt={item.title} className="cine-art" /> : <video src={item.url} controls autoPlay={!reducedMotion()} className="cine-art" />}>
+      hero={isImage(item) ? <img src={item.url} alt={item.title} className="cine-art" /> : <FilmVideo src={item.url} className="cine-art" label={item.title} autoPlay={!reducedMotion()} />}>
       <h2 className="text-xl font-bold">{item.title}</h2>
       <div className="mt-1 text-sm text-mute">{KIND[item.kind]} · {isImage(item) ? "picture" : len(item.durationSec)} · {size(item.sizeBytes)}</div>
     </Sheet>

@@ -1,4 +1,4 @@
-# The media server ("site box") of one property: the camera relay, its reporter and the media store.
+# The media server ("site box") of one property: the camera relay, its reporter, the media store and the film converter.
 # Made to be started by setup.sh, which writes .env and /srv/maiki/{relay,secrets}. By hand:
 #   cd ~/maiki-os/deploy/media-box && sudo docker compose up -d
 #
@@ -62,3 +62,20 @@ services:
       start_period: 20s
       retries: 3
     command: ["node", "--no-warnings", "media-store.js"]
+
+  # Makes the films in the library play in browsers and on TVs, with sound (convert.sh): MKV, DTS/Dolby sound, x265
+  # and an index at the end become MP4 with H.264 and AAC. One film at a time at the lowest priority; no network needed.
+  # KEEP_ORIGINALS=no in .env deletes each original once its MP4 is checked (default: kept in library/.originals).
+  converter:
+    image: bluenviron/mediamtx:1.23.0-ffmpeg
+    restart: always
+    network_mode: none
+    user: "${MAIKI_UID:-1000}:${MAIKI_GID:-1000}"
+    environment:
+      KEEP_ORIGINALS: ${KEEP_ORIGINALS:-yes}
+      CONVERT_EVERY_MIN: ${CONVERT_EVERY_MIN:-10}
+      MAIKI_DISK_RESERVE_MB: ${MAIKI_DISK_RESERVE_MB:-2048}
+    volumes:
+      - /srv/maiki/library:/srv/maiki/library
+      - ./convert.sh:/convert.sh:ro
+    entrypoint: ["sh", "/convert.sh"]

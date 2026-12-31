@@ -218,6 +218,17 @@ async function uploadStart(req, res, { propertyId: pid }, b) {
     throw uploadError(e);
   }
 }
+/** Let a refused chunk finish arriving (thrown away, at most 5 s) before answering: answering while the sender is still
+ *  sending 8 MB cuts the connection, and the portal would see "no connection" instead of the answer (a 409 says the
+ *  server already has that piece, so the portal moves on). */
+function discardBody(req) {
+  if (req.complete || req.destroyed) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => { clearTimeout(t); resolve(); };
+    const t = setTimeout(done, 5000);
+    req.once("end", done); req.once("close", done); req.resume();
+  });
+}
 // POST /v1/media/uploads/:id/chunk?pid=&offset=   raw bytes (application/octet-stream), at most 8 MB
 async function uploadChunk(req, res, { id }) {
   const auth = requireAuth(req, res);
@@ -228,7 +239,7 @@ async function uploadChunk(req, res, { id }) {
     const u = M.uploadOf(id, pid, auth.sub);
     const received = await M.appendChunk(req, u, Number(q.get("offset")));
     json(res, 200, { received, size: u.size });
-  } catch (e) { req.resume(); throw uploadError(e); }
+  } catch (e) { await discardBody(req); throw uploadError(e); }
 }
 // POST /v1/media/uploads/:id/finish   { propertyId } -> { item }
 async function uploadFinish(req, res, { id }, b) {

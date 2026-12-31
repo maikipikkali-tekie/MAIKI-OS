@@ -728,6 +728,12 @@ const untilQueued = async (page, owner, n, ms = 15000) => { const t0 = Date.now(
   T("TV & media opens on a live billboard with rails below", (await ad.locator(".media-billboard .cine-live").count()) === 1 && (await ad.locator(".media-cinema .cine-rail").count()) >= 3);
   await ad.locator(".cine-card[data-media]").first().click(); await ad.waitForSelector(".media-sheet[role=dialog]");
   T("a title opens a details sheet with its loop and schedule", /loop/i.test(await ad.locator(".media-sheet").innerText()));
+  { // a film plays with its sound on and offers no download (neither the button nor right-click)
+    const v = ad.locator(".media-sheet video.film-video");
+    await ad.waitForTimeout(400);
+    const st = (await v.count()) ? await v.evaluate((el) => ({ nodl: el.controlsList.contains("nodownload"), muted: el.muted, controls: el.controls, menu: !el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })) })) : null;
+    T("a film in the sheet plays with sound, with no download button or right-click menu", !!st && st.nodl && !st.muted && st.controls && st.menu, JSON.stringify(st));
+  }
   await ad.locator(".media-sheet select").first().focus(); await ad.waitForTimeout(2300);
   T("the sheet keeps the keyboard where it is while the page clock ticks", await ad.evaluate(() => document.activeElement?.tagName === "SELECT"));
   await ad.keyboard.press("Tab"); await ad.keyboard.press("Tab"); await ad.keyboard.press("Tab"); await ad.keyboard.press("Tab"); await ad.keyboard.press("Tab"); await ad.keyboard.press("Tab");

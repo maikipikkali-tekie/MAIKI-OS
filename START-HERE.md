@@ -109,7 +109,7 @@ maiki-os/
 | Command | What it does |
 |---|---|
 | `npm run dev:reset` | wipe the local data and start fresh |
-| `npm test` | 2507 automated API checks |
+| `npm test` | 2510 automated API checks |
 | `npm run build` | build the web apps into `client/dist` |
 | `npm start` | build, then run like a real server: everything on http://localhost:4000 |
 | `npm run browsers`, then `npm run test:ui` | browser checks (installs Chromium once) |
@@ -134,5 +134,5 @@ technician and guest headers, and on the sign-in page). The choice is kept per b
 - Payments (M-Pesa, Airtel) are simulated. The network (equipment, devices, VLANs, traffic and link readings) is simulated on this PC only, until a network collector is set up; a real server never makes network figures up and shows "not measured yet" instead.
 - **Energy readings are simulated** from each property's equipment, loads and rooms (sun, Nairobi rainy seasons, dust, mains outages) until the inverters and meters are connected. The first visit to Energy fills in 90 days of history, which takes a few seconds.
 - **The 8 demo cameras are simulated** (drawn pictures and made-up events) until real cameras are added under **Vision → Cameras**. Real cameras must be on the property's own network.
-- **TV & media plays MP4 (H.264) and WebM** files, plus JPEG/PNG/WebP pictures. MKV, AVI and MOV files are listed but must be converted to MP4 first (for example with HandBrake). The demo films in `server/media` are made by `node server/scripts/make-demo-media.js`.
+- **TV & media plays MP4 (H.264) and WebM** files, plus JPEG/PNG/WebP pictures. MKV, AVI and MOV files are listed but must be converted to MP4 first. A media server does that by itself (and fixes DTS or Dolby sound, which browsers play silently): see [docs/media-server.md](docs/media-server.md). Without one, use HandBrake. The demo films in `server/media` are made by `node server/scripts/make-demo-media.js`.
 - Phone alerts go through Google's, Mozilla's, Apple's or Microsoft's push service (encrypted so they can't read them). Set `MAIKI_VAPID_*` on a real server so alerts keep working if it moves.

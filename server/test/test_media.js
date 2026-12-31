@@ -349,6 +349,13 @@ let srv;
   const acts = new Set((r.j.entries || []).map((e) => e.action));
   T("pairing, uploads, announcements and removals are audited", ["media.screen_paired", "media.uploaded", "media.announcement_pushed", "media.screen_removed", "media.campaign_created"].every((a) => acts.has(a)), [...acts].join(","));
 
+  // ================= titles from downloaded file names (read in a child process: this one never opens the database)
+  const names = ["Arcane.S01E03.720p.NF.WEBRip.x264-GalaxyTV.mp4", "Avatar.The.Way.Of.Water.2022.1080p.WEBRip.x264.AAC5.1-[YTS.MX].mp4", "Films/Lake Film.1080p.BluRay.x264.mp4", "Shows/Kitchen Stories S01E02 Ugali.webm"];
+  const g = JSON.parse(require("child_process").execFileSync(process.execPath, ["--no-warnings", "-e", `const { guess } = require("./lib/media"); console.log(JSON.stringify(${JSON.stringify(names)}.map((n) => guess(n, "video/mp4"))))`], { cwd: ROOT, env: ENV }).toString().trim().split("\n").pop());
+  T("release tags are left out of an episode's title", g[0].kind === "episode" && g[0].series === "Arcane" && g[0].episode === 3 && g[0].title === "Arcane S01E03", JSON.stringify(g[0]));
+  T("...and out of a film's (title and year kept)", g[1].kind === "film" && g[1].title === "Avatar The Way Of Water" && g[1].year === 2022 && g[2].title === "Lake Film", JSON.stringify([g[1], g[2]]));
+  T("...while a plain episode title stays as it is", g[3].title === "Ugali", JSON.stringify(g[3]));
+
   console.log(`\n${pass} passed, ${fail} failed`);
   srv.kill("SIGKILL");
   await sleep(400);

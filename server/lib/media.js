@@ -63,19 +63,22 @@ function guess(relPath, mime) {
   const base = parts[parts.length - 1].replace(/\.[^.]+$/, "");
   const folders = parts.slice(0, -1).join("/").toLowerCase();
   const clean = (s) => s.replace(/[._]+/g, " ").replace(/\s+/g, " ").trim();
+  // release tags in downloaded names ("720p.NF.WEBRip.x264-GalaxyTV") end the title: everything from the first one is dropped
+  const RELEASE = /^(\d{3,4}p|4k|uhd|hdr\d*|web[- ]?(rip|dl)?|blu[- ]?ray|br[- ]?rip|bdrip|dvdrip|hdtv|hdrip|remux|x26[45]|h ?26[45]|hevc|avc|10bit|nf|amzn|dsnp|hmax|atvp|aac\d?|dts|ddp?\d?|e?ac3|atmos|yts|yify|proper|repack|extended|\[.*)$/i;
+  const untag = (s) => { const w = clean(s).split(" "), i = w.findIndex((x) => RELEASE.test(x.replace(/-.*$/, ""))); return (i < 0 ? w : w.slice(0, i)).join(" "); };
   const isAd = /(^|\/)(adverts?|ads|promos?|marketing|commercials?)(\/|$)/.test(folders);
   if (mime.startsWith("image/")) return { kind: isAd ? "advert" : "image", title: clean(base) };
   if (isAd) return { kind: "advert", title: clean(base) };
   const ep = base.match(/^(.*?)[\s._-]*[Ss](\d{1,2})[\s._-]*[Ee](\d{1,3})(.*)$/);
   if (ep) {
     const series = clean(ep[1]) || clean(parts[parts.length - 2] || "Series");
-    const rest = clean(ep[4].replace(/^[\s._-]+/, ""));
+    const rest = untag(ep[4].replace(/^[\s._-]+/, ""));
     return { kind: "episode", series, season: Number(ep[2]), episode: Number(ep[3]), title: rest || `${series} S${ep[2].padStart(2, "0")}E${ep[3].padStart(2, "0")}` };
   }
   const film = base.match(/^(.*?)[\s._-]*[([]?((?:19|20)\d\d)[)\]]?(?:[\s._-].*)?$/);
   if (film && film[1]) return { kind: "film", title: clean(film[1]), year: Number(film[2]) };
-  if (/(^|\/)(films?|movies?)(\/|$)/.test(folders)) return { kind: "film", title: clean(base) };
-  return { kind: "video", title: clean(base) };
+  if (/(^|\/)(films?|movies?)(\/|$)/.test(folders)) return { kind: "film", title: untag(base) || clean(base) };
+  return { kind: "video", title: untag(base) || clean(base) };
 }
 
 // ------------------------------------------------------------------ settings

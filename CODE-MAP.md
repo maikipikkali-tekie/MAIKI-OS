@@ -100,7 +100,7 @@ is caught by **Security › Verify integrity**.
 
 ## Every file
 
-Made by `node scripts/codemap.js` from the note at the top of each file (486 files). Migrations are numbered and run in order; each has a SQLite and a PostgreSQL twin.
+Made by `node scripts/codemap.js` from the note at the top of each file (487 files). Migrations are numbered and run in order; each has a SQLite and a PostgreSQL twin.
 
 ### .claude/skills
 
@@ -284,6 +284,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (486 fil
 
 | File | What it is |
 |---|---|
+| [convert.sh](deploy/media-box/convert.sh) | The film converter on the media server: makes every film in the library play in browsers and on room TVs, with sound. |
 | [docker-compose.yml](deploy/media-box/docker-compose.yml) | The media server ("site box") of one property: |
 | [setup.sh](deploy/media-box/setup.sh) | Sets up the media server ("site box") of one property, inside the maiki-media VM (deploy/create-media-vm.ps1) or any small Ubuntu machine on the property's network. |
 

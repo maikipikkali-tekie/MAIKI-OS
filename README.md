@@ -28,7 +28,7 @@ them and the API from one port, under a strict content-security policy.
 | `npm run build` | type-check, then build the web apps into `client/dist` |
 | `npm run typecheck -w client` | type-check the web apps only |
 | `npm start` | build, then run the server like production on http://localhost:4000 |
-| `npm test` | 2521 API checks in 51 suites (SQLite) |
+| `npm test` | 2522 API checks in 51 suites (SQLite) |
 | `npm run test:readiness -w server` | schema parity between the two databases, the security gates (settings preflight, live HTTPS and header check), backup health and the backup scripts, PostgreSQL rehearsal, restore and load checks, and the load-test tooling (see `docs/phase-15.md`) |
 | `npm run loadtest -w server -- --base <url>` | the pilot's peak against a running server: 300 live connections, 40 requests a second, with seven PASS/FAIL targets (see `docs/phase-15.md`) |
 | `node server/scripts/nova-sim.js` | a stand-in TBB NOVA feed with 20 faults, for rehearsing Energy before the real feed (see `docs/commissioning.md`) |

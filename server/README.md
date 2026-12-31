@@ -8,7 +8,7 @@ Run commands from the repository root (see the root README). From this folder:
 ```
 npm start          # API on http://localhost:4000 (and the built web apps, if client/dist exists)
 npm run dev        # API in demo mode with sample tickets
-npm test           # 2521 API checks on throwaway databases (SQLite)
+npm test           # 2522 API checks on throwaway databases (SQLite)
 npm run test:pg    # the same checks on a real PostgreSQL server
 npm run test:ui    # 325 browser checks (build the client first; needs Playwright + Chromium)
 npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (build the client first)
@@ -350,7 +350,8 @@ npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (b
   (step-up to save; the link ID `lnk_…` and the secret are shown once; audited `pos_link.save`) and `POST …/pos-link/test`. Before a
   check-out the room bill in Maiki POS is asked: anything owed, or POS not answering, needs a manager with a reason. Guests order from the
   POS menu on their room page (`GET /v1/guest/menu`, `…/menu/image/:itemId`, `GET/POST /v1/guest/orders`; only their own stay, POS prices
-  only, 20 an hour, audited `guest.order`). Every call both ways is HMAC-SHA256 signed (time, nonce, body SHA-256; 5 minutes, no repeats)
+  only, paid now by M-PESA into the hotel's POS till and never put on the room bill (`pay` other than `mpesa` is 400; the phone is
+  required), 20 an hour, audited `guest.order`; the menu says `paused` while M-PESA is off at the till). Every call both ways is HMAC-SHA256 signed (time, nonce, body SHA-256; 5 minutes, no repeats)
   and every answer carries a signed `X-Maiki-Reply`.
 - **Password storage** (`lib/secrets.js`): scrypt N=2^15, r=8, p=3 (OWASP), at most three at a time. Hashes made with weaker settings still
   work and are replaced at that person's next sign-in. Unknown and switched-off IDs take as long and lock with the same answers as real ones

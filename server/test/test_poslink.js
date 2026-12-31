@@ -42,7 +42,7 @@ const posServer = http.createServer((req, res) => {
     if (u.pathname === "/api/v1/link/hello") return answer(200, { ok: true, property: "Test Hotel", app: "Maiki POS", rooms: 40, guestMenu: true });
     if (u.pathname === "/api/v1/link/ping") { pos.pings++; return answer(200, { ok: true }); }
     if (u.pathname === "/api/v1/link/balance") return answer(200, { found: true, open: true, owed: pos.owed, currency: "KES" });
-    if (u.pathname === "/api/v1/link/menu") return answer(200, { open: true, opens: "06:00", closes: "23:00", currency: "KES",
+    if (u.pathname === "/api/v1/link/menu") return answer(200, { open: !pos.paused, paused: !!pos.paused, opens: "06:00", closes: "23:00", currency: "KES", pay: ["mpesa"],
       items: [{ id: 7, name: "Chicken stew", price: 650, category: "Food", placeName: "Kitchen", image: "/x.png", inStock: true, choices: [] },
               { id: 9, name: "Soda", price: 100, category: "Drinks", placeName: "Bar", image: null, inStock: true, choices: [] }] });
     if (u.pathname === "/api/v1/link/image") return u.searchParams.get("id") === "7" ? answer(200, PNG, "image/png") : answer(404, { error: "not_found" });
@@ -51,7 +51,7 @@ const posServer = http.createServer((req, res) => {
       const b = JSON.parse(raw);
       if (pos.orders.has(b.key)) return answer(200, { order: pos.orders.get(b.key).out, repeat: true });
       if (b.lines.some((l) => l.id === 7 && l.price !== 650)) return answer(409, { error: "Prices changed, please check your basket" });
-      const out = { id: pos.orders.size + 1, at: new Date().toISOString(), pay: b.pay, total: b.lines.reduce((a, l) => a + l.price * l.qty, 0), status: b.pay === "room" ? "placed" : "waiting_payment",
+      const out = { id: pos.orders.size + 1, at: new Date().toISOString(), pay: b.pay, total: b.lines.reduce((a, l) => a + l.price * l.qty, 0), status: "waiting_payment",
         parts: [{ place: "Kitchen", total: 650, status: "received", lines: [{ name: "Chicken stew", qty: 1 }] }] };
       pos.orders.set(b.key, { stay: b.stay, body: b, out });
       return answer(201, { order: out });
@@ -137,22 +137,23 @@ const posServer = http.createServer((req, res) => {
   r = await call("GET", "/v1/guest/menu/image/7", null, g);
   T("the item picture comes through", r.s === 200 && r.h["content-type"] === "image/png" && r.buf.equals(PNG));
   T("a picture that isn't there is 404", (await call("GET", "/v1/guest/menu/image/9", null, g)).s === 404);
-  T("an order without a proper key is refused", (await call("POST", "/v1/guest/orders", { key: "abc", lines: [{ id: 7, qty: 1, price: 650 }], pay: "room" }, g)).s === 400);
-  T("an empty order is refused", (await call("POST", "/v1/guest/orders", { key: "a".repeat(32), lines: [], pay: "room" }, g)).s === 400);
-  T("a pay method that doesn't exist is refused", (await call("POST", "/v1/guest/orders", { key: "a".repeat(32), lines: [{ id: 7, qty: 1, price: 650 }], pay: "cash" }, g)).s === 400);
+  const M = { pay: "mpesa", phone: "0712345678" };
+  T("an order without a proper key is refused", (await call("POST", "/v1/guest/orders", { key: "abc", lines: [{ id: 7, qty: 1, price: 650 }], ...M }, g)).s === 400);
+  T("an empty order is refused", (await call("POST", "/v1/guest/orders", { key: "a".repeat(32), lines: [], ...M }, g)).s === 400);
+  T("a pay method that doesn't exist is refused", (await call("POST", "/v1/guest/orders", { key: "a".repeat(32), lines: [{ id: 7, qty: 1, price: 650 }], pay: "cash", phone: "0712345678" }, g)).s === 400);
+  T("food and drinks can't go on the room bill", (await call("POST", "/v1/guest/orders", { key: "b".repeat(32), lines: [{ id: 7, qty: 1, price: 650 }], pay: "room", phone: "0712345678" }, g)).s === 400 && !pos.orders.has("b".repeat(32)));
+  T("M-PESA needs a phone number", (await call("POST", "/v1/guest/orders", { key: crypto.randomBytes(16).toString("hex"), lines: [{ id: 9, qty: 2, price: 100 }], pay: "mpesa" }, g)).s === 400);
   const key = crypto.randomBytes(16).toString("hex");
-  r = await call("POST", "/v1/guest/orders", { key, lines: [{ id: 7, qty: 1, price: 650 }], pay: "room", note: "No onions", stay: "someone_else" }, g);
+  r = await call("POST", "/v1/guest/orders", { key, lines: [{ id: 7, qty: 1, price: 650 }], ...M, note: "No onions", stay: "someone_else" }, g);
   const sent = pos.orders.get(key);
-  T("the guest orders on the room bill", r.s === 201 && r.j.order.total === 650);
+  T("the guest pays by M-PESA (sent to POS for the prompt)", r.s === 201 && r.j.order.total === 650 && r.j.order.status === "waiting_payment" && sent && sent.body.pay === "mpesa" && sent.body.phone === "0712345678");
   T("the order goes to the guest's own stay, whatever the page sends", !!sent && sent.stay === stay.id && sent.body.note === "No onions");
-  r = await call("POST", "/v1/guest/orders", { key, lines: [{ id: 7, qty: 1, price: 650 }], pay: "room" }, g);
+  r = await call("POST", "/v1/guest/orders", { key, lines: [{ id: 7, qty: 1, price: 650 }], ...M }, g);
   T("sending the same order again gives the same order, once", r.s === 200 && r.j.repeat && pos.orders.size === 1);
-  r = await call("POST", "/v1/guest/orders", { key: crypto.randomBytes(16).toString("hex"), lines: [{ id: 7, qty: 1, price: 500 }], pay: "room" }, g);
+  r = await call("POST", "/v1/guest/orders", { key: crypto.randomBytes(16).toString("hex"), lines: [{ id: 7, qty: 1, price: 500 }], ...M }, g);
   T("a changed price is refused with Maiki POS's words", r.s === 409 && /Prices changed/.test(r.j.detail || ""));
-  r = await call("POST", "/v1/guest/orders", { key: crypto.randomBytes(16).toString("hex"), lines: [{ id: 9, qty: 2, price: 100 }], pay: "mpesa" }, g);
-  T("M-PESA needs a phone number", r.s === 400);
-  r = await call("POST", "/v1/guest/orders", { key: crypto.randomBytes(16).toString("hex"), lines: [{ id: 9, qty: 2, price: 100 }], pay: "mpesa", phone: "0712345678" }, g);
-  T("the guest pays by M-PESA (sent to POS for the prompt)", r.s === 201 && r.j.order.status === "waiting_payment");
+  r = await call("POST", "/v1/guest/orders", { key: crypto.randomBytes(16).toString("hex"), lines: [{ id: 9, qty: 2, price: 100 }], phone: "0712345678" }, g);
+  T("an order without a pay method is an M-PESA order", r.s === 201 && pos.orders.size === 2);
   r = await call("GET", "/v1/guest/orders", null, g);
   T("the guest sees their orders and where each is", r.s === 200 && r.j.orders.length === 2 && r.j.orders[0].parts[0].status === "received");
 
@@ -160,7 +161,7 @@ const posServer = http.createServer((req, res) => {
   await call("POST", P + "/pos-link", { posUrl: `http://127.0.0.1:${POS_PORT}`, guestOrdering: false }, admin);
   r = await call("GET", "/v1/guest/menu", null, g);
   T("with guest ordering off, the tab says it isn't available", r.s === 200 && r.j.available === false);
-  T("and orders are refused", (await call("POST", "/v1/guest/orders", { key: crypto.randomBytes(16).toString("hex"), lines: [{ id: 9, qty: 1, price: 100 }], pay: "room" }, g)).s === 409);
+  T("and orders are refused", (await call("POST", "/v1/guest/orders", { key: crypto.randomBytes(16).toString("hex"), lines: [{ id: 9, qty: 1, price: 100 }], pay: "mpesa", phone: "0712345678" }, g)).s === 409);
   await call("POST", P + "/pos-link", { posUrl: `http://127.0.0.1:${POS_PORT}`, guestOrdering: true }, admin);
   pos.down = true;
   // the menu is kept for a minute; a fresh one is needed to see the pause, so wait it out only in the cache-free path

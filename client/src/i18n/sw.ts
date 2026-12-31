@@ -430,6 +430,7 @@ export const SW: Record<string, string> = {
   "Pay now with M-PESA": "Lipa sasa kwa M-PESA",
   "M-PESA phone number": "Nambari ya simu ya M-PESA",
   "Pay {total} and order": "Lipa {total} na uagize",
+  "You pay now with M-PESA. It isn't added to your room bill.": "Unalipa sasa kwa M-PESA. Haiongezwi kwenye bili ya chumba chako.",
   "Send my order": "Tuma agizo langu",
   "Room bill": "Bili ya chumba",
   "Add something to your order": "Ongeza kitu kwenye agizo lako",

@@ -1,7 +1,7 @@
 // Phase 36: the guest's Order tab. The menu, prices and stock come from Maiki POS through Maiki OS (GET /v1/guest/menu);
-// an order goes to the guest's own stay only, on the room bill or paid now by M-PESA, and Maiki POS sends it to the kitchen or bar.
+// an order goes to the guest's own stay only and is paid now by M-PESA into the hotel's POS till (never the room bill); Maiki POS sends it to the kitchen or bar once paid.
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { BedDouble, ChefHat, Clock, Minus, Plus, ShoppingBag, Smartphone, UtensilsCrossed } from "lucide-react";
+import { ChefHat, Clock, Minus, Plus, ShoppingBag, Smartphone, UtensilsCrossed } from "lucide-react";
 import { errText, get, getBlob, isApiError, post } from "../../api/client";
 import { useToast } from "../../components/toast";
 import { AsyncButton, Chip, IconTile, Input, Label, Loading, SectionTitle, Textarea } from "../../components/ui";
@@ -13,7 +13,7 @@ interface Choice { id: number; name: string; name_sw: string | null; required: b
 interface MenuItem { id: number; name: string; price: number; category: string; place: string; inStock: boolean; image: string | null; choices: Choice[] }
 interface Menu { available: boolean; paused?: boolean; open?: boolean; opens?: string; closes?: string; currency?: string; items: MenuItem[] }
 interface OrderPart { place: string; total: number; status: string; lines: { name: string; qty: number }[]; reason: string | null }
-interface GuestOrder { id: number; at: string; pay: "room" | "mpesa"; total: number; status: string; parts: OrderPart[] }
+interface GuestOrder { id: number; at: string; pay: "mpesa" | "room"; total: number; status: string; parts: OrderPart[] }
 interface Line { key: string; item: MenuItem; qty: number; mods: number[]; labels: string[] }
 
 const kes = (n: number) => "KES " + Math.round(n).toLocaleString("en-KE");
@@ -49,7 +49,6 @@ export function OrderTab({ onExpired }: { onExpired: () => void }) {
   const [picking, setPicking] = useState<MenuItem | null>(null);
   const [picked, setPicked] = useState<number[]>([]);
   const [note, setNote] = useState("");
-  const [pay, setPay] = useState<"room" | "mpesa">("room");
   const [phone, setPhone] = useState("");
   const [key, setKey] = useState(newKey); // one key per basket: tapping Send twice places one order
 
@@ -91,13 +90,13 @@ export function OrderTab({ onExpired }: { onExpired: () => void }) {
 
   const send = async () => {
     if (!basket.length) { toast(t("Add something to your order"), true); return; }
-    if (pay === "mpesa" && phone.replace(/\D/g, "").length < 9) { toast(t("Enter the M-PESA phone number"), true); return; }
+    if (phone.replace(/\D/g, "").length < 9) { toast(t("Enter the M-PESA phone number"), true); return; }
     try {
       const r = await post<{ order: GuestOrder; repeat: boolean }>("/v1/guest/orders", {
-        key, pay, note, ...(pay === "mpesa" ? { phone } : {}),
+        key, pay: "mpesa", note, phone,
         lines: basket.map((l) => ({ id: l.item.id, qty: l.qty, price: l.item.price, ...(l.mods.length ? { mods: l.mods } : {}) })),
       });
-      toast(pay === "mpesa" ? t("Check your phone and enter your M-PESA PIN. We start once it's paid.") : t("Order sent. It's on your room bill."));
+      toast(t("Check your phone and enter your M-PESA PIN. We start once it's paid."));
       setBasket([]); setNote(""); setKey(newKey()); void r;
       mine.reload(); menu.reload();
     } catch (x) {
@@ -150,16 +149,9 @@ export function OrderTab({ onExpired }: { onExpired: () => void }) {
           <div className="mt-2 flex justify-between border-t border-edge/10 pt-2 font-bold"><span>{t("Total")}</span><span data-total>{kes(total)}</span></div>
           <Label htmlFor="o-note">{t("Note for the kitchen")}</Label>
           <Textarea id="o-note" maxLength={120} placeholder={t("e.g. no onions, extra ice (optional)")} value={note} onChange={(e) => setNote(e.target.value)} />
-          <div className="mt-3 grid grid-cols-2 gap-2">
-            {([["room", t("Add to my room bill"), BedDouble], ["mpesa", t("Pay now with M-PESA"), Smartphone]] as const).map(([k, label, Icon]) => (
-              <button key={k} type="button" data-pay={k} onClick={() => setPay(k)} aria-pressed={pay === k}
-                className={cx("flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-3 text-left text-[13px] font-semibold", pay === k ? "border-gold bg-gold/10 text-gold" : "border-edge/10")}>
-                <Icon className="size-4 shrink-0" />{label}
-              </button>
-            ))}
-          </div>
-          {pay === "mpesa" && (<><Label htmlFor="o-phone">{t("M-PESA phone number")}</Label><Input id="o-phone" inputMode="tel" autoComplete="tel" placeholder="07XX XXX XXX" maxLength={16} value={phone} onChange={(e) => setPhone(e.target.value)} /></>)}
-          <AsyncButton size="lg" className="mt-4 w-full" onClick={send} disabled={!m.open}>{pay === "mpesa" ? t("Pay {total} and order", { total: kes(total) }) : t("Send my order")}</AsyncButton>
+          <p className="mt-3 flex items-center gap-2 text-[13px] text-mute"><Smartphone className="size-4 shrink-0 text-gold" />{t("You pay now with M-PESA. It isn't added to your room bill.")}</p>
+          <Label htmlFor="o-phone">{t("M-PESA phone number")}</Label><Input id="o-phone" inputMode="tel" autoComplete="tel" placeholder="07XX XXX XXX" maxLength={16} value={phone} onChange={(e) => setPhone(e.target.value)} />
+          <AsyncButton size="lg" className="mt-4 w-full" onClick={send} disabled={!m.open}>{t("Pay {total} and order", { total: kes(total) })}</AsyncButton>
         </Sheet>
       </div>)}
       <Sheet>

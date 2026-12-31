@@ -147,7 +147,7 @@ async function menu(req, res) {
   if (!l) return send(res, 200, { available: false });
   let m;
   try { m = await menuFor(l); } catch { return send(res, 200, { available: true, paused: true, items: [] }); }
-  send(res, 200, { available: true, open: !!m.open, opens: m.opens, closes: m.closes, currency: m.currency || "KES",
+  send(res, 200, { available: true, open: !!m.open, paused: !!m.paused, opens: m.opens, closes: m.closes, currency: m.currency || "KES",
     items: (m.items || []).map((i) => ({ id: i.id, name: i.name, price: i.price, category: i.category, place: i.placeName, inStock: !!i.inStock,
       image: i.image ? `/v1/guest/menu/image/${Number(i.id)}` : null, choices: i.choices || [] })) });
 }
@@ -181,9 +181,10 @@ async function order(req, res, params, body) {
     if (x.mods !== undefined && (!Array.isArray(x.mods) || x.mods.length > 10 || !x.mods.every(Number.isInteger))) throw new HttpError(400, "invalid_request", "Check the choices");
     return { id: x.id, qty: x.qty, price: x.price, ...(x.mods ? { mods: x.mods } : {}), note: V.text(x.note, { field: "note", max: 80 }) };
   });
-  const pay = V.oneOf(body.pay, ["room", "mpesa"], { field: "pay" });
+  // Food and drinks are paid now by M-PESA into the hotel's POS till; they never go on the room bill
+  const pay = body.pay === undefined ? "mpesa" : V.oneOf(body.pay, ["mpesa"], { field: "pay" });
   const note = V.text(body.note, { field: "note", max: 120 });
-  const phone = pay === "mpesa" ? V.text(body.phone, { field: "phone", required: true, max: 20 }) : undefined;
+  const phone = V.text(body.phone, { field: "phone", required: true, max: 20 });
   const h = rl.hit(`gorder:${a.scope.roomId}`, Number(process.env.MAIKI_GUEST_ORDER_RATE || 20), 60 * 60 * 1000);
   if (!h.allowed) throw new HttpError(429, "rate_limited", "you have sent many orders this hour; please call reception");
   const r = await link.call(l, "POST", "/api/v1/link/order", { key, stay: a.scope.stayId, lines, note, pay, phone });

@@ -1,0 +1,213 @@
+// Phase 36: the guest's Order tab. The menu, prices and stock come from Maiki POS through Maiki OS (GET /v1/guest/menu);
+// an order goes to the guest's own stay only, on the room bill or paid now by M-PESA, and Maiki POS sends it to the kitchen or bar.
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { BedDouble, ChefHat, Clock, Minus, Plus, ShoppingBag, Smartphone, UtensilsCrossed } from "lucide-react";
+import { errText, get, getBlob, isApiError, post } from "../../api/client";
+import { useToast } from "../../components/toast";
+import { AsyncButton, Chip, IconTile, Input, Label, Loading, SectionTitle, Textarea } from "../../components/ui";
+import { useAsync } from "../../hooks";
+import { ago, cx } from "../../lib/format";
+import { t, useLang } from "../../i18n";
+
+interface Choice { id: number; name: string; name_sw: string | null; required: boolean; max: number; options: { id: number; label: string; label_sw: string | null }[] }
+interface MenuItem { id: number; name: string; price: number; category: string; place: string; inStock: boolean; image: string | null; choices: Choice[] }
+interface Menu { available: boolean; paused?: boolean; open?: boolean; opens?: string; closes?: string; currency?: string; items: MenuItem[] }
+interface OrderPart { place: string; total: number; status: string; lines: { name: string; qty: number }[]; reason: string | null }
+interface GuestOrder { id: number; at: string; pay: "room" | "mpesa"; total: number; status: string; parts: OrderPart[] }
+interface Line { key: string; item: MenuItem; qty: number; mods: number[]; labels: string[] }
+
+const kes = (n: number) => "KES " + Math.round(n).toLocaleString("en-KE");
+const newKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+const PART_STATUS: Record<string, [string, string]> = {
+  received: ["Received", "text-teal"], preparing: ["Being prepared", "text-amber"], ready: ["Ready, on its way", "text-green"], served: ["Served", "text-mute"],
+  waiting: ["Waiting for your M-PESA payment", "text-amber"], cancelled: ["Cancelled", "text-red-soft"],
+};
+
+const Sheet = ({ children, className }: { children: ReactNode; className?: string }) => (
+  <div className={cx("sheet glass my-3 rounded-2xl border p-4", className)}>{children}</div>
+);
+
+/** An item picture: fetched with the guest's session (pictures are not public), shown once loaded. */
+function ItemPicture({ src }: { src: string }) {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true, made: string | null = null;
+    getBlob(src).then((b) => { if (live) { made = URL.createObjectURL(b); setUrl(made); } }, () => {});
+    return () => { live = false; if (made) URL.revokeObjectURL(made); };
+  }, [src]);
+  return url ? <img src={url} alt="" className="size-16 shrink-0 rounded-xl object-cover" /> : <div className="size-16 shrink-0 rounded-xl bg-edge/[0.06]" />;
+}
+
+export function OrderTab({ onExpired }: { onExpired: () => void }) {
+  const toast = useToast();
+  const lang = useLang();
+  const load = <T,>(p: string) => async () => { try { return await get<T>(p); } catch (e) { if (isApiError(e) && e.status === 401) onExpired(); throw e; } };
+  const menu = useAsync(load<Menu>("/v1/guest/menu"), []);
+  const mine = useAsync(load<{ orders: GuestOrder[] }>("/v1/guest/orders"), []);
+  const [picked_cat, setCat] = useState<string | null>(null); // null: the first category; "": everything
+  const [basket, setBasket] = useState<Line[]>([]);
+  const [picking, setPicking] = useState<MenuItem | null>(null);
+  const [picked, setPicked] = useState<number[]>([]);
+  const [note, setNote] = useState("");
+  const [pay, setPay] = useState<"room" | "mpesa">("room");
+  const [phone, setPhone] = useState("");
+  const [key, setKey] = useState(newKey); // one key per basket: tapping Send twice places one order
+
+  // Orders move along in the kitchen: look again every 20 seconds while there is one not yet served
+  useEffect(() => {
+    const open = mine.data?.orders.some((o) => o.parts.some((p) => !["served", "cancelled"].includes(p.status)));
+    if (!open) return;
+    const id = setInterval(() => mine.reload(), 20000);
+    return () => clearInterval(id);
+  }, [mine.data]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const m = menu.data;
+  const cats = useMemo(() => [...new Set((m?.items || []).map((i) => i.category))], [m]);
+  const cat = picked_cat ?? cats[0] ?? "";
+  const shown = (m?.items || []).filter((i) => !cat || i.category === cat);
+  const total = basket.reduce((a, l) => a + l.item.price * l.qty, 0);
+  const sw = lang === "sw";
+
+  if (!m) return menu.error != null ? <Sheet><p className="err text-red-soft">{errText(menu.error)}</p></Sheet> : <Loading />;
+  if (!m.available) return <Sheet><p className="text-sm text-mute">{t("Ordering from your room isn't offered here. Please call reception.")}</p></Sheet>;
+  if (m.paused) return <Sheet><p className="text-sm text-amber">{t("Ordering is paused. Please call reception.")}</p></Sheet>;
+
+  const add = (item: MenuItem, mods: number[]) => {
+    const labels = item.choices.flatMap((c) => c.options.filter((o) => mods.includes(o.id)).map((o) => (sw && o.label_sw) || o.label));
+    const k = item.id + ":" + [...mods].sort().join(",");
+    setBasket((b) => b.some((l) => l.key === k) ? b.map((l) => l.key === k ? { ...l, qty: Math.min(20, l.qty + 1) } : l) : [...b, { key: k, item, qty: 1, mods, labels }]);
+    setPicking(null); setPicked([]);
+  };
+  const tap = (item: MenuItem) => item.choices.length ? (setPicking(item), setPicked([]), setTimeout(() => document.getElementById("o-pick")?.scrollIntoView({ behavior: "smooth", block: "center" }), 50)) : add(item, []);
+  const qty = (k: string, d: number) => setBasket((b) => b.map((l) => l.key === k ? { ...l, qty: l.qty + d } : l).filter((l) => l.qty > 0));
+  // One-pick groups swap the pick; others take up to their limit
+  const toggle = (c: Choice, id: number) => setPicked((p) => {
+    if (p.includes(id)) return p.filter((x) => x !== id);
+    const inGroup = p.filter((x) => c.options.some((o) => o.id === x));
+    if (c.max <= 1) return [...p.filter((x) => !inGroup.includes(x)), id];
+    return inGroup.length >= c.max ? p : [...p, id];
+  });
+  const missing = picking?.choices.find((c) => c.required && !c.options.some((o) => picked.includes(o.id)));
+
+  const send = async () => {
+    if (!basket.length) { toast(t("Add something to your order"), true); return; }
+    if (pay === "mpesa" && phone.replace(/\D/g, "").length < 9) { toast(t("Enter the M-PESA phone number"), true); return; }
+    try {
+      const r = await post<{ order: GuestOrder; repeat: boolean }>("/v1/guest/orders", {
+        key, pay, note, ...(pay === "mpesa" ? { phone } : {}),
+        lines: basket.map((l) => ({ id: l.item.id, qty: l.qty, price: l.item.price, ...(l.mods.length ? { mods: l.mods } : {}) })),
+      });
+      toast(pay === "mpesa" ? t("Check your phone and enter your M-PESA PIN. We start once it's paid.") : t("Order sent. It's on your room bill."));
+      setBasket([]); setNote(""); setKey(newKey()); void r;
+      mine.reload(); menu.reload();
+    } catch (x) {
+      toast(errText(x), true);
+      if (isApiError(x) && x.status === 409) menu.reload(); // prices or stock changed: show the new menu
+    }
+  };
+
+  return (
+    <>
+      {!m.open && <Sheet><p className="flex items-center gap-2 text-sm text-amber"><Clock className="size-4" />{t("Room orders are taken from {opens} to {closes}.", { opens: m.opens || "", closes: m.closes || "" })}</p></Sheet>}
+      <div className="chips mt-3 flex flex-wrap gap-1.5">
+        <button type="button" onClick={() => setCat("")} aria-pressed={!cat}><Chip className={cx(!cat && "border-gold text-gold")}>{t("Everything")}</Chip></button>
+        {cats.map((c) => <button key={c} type="button" onClick={() => setCat(c)} aria-pressed={cat === c}><Chip className={cx(cat === c && "border-gold text-gold")}>{c}</Chip></button>)}
+      </div>
+      {picking && (
+        <div id="o-pick"><Sheet className="border-gold/40">
+          <SectionTitle>{picking.name}</SectionTitle>
+          {picking.choices.map((c) => (
+            <div key={c.id} className="mt-2">
+              <div className="text-[13px] font-semibold">{(sw && c.name_sw) || c.name}{c.required ? " *" : ""}</div>
+              <div className="mt-1 flex flex-wrap gap-1.5">
+                {c.options.map((o) => (
+                  <button key={o.id} type="button" onClick={() => toggle(c, o.id)} aria-pressed={picked.includes(o.id)}
+                    className={cx("cursor-pointer rounded-full border px-3 py-1.5 text-[13px]", picked.includes(o.id) ? "border-gold bg-gold/10 text-gold" : "border-edge/10")}>{(sw && o.label_sw) || o.label}</button>
+                ))}
+              </div>
+            </div>
+          ))}
+          <div className="mt-3 flex gap-2">
+            <button type="button" className="flex-1 cursor-pointer rounded-full border border-edge/10 py-2 text-sm" onClick={() => setPicking(null)}>{t("Cancel")}</button>
+            <button type="button" disabled={!!missing} className="flex-1 cursor-pointer rounded-full bg-gold py-2 text-sm font-semibold text-ink disabled:opacity-50" onClick={() => add(picking, picked)}>{t("Add to my order")}</button>
+          </div>
+        </Sheet></div>
+      )}
+      {basket.length > 0 && (<div id="o-basket">
+        <Sheet className="border-gold/40">
+          <SectionTitle className="flex items-center gap-2"><IconTile icon={ShoppingBag} tone="teal" size="sm" />{t("Your order")}</SectionTitle>
+          <ul className="grid gap-1.5">
+            {basket.map((l) => (
+              <li key={l.key} className="flex items-center gap-2 text-sm">
+                <div className="min-w-0 flex-1"><div className="truncate">{l.item.name}</div>{l.labels.length > 0 && <div className="truncate text-[12px] text-mute">{l.labels.join(", ")}</div>}</div>
+                <button type="button" aria-label={t("One less")} onClick={() => qty(l.key, -1)} className="grid size-8 cursor-pointer place-items-center rounded-full border border-edge/10"><Minus className="size-4" /></button>
+                <b className="w-5 text-center">{l.qty}</b>
+                <button type="button" aria-label={t("One more")} onClick={() => qty(l.key, 1)} disabled={l.qty >= 20} className="grid size-8 cursor-pointer place-items-center rounded-full border border-edge/10"><Plus className="size-4" /></button>
+                <span className="w-24 text-right">{kes(l.item.price * l.qty)}</span>
+              </li>
+            ))}
+          </ul>
+          <div className="mt-2 flex justify-between border-t border-edge/10 pt-2 font-bold"><span>{t("Total")}</span><span data-total>{kes(total)}</span></div>
+          <Label htmlFor="o-note">{t("Note for the kitchen")}</Label>
+          <Textarea id="o-note" maxLength={120} placeholder={t("e.g. no onions, extra ice (optional)")} value={note} onChange={(e) => setNote(e.target.value)} />
+          <div className="mt-3 grid grid-cols-2 gap-2">
+            {([["room", t("Add to my room bill"), BedDouble], ["mpesa", t("Pay now with M-PESA"), Smartphone]] as const).map(([k, label, Icon]) => (
+              <button key={k} type="button" data-pay={k} onClick={() => setPay(k)} aria-pressed={pay === k}
+                className={cx("flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-3 text-left text-[13px] font-semibold", pay === k ? "border-gold bg-gold/10 text-gold" : "border-edge/10")}>
+                <Icon className="size-4 shrink-0" />{label}
+              </button>
+            ))}
+          </div>
+          {pay === "mpesa" && (<><Label htmlFor="o-phone">{t("M-PESA phone number")}</Label><Input id="o-phone" inputMode="tel" autoComplete="tel" placeholder="07XX XXX XXX" maxLength={16} value={phone} onChange={(e) => setPhone(e.target.value)} /></>)}
+          <AsyncButton size="lg" className="mt-4 w-full" onClick={send} disabled={!m.open}>{pay === "mpesa" ? t("Pay {total} and order", { total: kes(total) }) : t("Send my order")}</AsyncButton>
+        </Sheet>
+      </div>)}
+      <Sheet>
+        <SectionTitle className="flex items-center gap-2"><IconTile icon={UtensilsCrossed} tone="gold" size="sm" />{t("Menu")}</SectionTitle>
+        {shown.length === 0 && <p className="text-sm text-mute">{t("Nothing on the menu right now.")}</p>}
+        <ul className="grid gap-2">
+          {shown.map((i) => (
+            <li key={i.id} data-item={i.id} className="flex items-center gap-3 rounded-xl border border-edge/10 p-2">
+              {i.image ? <ItemPicture src={i.image} /> : <div className="grid size-16 shrink-0 place-items-center rounded-xl bg-edge/[0.06]"><ChefHat className="size-6 text-mute" /></div>}
+              <div className="min-w-0 flex-1">
+                <div className="truncate font-semibold">{i.name}</div>
+                <div className="text-[13px] text-mute">{kes(i.price)}{i.place ? " · " + i.place : ""}</div>
+              </div>
+              {i.inStock && m.open
+                ? <button type="button" aria-label={t("Add {name}", { name: i.name })} onClick={() => tap(i)} className="grid size-10 shrink-0 cursor-pointer place-items-center rounded-full bg-gold text-ink"><Plus className="size-5" /></button>
+                : <span className="shrink-0 text-[12px] text-mute">{i.inStock ? "" : t("Sold out")}</span>}
+            </li>
+          ))}
+        </ul>
+      </Sheet>
+
+
+      {mine.data && mine.data.orders.length > 0 && (
+        <>
+          <SectionTitle className="mt-6">{t("Your orders")}</SectionTitle>
+          {mine.data.orders.map((o) => (
+            <Sheet key={o.id}>
+              <div className="flex items-center justify-between text-sm"><b>{kes(o.total)}</b><span className="text-mute">{o.pay === "mpesa" ? "M-PESA" : t("Room bill")} · {ago(o.at.replace(" ", "T") + "+03:00")}</span></div>
+              {o.parts.map((p, i) => {
+                const [word, tone] = PART_STATUS[p.status] || [p.status, "text-mute"];
+                return (
+                  <div key={i} className="mt-2 border-t border-edge/10 pt-2 text-[13px]">
+                    <div className="flex justify-between"><span>{p.place}</span><b className={tone} data-status={p.status}>{t(word)}</b></div>
+                    <div className="text-mute">{p.lines.map((l) => `${l.qty} × ${l.name}`).join(", ")}</div>
+                    {p.reason && <div className="text-red-soft">{p.reason}</div>}
+                  </div>
+                );
+              })}
+            </Sheet>
+          ))}
+        </>
+      )}
+      {basket.length > 0 && (
+        <button type="button" data-basket-bar onClick={() => document.getElementById("o-basket")?.scrollIntoView({ behavior: "smooth", block: "start" })}
+          className="fixed inset-x-3 bottom-3 z-30 mx-auto flex max-w-[496px] cursor-pointer items-center justify-between rounded-full bg-gold px-5 py-3 font-semibold text-ink shadow-[0_10px_30px_-10px_rgb(0_0_0/0.6)]">
+          <span className="flex items-center gap-2"><ShoppingBag className="size-4" />{t("Your order")} · {basket.reduce((a, l) => a + l.qty, 0)}</span><span>{kes(total)}</span>
+        </button>
+      )}
+    </>
+  );
+}

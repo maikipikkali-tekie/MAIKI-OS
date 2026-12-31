@@ -218,15 +218,23 @@ async function applyRoomAction(input) {
     for (const x of results) require("../lib/events").publish({type:"room",propertyId,roomNumber:x.room.number,change:action});
     return shapeRoom(results.find(x=>x.room.number===number).after);
   }
-  const { room, after, audit } = await db.atomic(() => changeRoom(input));
+  // Maiki POS keeps the room bill (Phase 36): ask what is owed there before the room lock is taken (a network call)
+  const link = require("../lib/poslink");
+  let pos = null;
+  if (action === "check_out") {
+    const stay = await stays.active(`room_${propertyId}_${number}`);
+    if (stay) pos = await link.balance(propertyId, stay.id);
+  }
+  const { room, after, audit } = await db.atomic(() => changeRoom({ ...input, pos }));
   await repo.audit(actor.sub, "room." + action, audit);
+  if (stays.actions.includes(action) || ["mark_clean","submit_clean","inspect","start_maintenance","end_maintenance"].includes(action)) link.ping(propertyId);
   const events = require("../lib/events");
   for (const n of [number, audit.destination].filter(Boolean))
     events.publish({ type: "room", propertyId, roomNumber: String(n), change: action });
   if (onChanged) onChanged(room, after);
   return shapeRoom(after);
 }
-async function changeRoom({ propertyId, number, action, actor, body = {}, scheduledDeparture, group = false }) {
+async function changeRoom({ propertyId, number, action, actor, body = {}, scheduledDeparture, group = false, pos = null }) {
   const rule = ROOM_ACTIONS[action];
   if (!rule) throw new HttpError(400, "invalid_request", `action must be one of: ${Object.keys(ROOM_ACTIONS).join(", ")}`);
   // Only the internal scheduler supplies this argument. HTTP fields stay inside body.
@@ -265,7 +273,7 @@ async function changeRoom({ propertyId, number, action, actor, body = {}, schedu
   }
   if (action === "submit_clean") sets.push("inspection_pending = 1", "cleaning_started_at = NULL", "cleaning_started_by = NULL");
   if (action === "reclean" || rule.to) sets.push("inspection_pending = 0");
-  const details = stays.actions.includes(action) ? await stays.change(room,actor,{ ...body, action },now) : {};
+  const details = stays.actions.includes(action) ? await stays.change(room,actor,{ ...body, action },now,{ pos }) : {};
   if (action==="start_maintenance" || action==="end_maintenance") {
     sets.push("shared_block = ?"); vals.push(group && action==="start_maintenance" ? 1 : 0);
   }

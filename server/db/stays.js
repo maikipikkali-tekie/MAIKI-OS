@@ -56,7 +56,8 @@ async function revoke(roomId, now) {
   await db.run("UPDATE room_access_codes SET revoked_at = ? WHERE room_id = ? AND revoked_at IS NULL", [now,roomId]);
 }
 const actions = ["book","check_in","check_out","cancel_booking","wait","no_show","extend","transfer","link_resident","renew"];
-async function change(room, actor, body, now) {
+// opts.pos: what Maiki POS says is owed on the room bill (lib/poslink.js balance), asked before check-out. Never from the request body.
+async function change(room, actor, body, now, opts = {}) {
   const { action, stayId } = body;
   const rows = await list(room.id);
   const current = rows.find(live);
@@ -135,6 +136,15 @@ async function change(room, actor, body, now) {
         if (!["admin","manager"].includes(actor.role)) conflict("Outstanding invoices require a manager to approve departure");
         const reason = V.text(body.reason,{field:"reason",required:true,min:5,max:300});
         deferred = { amount:Number(balance.due), reason };
+      }
+      const pos = opts.pos;
+      if (pos && (!pos.reachable || pos.owed > 0)) {
+        const why = pos.reachable ? `KES ${Math.round(pos.owed).toLocaleString("en-KE")} is owed on the Maiki POS room bill. Take the payment at the till first.`
+          : "Maiki POS did not answer, so the room bill could not be checked.";
+        if (!["admin","manager"].includes(actor.role)) conflict(why + (pos.reachable ? "" : " Ask a manager to check the guest out."));
+        if (!body.reason) conflict(why + " A manager can still check the guest out by giving a reason.");
+        const reason = V.text(body.reason,{field:"reason",required:true,min:5,max:300});
+        deferred = { ...(deferred || {}), posOwed: pos.owed, posReachable: pos.reachable, reason };
       }
       await db.run("UPDATE room_stays SET status='departed', checked_out_at=? WHERE id=?", [now,ref]);
     }

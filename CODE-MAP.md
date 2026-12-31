@@ -100,7 +100,7 @@ is caught by **Security › Verify integrity**.
 
 ## Every file
 
-Made by `node scripts/codemap.js` from the note at the top of each file (476 files). Migrations are numbered and run in order; each has a SQLite and a PostgreSQL twin.
+Made by `node scripts/codemap.js` from the note at the top of each file (485 files). Migrations are numbered and run in order; each has a SQLite and a PostgreSQL twin.
 
 ### .claude/skills
 
@@ -166,6 +166,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (476 fil
 | [client.ts](client/src/api/client.ts) | The one way the apps talk to the Maiki API: |
 | [types.ts](client/src/api/types.ts) | Shapes of what the Maiki API returns (see server/routes/*.js and server/db/support.js `shape`). |
 | [GuestApp.tsx](client/src/apps/guest/GuestApp.tsx) | The guest's page on their own phone. No account: |
+| [OrderTab.tsx](client/src/apps/guest/OrderTab.tsx) | Phase 36: the guest's Order tab. The menu, prices and stock come from Maiki POS through Maiki OS (GET /v1/guest/menu); |
 | [AccessPage.tsx](client/src/apps/portal/AccessPage.tsx) | Roles & access (admins): what each role may see and do, as a grid. |
 | [AccommodationReport.tsx](client/src/apps/portal/AccommodationReport.tsx) | The accommodation and turnover report card: |
 | [AdminPage.tsx](client/src/apps/portal/AdminPage.tsx) | Admin: for a property admin, the property's details, tickets and people; |
@@ -181,6 +182,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (476 fil
 | [OverviewPage.tsx](client/src/apps/portal/OverviewPage.tsx) | Overview: the property at a glance. Each panel loads on its own and is simply left out if this role may not see that data (for example the support queue is for support staff only). |
 | [PeoplePanel.tsx](client/src/apps/portal/PeoplePanel.tsx) | Admin › People: everyone with a staff account. |
 | [PortalApp.tsx](client/src/apps/portal/PortalApp.tsx) | The staff portal's frame: sign-in, the side navigation (what each role may open), the property picker, the jump-to search (Ctrl K) and keyboard shortcuts, and the page for the address after #/. |
+| [PosLinkPanel.tsx](client/src/apps/portal/PosLinkPanel.tsx) | Phase 36: Admin → Maiki POS link. One link per property: |
 | [PropertiesPanel.tsx](client/src/apps/portal/PropertiesPanel.tsx) | Admin › Properties. The super admin sees every property with its live health, a whole-system summary, and can add a property (ready to use: |
 | [QuickJump.tsx](client/src/apps/portal/QuickJump.tsx) | Ctrl/⌘ K: type to jump to a page, a room, or start a ticket. |
 | [RaisePage.tsx](client/src/apps/portal/RaisePage.tsx) | Raise a ticket: staff report a problem in a room or facility; |
@@ -303,6 +305,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (476 fil
 | [commissioning.md](docs/commissioning.md) | Commissioning a property: energy feed and mobile money |
 | [connecting-cameras.md](docs/connecting-cameras.md) | Connecting IP cameras |
 | [integrations.md](docs/integrations.md) | Connecting other apps to Maiki OS |
+| [maiki-pos-link.md](docs/maiki-pos-link.md) | The Maiki POS link |
 | [media-server.md](docs/media-server.md) | The media server (site box) |
 | [phase-15.md](docs/phase-15.md) | Phase 15 deployment and recovery |
 | [room-hardware.md](docs/room-hardware.md) | Room equipment pilot |
@@ -406,6 +409,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (476 fil
 | [055_tv_on_demand.{sqlite,postgres}.sql](server/db/migrations/055_tv_on_demand.sqlite.sql) | Films on demand on room TVs: the guest picks a film or an episode and it starts from the beginning, just for them. |
 | [056_verify_after.{sqlite,postgres}.sql](server/db/migrations/056_verify_after.sqlite.sql) | Risk-based re-check: when the threat detectors flag a sign-in on an account (a success after repeated failures, or a privileged sign-in from an unknown device and address), every change from that acco |
 | [057_lockdown.{sqlite,postgres}.sql](server/db/migrations/057_lockdown.sqlite.sql) | Lockdown: during an attack a super admin can pause every sign-in except the super admins' own for a set time (at most a day), and optionally sign everyone else out. |
+| [058_pos_link.{sqlite,postgres}.sql](server/db/migrations/058_pos_link.sqlite.sql) | Phase 36: the signed link with Maiki POS, one per property. |
 | [059_integrations.{sqlite,postgres}.sql](server/db/migrations/059_integrations.sqlite.sql) | Integrations: Maiki fetches information from other apps (weather, exchange rates, booking-channel calendars, any app with a JSON address) and other apps read from Maiki (API keys with scopes, calendar |
 | [060_media_store.{sqlite,postgres}.sql](server/db/migrations/060_media_store.sqlite.sql) | The media server: a second box on the property's network that keeps the films, uploads and camera recordings, so a full media disk can never stop the app or the database. |
 | [pgmini.js](server/db/pgmini.js) | Minimal PostgreSQL wire-protocol client (protocol v3) so the Postgres path can be exercised with ZERO npm dependencies. |
@@ -465,6 +469,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (476 fil
 | [phone.js](server/lib/phone.js) | Phone-number and quiet-hours helpers (no database access). |
 | [photos.js](server/lib/photos.js) | Photos sent on tickets. The app shrinks a picture to ~1600px JPEG before sending, which also drops the camera's EXIF data. |
 | [pii.js](server/lib/pii.js) | Personal details of guests and residents (names, phone numbers, email addresses) are stored sealed with the master key (lib/secrets.js, AES-256-GCM), so a copied database or backup does not give them  |
+| [poslink.js](server/lib/poslink.js) | Phase 36: the signed link with Maiki POS (one per property, table pos_links). |
 | [production.js](server/lib/production.js) | What a real server (NODE_ENV=production) must and should have. |
 | [propnames.js](server/lib/propnames.js) | Property names in memory, so a ticket can say where it is without a join on every query. |
 | [provider.js](server/lib/provider.js) | Stands in for Safaricom Daraja / Airtel Open API in this prototype. |
@@ -476,6 +481,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (476 fil
 | [safejson.js](server/lib/safejson.js) | JSON.parse with guard rails, for every request body. |
 | [scope.js](server/lib/scope.js) | Who oversees what. - Super admin: role "admin" with no property. |
 | [secrets.js](server/lib/secrets.js) | Password hashing (scrypt) and at-rest encryption for small secrets (AES-256-GCM). |
+| [servers.js](server/lib/servers.js) | Are all the servers OK? One answer for the super admin's Admin page (next to Backups): |
 | [stepup.js](server/lib/stepup.js) | Step-up: the most dangerous admin actions (permissions, people, password / authenticator resets, unblocking addresses, prices and setup) need proof of identity from the last few minutes, not just a va |
 | [storesign.js](server/lib/storesign.js) | How the app and the property's media server (media-store.js) trust each other. |
 | [tenant.js](server/lib/tenant.js) | Row-level security: which properties the current request may read and write. |
@@ -509,6 +515,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (476 fil
 | [network.js](server/routes/network.js) | Internet links (the property's ISPs): their health readings, switching to another link by hand, the history of switches, and automatic failover after several bad readings in a row. |
 | [overview.js](server/routes/overview.js) | The property overview: the rooms board in numbers (occupied, cleaning, blocked, arriving soon) and the other modules' headline figures, for the portal's first page. |
 | [payments.js](server/routes/payments.js) | Invoices and payments: raise an invoice, read it, pay it (M-Pesa, Airtel Money or the simulator), the providers' signed callbacks (checked, fresh, never accepted twice, and confirmed with the provider |
+| [poslink.js](server/routes/poslink.js) | Phase 36: the Maiki POS link. Maiki POS → here (signed, no sign-in): |
 | [properties.js](server/routes/properties.js) | Properties: the list a super admin oversees (with live health for each), adding a new property with everything it needs to work on day one, and editing a property's details. |
 | [property.js](server/routes/property.js) | Rooms and facilities for people: staff see everything about their property; |
 | [reports.js](server/routes/reports.js) | Reports: how the property is doing over a date range. |
@@ -593,6 +600,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (476 fil
 | [test_payment_adapters.js](server/test/test_payment_adapters.js) | Mobile money through the adapters, against stand-ins for the M-Pesa Daraja and Airtel Africa sandboxes in this process: |
 | [test_people.js](server/test/test_people.js) | People (admin) and housekeeping cleaning: |
 | [test_pg_rehearsal.js](server/test/test_pg_rehearsal.js) | Exercise the production PostgreSQL DDL and policies in a disposable engine. |
+| [test_poslink.js](server/test/test_poslink.js) | Phase 36: the signed link with Maiki POS. |
 | [test_properties.js](server/test/test_properties.js) | Properties and the super admin: the super admin (admin with no property) sees and adds properties and creates admins; |
 | [test_push.js](server/test/test_push.js) | Phone alerts (Web Push): the encryption matches the RFC 8291 test vector, the VAPID signature verifies, only real push services can be subscribed (no pointing the server at internal addresses), alerts |
 | [test_recovery.js](server/test/test_recovery.js) | Checks backup recovery: a snapshot with its photo files is taken, verified and restored into an empty folder; |

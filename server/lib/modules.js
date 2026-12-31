@@ -2,7 +2,7 @@
 // A paused module loses its permissions (so no app shows it), its API routes (404), its pages, its demo data and its
 // background work. Its tables and saved data stay untouched, so switching it back on picks up where it left off.
 // Everything is on by default.
-const KNOWN = ["media", "vision", "energy"];
+const KNOWN = ["media", "vision", "energy", "pos"]; // pos: the Maiki POS link (Phase 36)
 
 const off = new Set(String(process.env.MAIKI_MODULES_OFF || "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
 for (const m of off) if (!KNOWN.includes(m)) console.warn(`[modules] MAIKI_MODULES_OFF: unknown module "${m}" (known: ${KNOWN.join(", ")})`);
@@ -18,6 +18,7 @@ function ofPath(p) {
   if (/^\/v1\/tv\//.test(p) || p === "/tv" || /\/media(\/|$)/.test(p)) return "media";
   if (/\/vision(\/|$)/.test(p)) return "vision";
   if (/\/energy(\/|$)/.test(p)) return "energy";
+  if (/^\/v1\/link\//.test(p) || /\/pos-link(\/|$)/.test(p) || /^\/v1\/guest\/(menu|orders)(\/|$)/.test(p)) return "pos";
   return null;
 }
 

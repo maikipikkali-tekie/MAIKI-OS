@@ -95,6 +95,11 @@ const LABELS: Record<string, string> = {
   "media.store_tested": "Tested the media server",
   "media.store_full": "Upload refused: the media server is full",
   "media.store_unreachable": "The media server could not be reached",
+  "media.store_back_online": "The media server is back online",
+  "servers.checked": "Checked every server",
+  "guest.order": "Guest ordered from the room page (Maiki POS)",
+  "pos_link.save": "Changed the Maiki POS link",
+  "pos_link.test": "Tested the Maiki POS link",
   "media.moved_to_store": "Moved a video to the media server",
   "media.local_copies_deleted": "Freed the app server's copies of moved videos",
   "integration.added": "Connected an app",
@@ -116,7 +121,7 @@ const label = (a: string) => LABELS[a] || (a.startsWith("room.") ? "Room: " + a.
 
 /** Red: someone may be trying something. Amber: powerful actions worth a second look. */
 const ALERTS = new Set(["security.auto_block", "auth.recheck_required", "auth.lockdown_refused", "auth.failed", "auth.locked", "auth.blocked", "ticket.access_denied", "guest.session_failed", "webhook.rejected"]);
-const SENSITIVE = new Set(["room.created", "room_type.deleted", "price.room_rate", "price.facility", "facility.removed", "security.ip_blocked", "security.ip_unblocked", "security.alert_resolved", "security.lockdown_started", "security.lockdown_ended", "apikey.created", "apikey.revoked", "webhook.added", "integration.added", "media.store_saved", "media.store_removed", "media.local_copies_deleted", "user.created", "user.updated", "user.disabled", "user.enabled", "access.granted", "access.revoked", "access.reset", "auth.mfa_reset", "auth.password_reset", "network.failover", "guest.code_issued", "guest.code_revoked", "auth.password_changed", "auth.mfa_enrolled", "auth.signout_all"]);
+const SENSITIVE = new Set(["room.created", "room_type.deleted", "price.room_rate", "price.facility", "facility.removed", "security.ip_blocked", "security.ip_unblocked", "security.alert_resolved", "security.lockdown_started", "security.lockdown_ended", "apikey.created", "apikey.revoked", "webhook.added", "integration.added", "media.store_saved", "media.store_removed", "media.local_copies_deleted", "user.created", "user.updated", "user.disabled", "user.enabled", "access.granted", "access.revoked", "access.reset", "auth.mfa_reset", "auth.password_reset", "network.failover", "guest.code_issued", "guest.code_revoked", "pos_link.save", "auth.password_changed", "auth.mfa_enrolled", "auth.signout_all"]);
 const severity = (a: string) => (ALERTS.has(a) ? "alert" : SENSITIVE.has(a) ? "sensitive" : "info");
 
 const CATEGORIES: { key: string; label: string; match: (a: string) => boolean }[] = [

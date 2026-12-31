@@ -23,7 +23,7 @@ const PROPERTY_TABLES = new Set(["properties", "property_secrets", "invoices", "
   "room_activity",
   "maintenance_requests", "tickets", "room_types", "facilities", "support_teams", "dispatches", "inbox", "guest_requests", "maintenance_schedules",
   "room_stays", "energy_settings", "energy_assets", "energy_loads", "room_energy", "energy_samples", "energy_alarms", "energy_readings", "energy_days", "energy_events",
-  "media_settings", "media_items", "tv_channels", "tv_channel_items", "tv_slots", "ad_campaigns", "tv_screens", "tv_messages", "ad_plays", "vision_settings", "cameras", "camera_events", "camera_views", "site_relays", "media_stores",
+  "media_settings", "media_items", "tv_channels", "tv_channel_items", "tv_slots", "ad_campaigns", "tv_screens", "tv_messages", "ad_plays", "vision_settings", "cameras", "camera_events", "camera_views", "site_relays", "media_stores", "pos_links",
   "net_collectors", "net_devices", "net_ports", "net_vlans", "net_clients", "net_traffic", "net_health", "net_port_traffic",
   "integrations", "integration_runs", "integration_data", "channel_bookings", "api_keys", "webhooks", "webhook_deliveries"]);
 // SQLite has no row-level security, so reads get the next best thing: a security view per query. In a scoped
@@ -49,7 +49,7 @@ const READ_FILTER = {
   facilities: "maiki_can(property_id)", support_teams: "maiki_can(property_id)", dispatches: "maiki_can(property_id)", inbox: "maiki_can(property_id)", guest_requests: "maiki_can(property_id)", maintenance_schedules: "maiki_can(property_id)",
   energy_settings: "maiki_can(property_id)", energy_assets: "maiki_can(property_id)", energy_loads: "maiki_can(property_id)", room_energy: "maiki_can(property_id)",
   room_stays: "maiki_can(property_id)", energy_samples: "maiki_can(property_id)", energy_alarms: "maiki_can(property_id)", energy_readings: "maiki_can(property_id)", energy_days: "maiki_can(property_id)", energy_events: "maiki_can(property_id)",
-  media_settings: "maiki_can(property_id)", media_items: "maiki_can(property_id)", tv_channels: "maiki_can(property_id)", tv_channel_items: "maiki_can(property_id)", tv_slots: "maiki_can(property_id)", ad_campaigns: "maiki_can(property_id)", tv_screens: "maiki_can(property_id)", tv_messages: "maiki_can(property_id)", ad_plays: "maiki_can(property_id)", vision_settings: "maiki_can(property_id)", cameras: "maiki_can(property_id)", camera_events: "maiki_can(property_id)", camera_views: "maiki_can(property_id)", site_relays: "maiki_can(property_id)", media_stores: "maiki_can(property_id)",
+  media_settings: "maiki_can(property_id)", media_items: "maiki_can(property_id)", tv_channels: "maiki_can(property_id)", tv_channel_items: "maiki_can(property_id)", tv_slots: "maiki_can(property_id)", ad_campaigns: "maiki_can(property_id)", tv_screens: "maiki_can(property_id)", tv_messages: "maiki_can(property_id)", ad_plays: "maiki_can(property_id)", vision_settings: "maiki_can(property_id)", cameras: "maiki_can(property_id)", camera_events: "maiki_can(property_id)", camera_views: "maiki_can(property_id)", site_relays: "maiki_can(property_id)", media_stores: "maiki_can(property_id)", pos_links: "maiki_can(property_id)",
   room_amenities: "maiki_can((SELECT property_id FROM rooms WHERE id = x.room_id))",
   room_devices: "maiki_can((SELECT property_id FROM rooms WHERE id = x.room_id))",
   room_access_codes: "maiki_can((SELECT property_id FROM rooms WHERE id = x.room_id))",

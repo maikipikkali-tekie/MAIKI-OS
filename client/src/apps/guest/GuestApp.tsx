@@ -1,12 +1,13 @@
 // The guest's page on their own phone. No account: reception gives a code for the stay.
 // Shows only their own room, the facilities meant for guests, and lets them report problems.
 import { useCallback, useState, type FormEvent, type ReactNode } from "react";
-import { AirVent, Bath, BedDouble, Check, ChevronDown, ChevronUp, CircleCheck, CircleDot, Clock, Compass, ConciergeBell, Copy, DoorOpen, GlassWater, Hourglass, KeyRound, LifeBuoy, Lightbulb, LogOut, MapPin, Pause, Play, Square, MessageCircle, MessageCircleQuestion, Send, ShowerHead, Sparkles, Star, Tag, Tv, Volume2, VolumeX, Wifi, Wrench } from "lucide-react";
+import { AirVent, Bath, BedDouble, Check, ChevronDown, ChevronUp, CircleCheck, CircleDot, Clock, Compass, ConciergeBell, Copy, DoorOpen, GlassWater, Hourglass, KeyRound, LifeBuoy, Lightbulb, LogOut, MapPin, Pause, Play, Square, MessageCircle, MessageCircleQuestion, Send, ShowerHead, Sparkles, Star, Tag, Tv, UtensilsCrossed, Volume2, VolumeX, Wifi, Wrench } from "lucide-react";
 import { errText, get, getToken, isApiError, post, setToken } from "../../api/client";
 import type { Facility, GuestCategory, GuestRequestKind, GuestRoomDetail, GuestStatus, GuestStay, GuestTicket, GuestTv } from "../../api/types";
 import { useToast } from "../../components/toast";
 import { AsyncButton, Brand, Button, Chip, FactGrid, IconTile, Input, Label, Loading, OpenBadge, SectionTitle, Textarea, hoursText, type TileTone } from "../../components/ui";
 import { ThemeButton } from "../../components/theme";
+import { OrderTab } from "./OrderTab";
 import { useAsync, useKeepAlive, useSignedOut } from "../../hooks";
 import { ago, cx } from "../../lib/format";
 import { loadJson, removeKey, saveJson } from "../../lib/storage";
@@ -22,7 +23,7 @@ const KEY = "maiki.guest";
 const DESK_KIND: Record<string, string> = { extension: "Later checkout", transfer: "Room change", visitor: "Expected visitor" };
 const DESK_STATUS: Record<string, string> = { pending: "Waiting for reception", inside: "Visitor is in", handled: "Done", declined: "Declined", left: "Visitor has left" };
 interface GuestSession { pid: string; room: string }
-type Tab = "room" | "info" | "help";
+type Tab = "room" | "order" | "info" | "help";
 
 // Tap what's wrong: each tile files the right kind of ticket with a ready-made title (typing is optional).
 interface Problem { key: string; cat: GuestCategory; label: string; title: string; Icon: typeof Wifi; tone: TileTone }
@@ -44,7 +45,7 @@ const GSTATUS: Record<GuestStatus, [string, string, typeof Wifi, TileTone]> = {
   closed: ["Closed", "text-mute", Check, "mute"],
   cancelled: ["Cancelled", "text-mute", Hourglass, "mute"],
 };
-const TAB_ICON = { room: BedDouble, info: Compass, help: LifeBuoy } as const;
+const TAB_ICON = { room: BedDouble, order: UtensilsCrossed, info: Compass, help: LifeBuoy } as const;
 
 export function GuestApp() {
   const [session, setSession] = useState<GuestSession | null>(() => (getToken() ? loadJson<GuestSession | null>(KEY, null) : null));
@@ -54,6 +55,9 @@ export function GuestApp() {
   const end = useCallback(() => { setToken(null); removeKey(KEY); setSession(null); }, []);
   useSignedOut(end);
   useKeepAlive(!!session);
+  // The Order tab shows only where the property links Maiki POS and offers room orders (Phase 36)
+  const ordering = useAsync(async () => session ? (await get<{ available: boolean }>("/v1/guest/menu").catch(() => ({ available: false }))).available : false, [session]);
+  const tabs = ([["room", t("My room")], ["order", t("Order")], ["info", t("Around the property")], ["help", t("Help")]] as const).filter(([k]) => k !== "order" || ordering.data);
 
   if (!session) return <div className="fx"><Underwater bubbles={10} /><div className="fixed top-3 right-3 z-40 flex items-center gap-1"><LangButton account={false} /><ThemeButton /></div><Entry onOpen={(s) => { saveJson(KEY, s); setSession(s); }} /></div>;
 
@@ -67,8 +71,8 @@ export function GuestApp() {
         <span className="inline-flex items-center gap-1.5 text-[13px] whitespace-nowrap text-mute"><ClockLine seconds={false} className="mr-1.5 hidden text-fg/80 min-[430px]:inline" /><IconTile icon={DoorOpen} tone="gold" size="sm" />{t("Room {n}", { n: session.room })}<LangButton account={false} className="ml-1" /><ThemeButton className="ml-1.5 size-8" /></span>
       </header>
       <div key={lang} className="wrap mx-auto max-w-[520px] px-4 pt-3 pb-24">
-        <div className="tabs my-2 grid grid-cols-3 gap-1 rounded-full border border-edge/10 bg-abyss/40 p-1">
-          {([["room", t("My room")], ["info", t("Around the property")], ["help", t("Help")]] as const).map(([k, label]) => (
+        <div className={cx("tabs my-2 grid gap-1 rounded-full border border-edge/10 bg-abyss/40 p-1", tabs.length === 4 ? "grid-cols-4" : "grid-cols-3")}>
+          {tabs.map(([k, label]) => (
             <button
               key={k}
               onClick={() => setTab(k)}
@@ -79,6 +83,7 @@ export function GuestApp() {
           ))}
         </div>
         {tab === "room" && <RoomTab s={session} onExpired={end} />}
+        {tab === "order" && ordering.data && <OrderTab onExpired={end} />}
         {tab === "info" && <AroundTab s={session} onExpired={end} />}
         {tab === "help" && <HelpTab onExpired={end} />}
         <p className="mt-8 text-center text-sm">

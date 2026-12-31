@@ -35,6 +35,7 @@ const hosts = require("./lib/hosts");
 const reqctx = require("./lib/reqctx");
 const security = require("./routes/security");
 const integrations = require("./routes/integrations");
+const poslink = require("./routes/poslink");
 const setup = require("./routes/setup");
 const properties = require("./routes/properties");
 const dispatch = require("./routes/dispatch");
@@ -96,6 +97,8 @@ const routes = [
   route("POST", "/v1/me/inbox/read", me.readInbox),
   route("GET", "/v1/admin/notifications", me.listNotifications),
   route("GET", "/v1/admin/backups", me.backups),
+  route("GET", "/v1/admin/servers", me.servers),
+  route("POST", "/v1/admin/servers/check", me.checkServers),
   route("POST", "/v1/admin/notifications/run", me.runNotifications),
   route("POST", "/v1/admin/users/:userId/reset-mfa", auth.adminResetMfa),
   route("POST", "/v1/admin/users/:userId/reset-password", auth.adminResetPassword),
@@ -344,6 +347,21 @@ const routes = [
   route("GET", "/v1/security/audit-verify", security.auditVerify),
   route("GET", "/v1/security/lockdown", security.lockdownGet),
   route("POST", "/v1/security/lockdown", security.lockdownSet),
+
+  // Phase 36, the Maiki POS link (routes/poslink.js): POS reads rooms, stays, cleaning and staff (signed, no sign-in);
+  // admins set the link up; guests order from the POS menu on their room page.
+  route("GET", "/v1/link/hello", poslink.inbound),
+  route("GET", "/v1/link/rooms", poslink.inbound),
+  route("GET", "/v1/link/stays", poslink.inbound),
+  route("GET", "/v1/link/cleaning", poslink.inbound),
+  route("GET", "/v1/link/staff", poslink.inbound),
+  route("GET", "/v1/properties/:propertyId/pos-link", poslink.settings),
+  route("POST", "/v1/properties/:propertyId/pos-link", poslink.save),
+  route("POST", "/v1/properties/:propertyId/pos-link/test", poslink.test),
+  route("GET", "/v1/guest/menu", poslink.menu),
+  route("GET", "/v1/guest/menu/image/:itemId", poslink.image),
+  route("GET", "/v1/guest/orders", poslink.orders),
+  route("POST", "/v1/guest/orders", poslink.order),
 
   // Integrations: other apps, both ways (routes/integrations.js)
   route("GET", "/v1/properties/:propertyId/integrations", integrations.overview),
@@ -661,6 +679,7 @@ async function start() {
   // a full disk stops the database: warn the super admins well before (lib/diskguard.js)
   setTimeout(() => require("./lib/diskguard").sweep(), 15000).unref();
   setInterval(() => require("./lib/diskguard").sweep(), envMs("MAIKI_DISK_SWEEP_MS", 10 * 60000));
+  setInterval(() => require("./lib/servers").sweep(), require("./lib/servers").checkEvery()); // media servers: online, free space
   setInterval(() => require("./lib/idempotency").prune().catch((e) => console.error("[idempotency-prune]", e)), 3600000);
   setInterval(() => require("./lib/inbox").prune().catch((e) => console.error("[inbox-prune]", e)), 6 * 3600000);
 

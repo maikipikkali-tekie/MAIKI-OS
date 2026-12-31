@@ -8,9 +8,9 @@ Run commands from the repository root (see the root README). From this folder:
 ```
 npm start          # API on http://localhost:4000 (and the built web apps, if client/dist exists)
 npm run dev        # API in demo mode with sample tickets
-npm test           # 2413 API checks on throwaway databases (SQLite)
+npm test           # 2473 API checks on throwaway databases (SQLite)
 npm run test:pg    # the same checks on a real PostgreSQL server
-npm run test:ui    # 320 browser checks (build the client first; needs Playwright + Chromium)
+npm run test:ui    # 322 browser checks (build the client first; needs Playwright + Chromium)
 npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (build the client first)
 ```
 `MAIKI_DEV_LOGIN=1` lets anyone sign in with just a user ID. Demos and tests only, never on a real server.
@@ -91,7 +91,7 @@ npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (b
 | `MAIKI_NET_ACTIVE_MIN` | a device counts as on the network if seen in this many minutes | `10` |
 | `MAIKI_NET_TRAFFIC_DAYS` | days of network traffic history kept (devices unseen for 30 days are dropped) | `7` |
 | `MAIKI_NET_SWEEP_MS` / `MAIKI_FAILOVER_SWEEP_MS` | how often the network tickets / automatic failover checks run | `60000` / `30000` |
-| `MAIKI_MODULES_OFF` | pause whole modules, e.g. `media,vision` (also `energy`): no permissions, routes (404), pages, demo data or background work; their data stays for when they are switched back on | none |
+| `MAIKI_MODULES_OFF` | pause whole modules, e.g. `media,vision` (also `energy`, `pos`): no permissions, routes (404), pages, demo data or background work; their data stays for when they are switched back on | none |
 | `MAIKI_TRUST_PROXY` | `1` behind a reverse proxy on the private network (Caddy in another container): its `X-Forwarded-For` gives the visitor's address, and the proxy itself is not held to the per-address connection cap. A public address is never trusted | off (this machine only) |
 | `MAIKI_SQLITE_BUSY_MS` | how long SQLite waits for a busy database before giving up | 3000 |
 | `MAIKI_MAX_CONN_PER_IP` | open connections per address (this machine is exempt; `MAIKI_CONN_CAP_LOOPBACK=1` only in tests) | 60 |
@@ -328,8 +328,21 @@ npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (b
   type from the first bytes, SHA-256) straight to the box, and the box's SHA-256 must match; the library scan reads the box; films play
   through the app with seeking. The address must be private (Tailscale or the property network), sealed with the password; every call is
   signed (time, nonce, body SHA-256; stale, changed or repeated calls refused) and play links are signed and expire. A box that is down
-  gives 503 `media_server_unreachable`, one inbox notice a day to the managers and super admins (audited `media.store_unreachable`), and
-  nothing else stops. `scripts/move-media-to-store.js` moves old uploads, checked file by file.
+  gives 503 `media_server_unreachable`, one inbox notice a day to the managers and super admins (audited `media.store_unreachable` when it
+  goes down and `media.store_back_online` when it is back, not for every failed call), and nothing else stops. Every media server is
+  checked every `MAIKI_STORE_CHECK_MS` (5 min). `scripts/move-media-to-store.js` moves old uploads, checked file by file.
+- **Servers** (`lib/servers.js`; Admin page, next to Backups; super admin only): `GET /v1/admin/servers` says whether every server is OK:
+  this one (disk, memory, load, uptime), the database (answers, and how fast), and each property's media server (online, free space),
+  camera relay (online, recordings disk) and network box (reporting). Each is ok, warn, bad or off (not set up); nothing secret is
+  returned. `POST /v1/admin/servers/check` checks every media server now (6 a minute, audited `servers.checked`).
+- **Maiki POS link** (Phase 36; `lib/poslink.js`, `routes/poslink.js`, migration 058; docs/maiki-pos-link.md; module `pos`, off with
+  `MAIKI_MODULES_OFF=pos`). Maiki OS keeps the rooms, guests and staff; Maiki POS keeps the money. Maiki POS reads, signed and with no
+  sign-in, `GET /v1/link/hello | rooms | stays | cleaning?since= | staff`. Admins set it up at `GET/POST /v1/properties/:propertyId/pos-link`
+  (step-up to save; the link ID `lnk_…` and the secret are shown once; audited `pos_link.save`) and `POST …/pos-link/test`. Before a
+  check-out the room bill in Maiki POS is asked: anything owed, or POS not answering, needs a manager with a reason. Guests order from the
+  POS menu on their room page (`GET /v1/guest/menu`, `…/menu/image/:itemId`, `GET/POST /v1/guest/orders`; only their own stay, POS prices
+  only, 20 an hour, audited `guest.order`). Every call both ways is HMAC-SHA256 signed (time, nonce, body SHA-256; 5 minutes, no repeats)
+  and every answer carries a signed `X-Maiki-Reply`.
 - **Password storage** (`lib/secrets.js`): scrypt N=2^15, r=8, p=3 (OWASP), at most three at a time. Hashes made with weaker settings still
   work and are replaced at that person's next sign-in. Unknown and switched-off IDs take as long and lock with the same answers as real ones
   (the count for unknown IDs is in memory). Wrong tries are counted in one SQL statement, so parallel guesses cannot share a count.

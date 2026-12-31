@@ -1,7 +1,7 @@
 // Admin: for a property admin, the property's details, tickets and people; for the super admin, every property,
 // its tickets, people, alerts and oversight.
-import { type ReactNode } from "react";
-import { BellRing, DatabaseBackup, ScrollText, Timer } from "lucide-react";
+import { useState, type ReactNode } from "react";
+import { AlertTriangle, BellRing, CheckCircle2, CircleDashed, DatabaseBackup, ScrollText, Server, Timer, XCircle } from "lucide-react";
 import { errText, get, post } from "../../api/client";
 import type { AuditEntry, NotificationRow } from "../../api/types";
 import { useToast } from "../../components/toast";
@@ -10,6 +10,7 @@ import { useAsync } from "../../hooks";
 import { cx, eat } from "../../lib/format";
 import { usePortal } from "./context";
 import { PeoplePanel } from "./PeoplePanel";
+import { PosLinkPanel } from "./PosLinkPanel";
 import { PropertiesPanel } from "./PropertiesPanel";
 import { TeamsPanel } from "./TeamsPanel";
 import { TicketsButton } from "./TicketsDrawer";
@@ -25,6 +26,7 @@ export function AdminPage() {
         <PropertiesPanel />
         <PeoplePanel />
         <TeamsPanel />
+        <PosLinkPanel />
       </>
     );
   }
@@ -38,11 +40,12 @@ function AdminTools() {
       get<{ entries: AuditEntry[] }>("/v1/audit-log?limit=1"),
       get<{ notifications: NotificationRow[] }>("/v1/admin/notifications"),
       get<BackupStatus>("/v1/admin/backups").catch(() => null), // the page still opens if this check fails
+      get<ServersStatus>("/v1/admin/servers").catch(() => null),
     ]),
     [],
   );
   if (!data.data) return data.error != null ? <LoadError error={data.error} /> : <Loading />;
-  const [audit, outbox, backups] = data.data;
+  const [audit, outbox, backups, servers] = data.data;
 
   const act = (label: string, fn: () => Promise<{ temporaryPassword?: string }>) => (
     <AsyncButton
@@ -66,7 +69,9 @@ function AdminTools() {
       <PropertiesPanel />
       <PeoplePanel />
       <TeamsPanel />
+      <PosLinkPanel />
       <BackupsCard s={backups} />
+      <ServersCard first={servers} />
       <div className="mb-4 grid gap-4 lg:grid-cols-2">
         <Card>
           <Title icon={<Timer className="size-4" />}>Deadlines</Title>
@@ -152,6 +157,90 @@ function BackupsCard({ s }: { s: BackupStatus | null }) {
         </>
       )}
     </Card>
+  );
+}
+
+type Health = "ok" | "warn" | "bad" | "off";
+type Box = { state: Health; message: string; host?: string; freeBytes?: number | null; totalBytes?: number | null; diskPct?: number | null; lastCheckAt?: string | null; reportedAt?: string | null; version?: string };
+type ServersStatus = {
+  checkedAt: string;
+  state: Health;
+  summary: { servers: number; ok: number; warn: number; bad: number };
+  app: Box & { host: string; uptimeSeconds: number; disk: { freeBytes: number; totalBytes: number; usedPct: number } | null; memory: { usedPct: number; totalBytes: number }; load: number; cpus: number };
+  database: Box & { driver: string; ms: number | null };
+  properties: { id: string; name: string; state: Health; media: Box | null; relay: Box | null; collector: Box | null }[];
+};
+
+const HEALTH: Record<Health, { label: string; cls: string; icon: ReactNode }> = {
+  ok: { label: "OK", cls: "text-green", icon: <CheckCircle2 className="size-4" /> },
+  warn: { label: "Check", cls: "text-amber", icon: <AlertTriangle className="size-4" /> },
+  bad: { label: "Down", cls: "text-red", icon: <XCircle className="size-4" /> },
+  off: { label: "Not set up", cls: "text-mute", icon: <CircleDashed className="size-4" /> },
+};
+const uptime = (s: number) => (s >= 86400 ? `${Math.floor(s / 86400)} d ${Math.floor((s % 86400) / 3600)} h` : s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min` : `${Math.max(1, Math.floor(s / 60))} min`);
+const space = (b: Box) => (b.freeBytes != null && b.totalBytes ? `${mb(b.freeBytes)} free of ${mb(b.totalBytes)}` : "");
+
+/** One server's line: its state as an icon and a word (never colour alone), what it is, and the detail. */
+function ServerRow({ name, kind, box, detail }: { name: string; kind: string; box: Box | null; detail?: string }) {
+  const h = HEALTH[box ? box.state : "off"];
+  return (
+    <tr className="border-b border-edge/[0.06] last:border-0" data-server={kind} data-state={box ? box.state : "off"}>
+      <td className="px-3 py-2.5 text-sm whitespace-nowrap">{name}</td>
+      <td className="px-3 py-2.5"><span className={cx("inline-flex items-center gap-1.5 text-sm font-semibold", h.cls)}>{h.icon}{h.label}</span></td>
+      <td className="px-3 py-2.5 text-[13px]">
+        {box ? <>{box.message}{detail ? <span className="text-mute"> · {detail}</span> : null}</> : <span className="text-mute">none on this property</span>}
+      </td>
+    </tr>
+  );
+}
+
+/** Every server at a glance: this one, the database, and each property's media server, site relay and network box. */
+function ServersCard({ first }: { first: ServersStatus | null }) {
+  const toast = useToast();
+  const [s, setS] = useState(first);
+  const bad = !!s && s.state === "bad";
+  const check = async () => {
+    try { setS(await post<ServersStatus>("/v1/admin/servers/check")); toast("Checked every server"); }
+    catch (x) { toast(errText(x), true); }
+  };
+  return (
+    <Card className={cx("mb-4 overflow-x-auto", bad && "border-red/50")} data-testid="servers-card">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <Title icon={<Server className="size-4" />}>Servers</Title>
+        <AsyncButton variant="ghost" size="sm" onClick={check} data-testid="servers-check">Check now</AsyncButton>
+      </div>
+      {!s ? <p className="text-sm text-mute">The servers' state could not be read.</p> : (
+        <>
+          <p className="mb-3 text-sm" data-testid="servers-summary">
+            <b className={HEALTH[s.state].cls}>{s.state === "ok" ? "All OK" : s.state === "bad" ? "Something is down" : "Something needs a look"}</b>
+            <span className="text-mute"> · {s.summary.ok} of {s.summary.servers} OK{s.summary.warn ? `, ${s.summary.warn} to check` : ""}{s.summary.bad ? `, ${s.summary.bad} down` : ""} · checked {eat(s.checkedAt)}</span>
+          </p>
+          <Table head={["Server", "State", "Details"]}>
+            <ServerRow name={`App server (${s.app.host})`} kind="app" box={s.app}
+              detail={[s.app.disk ? `disk ${s.app.disk.usedPct}% used, ${mb(s.app.disk.freeBytes)} free` : "", `memory ${s.app.memory.usedPct}% used`, `up ${uptime(s.app.uptimeSeconds)}`].filter(Boolean).join(" · ")} />
+            <ServerRow name="Database" kind="database" box={s.database} detail={`${s.database.driver}${s.database.ms != null ? `, ${s.database.ms} ms` : ""}`} />
+            {s.properties.filter((p) => p.media || p.relay || p.collector).map((p) => (
+              <PropertyServers key={p.id} p={p} />
+            ))}
+          </Table>
+          {s.properties.some((p) => !p.media && !p.relay && !p.collector) && (
+            <p className="mt-2 text-[13px] text-mute">
+              No on-site boxes yet: {s.properties.filter((p) => !p.media && !p.relay && !p.collector).map((p) => p.name).join(", ")}. See docs/media-server.md.
+            </p>
+          )}
+        </>
+      )}
+    </Card>
+  );
+}
+
+function PropertyServers({ p }: { p: ServersStatus["properties"][number] }) {
+  return (
+    <>
+      <ServerRow name={`${p.name}: media server`} kind="media" box={p.media} detail={p.media ? [p.media.host, space(p.media), p.media.lastCheckAt ? `checked ${eat(p.media.lastCheckAt)}` : ""].filter(Boolean).join(" · ") : ""} />
+      <ServerRow name={`${p.name}: camera relay`} kind="relay" box={p.relay} detail={p.relay ? [p.relay.host, p.relay.diskPct != null ? `recordings disk ${p.relay.diskPct}% full` : ""].filter(Boolean).join(" · ") : ""} />
+      <ServerRow name={`${p.name}: network box`} kind="collector" box={p.collector} detail={p.collector ? [p.collector.version, p.collector.reportedAt ? `last report ${eat(p.collector.reportedAt)}` : ""].filter(Boolean).join(" · ") : ""} />
+    </>
   );
 }
 

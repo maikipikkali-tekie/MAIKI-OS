@@ -11,6 +11,21 @@ KEEP_DAILY=${KEEP_DAILY:-7} KEEP_WEEKLY=${KEEP_WEEKLY:-4} KEEP_MONTHLY=${KEEP_MO
 now_iso() { if [ -n "${MAIKI_NOW:-}" ]; then echo "$MAIKI_NOW"; else date -u +%Y-%m-%dT%H:%M:%SZ; fi; }
 today() { echo "${MAIKI_TODAY:-$(date +%F)}"; }
 
+# Is there room on DIR's disk for a backup that needs NEED_KB, keeping RESERVE_KB free for the database?
+#   space_problem DIR NEED_KB RESERVE_KB   prints why not and returns 0; returns 1 when there is room.
+# A backup that fills the disk stops PostgreSQL (the test VM, 2026-12-30), so the check comes before anything is written.
+# Tests set MAIKI_FREE_KB instead of asking df.
+space_problem() {
+  local avail
+  avail=${MAIKI_FREE_KB:-$(df -Pk "$1" 2>/dev/null | awk 'NR==2 {print $4}')}
+  [ -n "$avail" ] || return 1
+  if [ $(( avail - $2 )) -lt "$3" ]; then
+    echo "not enough free space for a backup: it needs $(( $2 / 1024 )) MB and $(( $3 / 1024 )) MB must stay free for the database, but only $(( avail / 1024 )) MB is free"
+    return 0
+  fi
+  return 1
+}
+
 # One setting from deploy/.env.production (only the line asked for: the file also holds secrets).
 env_value() {
   local v

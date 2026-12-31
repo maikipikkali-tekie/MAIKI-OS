@@ -111,6 +111,17 @@ fs.writeFileSync(envFile, "MAIKI_MASTER_KEY=secret\nMAIKI_OFFSITE_REMOTE=old:x\n
 r = sh(`echo "[$(env_value MAIKI_OFFSITE_REMOTE)] [$(env_value MAIKI_AGE_RECIPIENT)] [$(env_value MAIKI_NOT_SET)]"`, { ENV_FILE: envFile });
 T("settings are read one line at a time", r.out.trim() === "[b2maiki:maiki-backups/site1] [age1abc] []", r.out);
 
+// ---- free space before a backup (a backup that filled the disk stopped PostgreSQL on the test VM, 2026-12-30)
+r = sh(`space_problem /tmp 102400 2097152 && echo REFUSED || echo ROOM`, { MAIKI_FREE_KB: String(3 * 1048576) });
+T("a backup that leaves the reserve free may run", r.out.trim() === "ROOM", r.out);
+r = sh(`space_problem /tmp 1048576 2097152 && echo REFUSED || echo ROOM`, { MAIKI_FREE_KB: String(2 * 1048576) });
+T("one that would eat into the database's reserve is refused, with the sizes", /^not enough free space for a backup: it needs 1024 MB and 2048 MB must stay free for the database, but only 2048 MB is free\nREFUSED$/.test(r.out.trim()), r.out);
+const backupSh = fs.readFileSync(path.join(DEPLOY, "backup.sh"), "utf8");
+T("backup.sh checks the space before it copies anything", backupSh.indexOf("space_problem") > 0 && backupSh.indexOf("space_problem") < backupSh.indexOf("== Copying the database"));
+const cleanBody = backupSh.slice(backupSh.indexOf("clean() {"), backupSh.indexOf("trap clean EXIT"));
+T("...and a failed run deletes its half-made copy before anything else can fail", /set \+e\s*\n\s*rm -rf "\$tmp"/.test(cleanBody) && cleanBody.indexOf('rm -rf "$tmp"') < cleanBody.indexOf("status_write"));
+T("the TV film library is left out unless MAIKI_BACKUP_MEDIA=1", /EXCLUDE\+=\(--exclude=\.\/uploads\/media\)/.test(backupSh) && /tar cf - "\$\{EXCLUDE\[@\]\}"/.test(backupSh));
+
 // ---- status file and --health (the same checks backup.sh --health runs)
 const S = posix(path.join(tmp, "status.json"));
 const health = (now) => sh(`status_health "${S}"`, { MAIKI_NOW: now });

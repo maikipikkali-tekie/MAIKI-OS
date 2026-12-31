@@ -7,6 +7,9 @@
 # With MAIKI_OFFSITE_REMOTE and MAIKI_AGE_RECIPIENT in .env.production, each good copy is also encrypted and sent
 # off-site (offsite.sh). Every run writes status.json, which the app shows on the Admin page and alerts on.
 # Each copy is loaded into a scratch database and counted, table by table, before it is called good.
+# Before anything is written the free space is checked (MAIKI_DISK_RESERVE_MB, 2048, must stay free for the database);
+# a run that fails for any reason deletes its half-made copy first. The TV film library (uploads/media) is left out:
+# it is large and the property has the original files. MAIKI_BACKUP_MEDIA=1 in .env.production puts it in.
 # For the bundled database only. A managed PostgreSQL has its own backups.
 set -euo pipefail
 self=$(realpath "$0")
@@ -39,14 +42,34 @@ mkdir -p "$DIR"
 tmp=$(mktemp -d "$DIR/.making.XXXXXX")
 stage="starting" done=
 clean() {
+  set +e
+  rm -rf "$tmp" # first: on a full disk the steps below can fail too, and the half-made copy must never stay behind
   if [ -z "$done" ]; then # any failure on the way: record it, so --health and the Admin page show it
     status_write "$STATUS" ok=false at="$(now_iso)" error="failed while $stage"
     publish
   fi
-  rm -rf "$tmp"
   dc exec -T db sh -c 'rm -rf /tmp/maiki-backup; dropdb -U maiki_owner --if-exists maiki_check' </dev/null >/dev/null 2>&1 || true
 }
 trap clean EXIT
+
+echo "== Checking free space"
+stage="checking free space"
+EXCLUDE=(--exclude=./keys/dev-key)
+[ "$(env_value MAIKI_BACKUP_MEDIA)" = 1 ] || EXCLUDE+=(--exclude=./uploads/media)
+if [ "$(env_value MAIKI_BACKUP_MEDIA)" = 1 ]; then
+  filesKB=$(dc exec -T app sh -c 'du -sk /data | cut -f1' </dev/null)
+else
+  filesKB=$(dc exec -T app sh -c 'a=$(du -sk /data | cut -f1); m=$(du -sk /data/uploads/media 2>/dev/null | cut -f1); echo $((a - ${m:-0}))' </dev/null)
+fi
+dbKB=$(dc exec -T db psql -U maiki_owner -d maiki -qAt -c "SELECT pg_database_size('maiki') / 1024" </dev/null)
+# the files twice (the tar, then the archive made from it); the database four times (dump, check copy, copy out, archive)
+needKB=$(( ${filesKB:-0} * 2 + ${dbKB:-0} * 4 ))
+reserve=$(env_value MAIKI_DISK_RESERVE_MB); reserveKB=$(( ${reserve:-2048} * 1024 ))
+if problem=$(space_problem "$DIR" "$needKB" "$reserveKB"); then
+  stage="checking free space ($problem)"
+  echo "No backup was made: $problem."
+  exit 1
+fi
 
 echo "== Copying the database"
 stage="copying the database"
@@ -78,7 +101,7 @@ dc exec -T db cat /tmp/maiki-backup/counts.txt </dev/null >"$tmp/counts.txt"
 
 echo "== Copying the files"
 stage="copying the files"
-dc exec -T app tar cf - --exclude=./keys/dev-key -C /data . </dev/null >"$tmp/files.tar"
+dc exec -T app tar cf - "${EXCLUDE[@]}" -C /data . </dev/null >"$tmp/files.tar"
 tar tf "$tmp/files.tar" >/dev/null
 
 file="$DIR/maiki-$(date +%Y-%m-%d-%H%M%S).tgz"

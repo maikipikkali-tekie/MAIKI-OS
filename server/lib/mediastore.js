@@ -132,6 +132,7 @@ const appendPiece = (t, id, offset, buf) => ok(t, "PUT", `/v1/uploads/${id}?offs
 const finishUpload = (t, id) => ok(t, "POST", `/v1/uploads/${id}/finish`, { json: {}, timeout: 600000 });
 const cancelUpload = (t, id) => ok(t, "POST", `/v1/uploads/${id}/cancel`, { json: {} });
 const deleteFile = (t, pid, file) => ok(t, "POST", "/v1/files/delete", { json: { pid, file } });
+const convertStatus = (t, folder) => ok(t, "GET", `/v1/convert?folder=${encodeURIComponent(folder)}`, { timeout: 15000 });
 const list = (t, folder) => ok(t, "GET", `/v1/list?folder=${encodeURIComponent(folder)}`, { timeout: 120000 });
 const stat = (t, area, owner, file, hash = false) => ok(t, "GET", `/v1/files/stat?area=${area}&owner=${encodeURIComponent(owner)}&file=${encodeURIComponent(file)}${hash ? "&hash=1" : ""}`, { timeout: 600000 });
 
@@ -166,4 +167,4 @@ async function noteDown(pid, e) {
   } catch (err) { console.error("[media-store] alert:", err.message); }
 }
 
-module.exports = { DEFAULT_PORT, resolve, row, target, save, remove, shape, call, info, startUpload, appendPiece, finishUpload, cancelUpload, deleteFile, list, stat, placeOf, playPath, openFile, noteDown, unreachable };
+module.exports = { DEFAULT_PORT, resolve, row, target, save, remove, shape, call, info, startUpload, appendPiece, finishUpload, cancelUpload, deleteFile, list, convertStatus, stat, placeOf, playPath, openFile, noteDown, unreachable };

@@ -8,7 +8,7 @@ Run commands from the repository root (see the root README). From this folder:
 ```
 npm start          # API on http://localhost:4000 (and the built web apps, if client/dist exists)
 npm run dev        # API in demo mode with sample tickets
-npm test           # 2510 API checks on throwaway databases (SQLite)
+npm test           # 2521 API checks on throwaway databases (SQLite)
 npm run test:pg    # the same checks on a real PostgreSQL server
 npm run test:ui    # 325 browser checks (build the client first; needs Playwright + Chromium)
 npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (build the client first)
@@ -334,6 +334,12 @@ npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (b
   gives 503 `media_server_unreachable`, one inbox notice a day to the managers and super admins (audited `media.store_unreachable` when it
   goes down and `media.store_back_online` when it is back, not for every failed call), and nothing else stops. Every media server is
   checked every `MAIKI_STORE_CHECK_MS` (5 min). `scripts/move-media-to-store.js` moves old uploads, checked file by file.
+  **Film converter** (`deploy/media-box/convert.sh`, service `converter`): checks every library file first (programs, scripts, archives
+  and "videos" whose first bytes are something else go to `library/.quarantine`, flagged with the reason), then turns MKV, DTS/Dolby
+  sound, x265 and end-index MP4s into H.264/AAC MP4. Where it runs, the box lists only files it has passed (`library/.convert/checked`,
+  size and path), so the scan reports the rest as "waiting for their safety check". `GET /v1/properties/:id/media/convert`
+  (`media.manage`) gives its progress for the property's folder only: films ready of all, the film being converted (percentage, time
+  so far, time left), the time each took, and the flagged files; another property's films on the same box are never named.
 - **Servers** (`lib/servers.js`; Admin page, next to Backups; super admin only): `GET /v1/admin/servers` says whether every server is OK:
   this one (disk, memory, load, uptime), the database (answers, and how fast), and each property's media server (online, free space),
   camera relay (online, recordings disk) and network box (reporting). Each is ok, warn, bad or off (not set up); nothing secret is

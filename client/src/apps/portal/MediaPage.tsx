@@ -582,6 +582,67 @@ function ChannelSchedule({ ch, options }: { ch: TvChannel; options: MediaItem[] 
 }
 
 // ------------------------------------------------------------------ library
+type ConvertStatus = {
+  store: boolean; converter: boolean; folder?: string; unreachable?: string; updatedAt?: string | null; passAt?: string | null; everyMin?: number; keepOriginals?: boolean;
+  state?: "idle" | "checking" | "working" | "converting" | "busy_elsewhere";
+  current?: { file: string; how: string; startedAt: string; elapsedS: number; lengthS: number; doneS: number; pct: number; etaS: number | null; speed: string } | null;
+  films?: { total: number; ready: number; converting: number; waiting: number; waitingForRoom: number; failed: number };
+  recent?: { at: string; tookS: number; lengthS: number; how: string; file: string }[];
+  flagged?: { at: string; reason: string; file: string }[];
+};
+const took = (s: number) => (s < 60 ? `${Math.max(1, Math.round(s))} s` : len(s));
+function Bar({ pct, className }: { pct: number; className?: string }) {
+  return <div className={cx("h-2 overflow-hidden rounded-full bg-edge/10", className)} role="progressbar" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100}><div className="h-full rounded-full bg-gold" style={{ width: `${Math.min(100, Math.max(0, pct))}%` }} /></div>;
+}
+/** The media server's film converter for this property: the film being converted (percentage, time so far and left), how
+ *  many are done, the time each took, and files flagged as unsafe (set aside on the box, never listed or played). */
+function ConverterCard() {
+  const { pid } = usePortal();
+  const c = useAsync(() => get<ConvertStatus>(`/v1/properties/${pid}/media/convert`), [pid]);
+  const busy = !!c.data && ["converting", "working", "checking"].includes(String(c.data.state));
+  const again = useRef(c.reload); again.current = c.reload;
+  useEffect(() => { const t = setInterval(() => again.current(), busy ? 5000 : 60000); return () => clearInterval(t); }, [busy]);
+  const s = c.data;
+  if (!s || !s.store) return null;
+  if (!s.converter) return <Card className="media-converter p-4 text-sm text-mute">{s.unreachable ? `The media server cannot be reached: ${s.unreachable}` : "The film converter is not running on the media server yet (docs/media-server.md, \"The film converter\")."}</Card>;
+  const f = s.films!, cur = s.current, flagged = s.flagged || [], recent = s.recent || [];
+  const stale = s.updatedAt && Date.now() - Date.parse(s.updatedAt) > ((s.everyMin || 10) * 2 + 5) * 60000;
+  const overall = f.total ? (f.ready / f.total) * 100 : 100;
+  return (
+    <Card className="media-converter space-y-3 p-4">
+      <div className="flex flex-wrap items-center gap-3">
+        <Clapperboard className="size-5 text-gold" />
+        <div className="min-w-0 flex-1"><div className="font-semibold">Film converter on the media server</div>
+          <div className="text-xs text-mute">Checks every file for safety, then makes films play everywhere with sound{s.updatedAt ? ` · last report ${when(s.updatedAt)}` : ""}</div></div>
+        <StatusPill tone={stale ? "red" : cur || s.state === "busy_elsewhere" ? "aqua" : f.waiting ? "amber" : "green"}>{stale ? "Not reporting" : cur ? "Converting" : s.state === "busy_elsewhere" ? "Busy with another property" : s.state === "checking" ? "Checking" : f.waiting ? "Waiting" : "All done"}</StatusPill>
+      </div>
+      <div className="converter-overall text-sm"><div className="mb-1 flex justify-between"><span>{f.ready} of {f.total} film{f.total === 1 ? "" : "s"} ready</span><b>{Math.floor(overall)}%</b></div><Bar pct={overall} />
+        <div className="mt-1 text-xs text-mute">{[f.waiting - f.waitingForRoom && `${f.waiting - f.waitingForRoom} waiting`, f.waitingForRoom && `${f.waitingForRoom} waiting for disk room`, f.failed && `${f.failed} failed`, flagged.length && `${flagged.length} flagged`].filter(Boolean).join(" · ") || "Nothing waiting"}</div></div>
+      {cur && (
+        <div className="converter-current rounded-lg bg-edge/[0.04] p-3 text-sm">
+          <div className="flex flex-wrap justify-between gap-2"><span className="min-w-0 truncate font-medium">{cur.file}</span><b className="converter-pct">{cur.pct}%</b></div>
+          <Bar pct={cur.pct} className="my-1.5" />
+          <div className="text-xs text-mute">{took(cur.elapsedS)} so far{cur.etaS != null ? ` · about ${took(cur.etaS)} left` : ""} · {len(cur.doneS)} of {len(cur.lengthS)}{cur.speed ? ` · ${cur.speed} speed` : ""} · {cur.how}</div>
+        </div>
+      )}
+      {flagged.length > 0 && (
+        <div className="converter-flagged rounded-lg border border-red/30 p-3 text-sm">
+          <div className="font-semibold text-red-soft">Flagged and set aside ({flagged.length})</div>
+          <div className="text-xs text-mute">Moved to library/.quarantine on the media server. They are never listed, scheduled or played; delete them there once checked.</div>
+          <ul className="mt-1 space-y-0.5 text-xs">{flagged.slice(0, 20).map((x) => <li key={x.at + x.file} className="break-words"><span className="font-mono break-all">{x.file}</span>: {x.reason} <span className="text-mute">({when(x.at)})</span></li>)}</ul>
+        </div>
+      )}
+      {recent.length > 0 && (
+        <details className="converter-recent text-sm"><summary className="cursor-pointer text-xs font-semibold text-mute">Converted recently ({recent.length})</summary>
+          <ul className="mt-1 divide-y divide-edge/10">{recent.map((x) => (
+            <li key={x.at + x.file} className="py-1.5"><div className="truncate font-medium" title={x.file}>{x.file}</div>
+              <div className="text-xs text-mute"><b className="text-fg">took {took(x.tookS)}</b> · {len(x.lengthS)} film · {x.how} · {when(x.at)}</div></li>
+          ))}</ul>
+        </details>
+      )}
+    </Card>
+  );
+}
 function Library({ d, reload }: { d: MediaOverview; reload: () => void }) {
   const { pid } = usePortal();
   const toast = useToast();
@@ -605,6 +666,7 @@ function Library({ d, reload }: { d: MediaOverview; reload: () => void }) {
         </div>
         <p className="mt-2 text-xs text-mute">Copy films into <b>Films</b>, series into <b>Shows</b> (names like "Series S01E02"), adverts into <b>Adverts</b>. MP4 (H.264) and WebM play on every TV. On a media server, MKV, AVI and MOV files, DTS or Dolby sound and x265 are converted to MP4 by themselves, one film at a time: scan again later.</p>
       </Card>
+      {d.can.manage && <ConverterCard />}
       <div className="flex flex-wrap items-center gap-2">
         {(["", "film", "episode", "video", "advert", "image"] as const).map((k) => (
           <button key={k || "all"} onClick={() => setKind(k)} aria-pressed={kind === k} className={cx("cursor-pointer rounded-full px-3 py-1 text-xs font-semibold", kind === k ? "bg-gold text-ink" : "bg-edge/10 text-mute hover:text-fg")}>{k ? `${KIND[k]}s` : "Everything"}</button>

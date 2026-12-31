@@ -135,7 +135,30 @@ Films from a disk or a download often do not play in a browser or on a room TV:
 - **x265 10-bit** pictures cannot be decoded by many TVs and browsers.
 - **An index at the end of the file** makes a film slow to start and to seek.
 
-The box's `converter` service (`deploy/media-box/convert.sh`) fixes all four by itself:
+The box's `converter` service (`deploy/media-box/convert.sh`) checks every file first, then fixes all four.
+
+**The safety check.** Each file is checked before anyone can see it. A file that fails is moved to
+`/srv/maiki/library/.quarantine/` (never deleted) and shown as **Flagged** in the portal, with the reason:
+- programs, scripts, shortcuts and archives (`.exe .scr .bat .lnk .js .ps1 .apk .zip .rar .7z` and the like), the usual
+  passengers of downloaded films, also as `Film.mp4.exe`;
+- a "video" whose first bytes are something else: a Windows or Linux program, an archive, a web page, a PDF or a script;
+- a video that cannot be opened or has no picture.
+
+The media server lists a film to the app only after it has passed, so nothing unchecked or flagged reaches the library,
+a channel or a TV programme. Converting also keeps only the picture and the sound: attachments and anything else
+carried inside a file are left out. This is not a virus scanner: an antivirus (ClamAV) needs about 1 GB of memory more
+than the box has.
+
+**Progress in the portal.** **TV & media › Library** shows a *Film converter* card while a media server is set:
+- how many films are ready, out of how many;
+- the film being converted: percentage, time so far, time left and speed;
+- the time each film took;
+- the flagged files.
+
+It refreshes every 5 seconds while a film converts. A property sees only its own folder's films, even when it
+shares the box with another property.
+
+**The conversion:**
 - **When it runs:** every 10 minutes it looks through `/srv/maiki/library`, one film at a time, at the lowest priority.
 - **Pictures:**
   - already H.264 8-bit: copied as they are. That is quick, a few minutes a film.

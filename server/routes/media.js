@@ -176,6 +176,20 @@ async function scanFolder(req, res, { propertyId: pid }) {
   publish(pid);
   json(res, 200, r);
 }
+// GET /v1/properties/:propertyId/media/convert   the media server's film converter for this property's folder: the film
+// being converted (percentage, time so far, time left), how many are done, the time each took, files flagged as unsafe
+async function convertGet(req, res, { propertyId: pid }) {
+  const auth = allowed(req, res, pid, "media.manage"); if (!auth) return;
+  if (!(await MS.row(pid))) return json(res, 200, { store: false, converter: false });
+  const s = await M.settings(pid);
+  const folder = M.validFolder(s.folder) ? s.folder : pid;
+  let got;
+  try { got = await MS.convertStatus(await MS.target(pid), folder); } catch (e) {
+    if (e.status === 404) return json(res, 200, { store: true, converter: false, folder }); // a box from before the converter
+    return json(res, 200, { store: true, converter: false, folder, unreachable: String(e.message || "").slice(0, 160) });
+  }
+  json(res, 200, { store: true, folder, ...got });
+}
 // Uploads come in chunks (see lib/media.js): start -> chunk… -> finish. Each is a short request.
 const uploadError = (e) => {
   const mb = Math.round(M.maxUploadBytes() / 1048576);
@@ -1038,5 +1052,5 @@ module.exports = {
   overview, library, scanFolder, uploadStart, uploadChunk, uploadFinish, uploadCancel, updateItem, removeItem, file, createChannel, updateChannel, removeChannel, setPlaylist, guide, addSlot, removeSlot,
   campaigns, createCampaign, updateCampaign, removeCampaign, createMessage, endMessage, listScreens, pairScreen, updateScreen, tuneScreens, removeScreen, saveSettings,
   tvPair, tvPairPoll, tvState, tvSchedule, tvGuide, tvFilms, tvPlays, tvLive, tvLiveFile, tvCommands, guestTv, guestTvCommand, pushCommand, PLACES,
-  storeGet, storeSave, storeTest,
+  storeGet, storeSave, storeTest, convertGet,
 };

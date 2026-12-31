@@ -39,6 +39,8 @@ const req = (port, method, p, body, headers = {}) => new Promise((resolve, rejec
 const call = (method, p, body, token, headers = {}) => req(PORT, method, p, body, { ...(token ? { authorization: "Bearer " + token } : {}), ...headers });
 const signedReq = (method, p, body, secret = PASSWORD, port = STORE) => { const data = body == null ? null : Buffer.isBuffer(body) ? body : Buffer.from(JSON.stringify(body)); return req(port, method, p, data, sign.headers(secret, method, p, data)); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// a link whose signature really changed (the first character swapped for another, never itself)
+const tamper = (u) => u.replace(/s=(.)/, (m, c) => `s=${c === "A" ? "B" : "A"}`);
 const sha = (b) => crypto.createHash("sha256").update(b).digest("hex");
 
 // small made-up media files (only their headers matter)
@@ -123,7 +125,7 @@ const filesUnder = (dir) => { const out = []; const walk = (d) => { let e = []; 
   const link = sign.playLink(PASSWORD, "library/Films/Lake Film (2020).mp4", 60000);
   r = await req(STORE, "GET", link, null, { Range: "bytes=100-199" });
   T("a signed play link streams with seeking (206, the right bytes)", r.s === 206 && r.b.equals(FILM.subarray(100, 200)) && r.h["content-range"] === `bytes 100-199/${FILM.length}`);
-  T("a changed signature is refused (403)", (await req(STORE, "GET", link.replace(/s=./, "s=A"))).s === 403);
+  T("a changed signature is refused (403)", (await req(STORE, "GET", tamper(link))).s === 403);
   T("a link for another file does not work", (await req(STORE, "GET", link.replace("Lake%20Film", "Other%20Film"))).s === 403);
   T("an expired link is refused", (await req(STORE, "GET", sign.playLink(PASSWORD, "library/Films/Lake Film (2020).mp4", -120000))).s === 403);
   r = await req(STORE, "GET", sign.playLink(PASSWORD, "library/Films/../../secret.txt", 60000));
@@ -193,7 +195,7 @@ const filesUnder = (dir) => { const out = []; const walk = (d) => { let e = []; 
   T("it plays through the app with seeking (206, the right bytes)", r.s === 206 && r.b.equals(BIG.subarray(5000000, 5001000)) && r.h["content-range"] === `bytes 5000000-5000999/${BIG.length}`);
   r = await call("GET", big.url);
   T("...and whole", r.s === 200 && sha(r.b) === sha(BIG) && r.h["content-type"] === "video/mp4");
-  T("a changed link still does not play", (await call("GET", big.url.replace(/s=./, "s=A"))).s === 403);
+  T("a changed link still does not play", (await call("GET", tamper(big.url))).s === 403);
   r = await upload(mgr, "Notes.mp4", Buffer.from("<html>not a video</html>".padEnd(400, " ")));
   await sleep(200); // the store is told to drop it without waiting
   T("a file that is not a video or picture is refused before the store keeps it", r.chunk && r.chunk.s === 415 && filesUnder(path.join(STORE_DIR, "tmp")).length === 0, `${r.chunk && r.chunk.s} ${filesUnder(path.join(STORE_DIR, "tmp")).length}`);
@@ -240,6 +242,45 @@ const filesUnder = (dir) => { const out = []; const walk = (d) => { let e = []; 
   T("its film is listed with its length, kept on the media server", film && film.durationSec === 600 && film.storedOn === "store" && film.kind === "film", JSON.stringify(film));
   r = await call("GET", film.url, null, null, { Range: "bytes=0-99" });
   T("...and plays through the app", r.s === 206 && r.b.equals(FILM.subarray(0, 100)));
+
+  // ================= the film converter: only files it has checked are listed; its progress, per property
+  {
+    const CV = path.join(STORE_DIR, "library", ".convert");
+    r = await call("GET", `${K}/media/convert`, null, mgr);
+    T("no converter on the box: the portal is told so", r.s === 200 && r.j.store === true && r.j.converter === false, JSON.stringify(r.j));
+    const NEW = mp4(300);
+    fs.writeFileSync(path.join(STORE_DIR, "library", "Films", "New Film (2024).mp4"), NEW);
+    fs.mkdirSync(CV, { recursive: true });
+    fs.writeFileSync(path.join(CV, "checked"), `${FILM.length}\tFilms/Lake Film (2020).mp4\n`);
+    r = await call("POST", `${K}/media/scan`, null, mgr);
+    T("with a converter, a file it has not checked yet is not listed (the scan says it waits)", r.s === 200 && r.j.added === 0 && r.j.waitingForCheck === 1 && /1 waiting for their safety check/.test(r.j.note), JSON.stringify(r.j));
+    T("...so it is in no list, channel or programme", !(await call("GET", `${K}/media/library`, null, mgr)).j.items.some((i) => i.title === "New Film"));
+    fs.appendFileSync(path.join(CV, "checked"), `${NEW.length}\tFilms/New Film (2024).mp4\n`);
+    r = await call("POST", `${K}/media/scan`, null, mgr);
+    T("once checked it is listed", r.j.added === 1 && r.j.waitingForCheck === 0, JSON.stringify(r.j));
+    fs.appendFileSync(path.join(STORE_DIR, "library", "Films", "New Film (2024).mp4"), Buffer.alloc(10));
+    r = await call("POST", `${K}/media/scan`, null, mgr);
+    T("a file changed after its check is held back again", r.j.waitingForCheck === 1, JSON.stringify(r.j));
+    const at = new Date().toISOString();
+    const status = (current) => fs.writeFileSync(path.join(CV, "status.json"), JSON.stringify({ version: 1, updatedAt: at, state: "converting", everyMin: 10, keepOriginals: false, current,
+      files: [{ file: "Films/Lake Film (2020).mp4", state: "ready" }, { file: "Films/Big (2019).mkv", state: "converting" }, { file: "Films/Next (2018).mkv", state: "waiting" }, { file: "Other/Secret (2020).mp4", state: "waiting" }],
+      recent: [{ at, tookS: 95, lengthS: 600, how: "picture copied, sound copied", file: "Films/Lake Film (2020).mp4" }, { at, tookS: 5, lengthS: 60, how: "picture copied, sound copied", file: "Other/Secret Two (2021).mp4" }],
+      flagged: [{ at, reason: "named .mp4 but it is really a Windows program", file: "Films/Free Film (2023).mp4" }, { at, reason: "a program, script, shortcut or archive, not a film", file: "Other/setup.exe" }] }));
+    status({ file: "Films/Big (2019).mkv", how: "picture copied, sound ac3 to AAC", startedAt: at, elapsedS: 120, lengthS: 6000, doneS: 2220, pct: 37, etaS: 204, speed: "18.5x" });
+    r = await call("GET", `${K}/media/convert`, null, mgr);
+    T("the converter's progress: films ready of all, the film being converted with its percentage and time left", r.s === 200 && r.j.converter === true && r.j.films.total === 3 && r.j.films.ready === 1 && r.j.films.waiting === 1 && r.j.current && r.j.current.file === "Big (2019).mkv" && r.j.current.pct === 37 && r.j.current.etaS === 204, JSON.stringify(r.j).slice(0, 300));
+    T("...and the time each film took", r.j.recent.length === 1 && r.j.recent[0].tookS === 95 && r.j.recent[0].file === "Lake Film (2020).mp4");
+    T("files flagged as unsafe are shown with the reason", r.j.flagged.length === 1 && r.j.flagged[0].file === "Free Film (2023).mp4" && /Windows program/.test(r.j.flagged[0].reason));
+    T("another property's films on the same box are never shown", !/Other|Secret|setup\.exe/.test(JSON.stringify(r.j)));
+    status({ file: "Other/Secret (2020).mp4", how: "picture copied, sound copied", startedAt: at, elapsedS: 10, lengthS: 60, doneS: 30, pct: 50, etaS: 10, speed: "3x" });
+    r = await call("GET", `${K}/media/convert`, null, mgr);
+    T("while it converts another property's film: \"busy\", without its name", r.j.state === "busy_elsewhere" && r.j.current === null && !/Secret/.test(JSON.stringify(r.j)), JSON.stringify(r.j).slice(0, 200));
+    const front = await tok("u_frontdesk");
+    T("front desk cannot see the converter", (await call("GET", `${K}/media/convert`, null, front)).s === 403);
+    fs.rmSync(CV, { recursive: true, force: true });
+    fs.rmSync(path.join(STORE_DIR, "library", "Films", "New Film (2024).mp4"), { force: true });
+    await call("POST", `${K}/media/scan`, null, mgr);
+  }
 
   // ================= removing an upload removes it from the media server
   r = await upload(mgr, "Short Ad.mp4", mp4(15));

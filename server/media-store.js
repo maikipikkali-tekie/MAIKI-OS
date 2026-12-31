@@ -180,13 +180,45 @@ function walk(dir, base, out, depth = 0) {
     }
   }
 }
+// The film converter (deploy/media-box/convert.sh) checks every file before anyone sees it. Where it runs, only files
+// it has passed (library/.convert/checked: "<size>\t<folder>/<path>") are listed; the rest wait for their check, and
+// flagged ones are already moved to library/.quarantine. Without a converter everything is listed, as before.
+const convertDir = () => dirOf("library", ".convert");
+function checkedSet() {
+  let text;
+  try { text = fs.readFileSync(path.join(convertDir(), "checked"), "utf8"); } catch { return null; }
+  return new Set(text.split("\n").filter(Boolean));
+}
 function list(folder) {
   if (!FOLDER_RE.test(folder) || folder.includes("..")) refuse(400, "bad_request", "not a folder name");
   const dir = dirOf("library", folder);
   const exists = fs.existsSync(dir);
-  const files = [];
+  let files = [];
   if (exists) walk(dir, dir, files);
-  return { folder, exists, files };
+  const ok = checkedSet();
+  const waiting = ok ? files.filter((f) => !ok.has(`${f.size}\t${folder}/${f.rel}`)).length : 0;
+  if (ok) files = files.filter((f) => ok.has(`${f.size}\t${folder}/${f.rel}`));
+  return { folder, exists, files, waitingForCheck: waiting };
+}
+/** What the converter is doing, for one folder: its films, the one being converted (percentage, time), the time each took
+ *  and the files flagged and set aside. { converter: false } where none runs. Other folders' names are left out. */
+function convertStatus(folder) {
+  if (!FOLDER_RE.test(folder) || folder.includes("..")) refuse(400, "bad_request", "not a folder name");
+  let s;
+  try { s = JSON.parse(fs.readFileSync(path.join(convertDir(), "status.json"), "utf8")); } catch { return { converter: false }; }
+  const mine = (f) => typeof f === "string" && f.startsWith(`${folder}/`);
+  const strip = (f) => f.slice(folder.length + 1);
+  const files = (Array.isArray(s.files) ? s.files : []).filter((x) => x && mine(x.file));
+  const count = (st) => files.filter((x) => x.state === st).length;
+  const cur = s.current && mine(s.current.file) ? { ...s.current, file: strip(s.current.file) } : null;
+  return {
+    converter: true, updatedAt: s.updatedAt || null, passAt: s.passAt || null, everyMin: Number(s.everyMin) || 10, keepOriginals: s.keepOriginals !== false,
+    state: s.current && !cur ? "busy_elsewhere" : String(s.state || "idle"),
+    current: cur,
+    films: { total: files.length, ready: count("ready"), converting: count("converting"), waiting: count("waiting") + count("room"), waitingForRoom: count("room"), failed: count("failed") },
+    recent: (Array.isArray(s.recent) ? s.recent : []).filter((x) => x && mine(x.file)).slice(-20).reverse().map((x) => ({ ...x, file: strip(x.file) })),
+    flagged: (Array.isArray(s.flagged) ? s.flagged : []).filter((x) => x && mine(x.file)).slice(-50).reverse().map((x) => ({ ...x, file: strip(x.file) })),
+  };
 }
 
 // ------------------------------------------------------------------ playback (signed link, Range for seeking)
@@ -234,6 +266,7 @@ async function handle(req, res) {
     return send(res, 200, { ok: true, freeBytes: u.freeBytes ?? null, totalBytes: u.totalBytes ?? null, reserveBytes: disk.reserveBytes(), uploading, version: 1 });
   }
   if (req.method === "GET" && p === "/v1/list") { await signed(req, 0); return send(res, 200, list(String(url.searchParams.get("folder") || ""))); }
+  if (req.method === "GET" && p === "/v1/convert") { await signed(req, 0); return send(res, 200, convertStatus(String(url.searchParams.get("folder") || ""))); }
   if (req.method === "POST" && p === "/v1/uploads") return send(res, 201, startUpload(jsonOf(await signed(req, JSON_MAX))));
   let m = p.match(/^\/v1\/uploads\/(med_[0-9a-f]{12})(\/finish|\/cancel)?$/);
   if (m && req.method === "PUT" && !m[2]) {

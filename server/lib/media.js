@@ -117,7 +117,7 @@ async function scan(pid, actor = null) {
   const MS = require("./mediastore");
   const store = await MS.target(pid); // the property's media server, if it has one (throws when it cannot be reached)
   const where = store ? "store" : "local";
-  let dir, exists, files = [];
+  let dir, exists, files = [], held = 0;
   if (store) {
     // the folder of the same name in the media server's library; the server reads sizes and lengths there
     const folder = validFolder(s.folder) ? s.folder : pid;
@@ -125,6 +125,7 @@ async function scan(pid, actor = null) {
     try { got = await MS.list(store, folder); } catch (e) { await MS.noteDown(pid, e); throw e; }
     dir = `media server ${store.url.host}: library/${folder}`;
     exists = !!(got && got.exists);
+    held = Number(got && got.waitingForCheck) || 0; // the converter has not checked these yet: not listed until it has
     for (const f of (got && Array.isArray(got.files) ? got.files : []).slice(0, MAX_FILES)) {
       if (!f || typeof f.rel !== "string" || f.rel.includes("..") || f.rel.startsWith("/")) continue;
       const ext = path.extname(f.rel).toLowerCase(), mime = VIDEO[ext] || IMAGE[ext];
@@ -164,9 +165,9 @@ async function scan(pid, actor = null) {
     }
   }
   for (const [rel, r] of known) if (!seen.has(rel) && !r.missing) { await db.run("UPDATE media_items SET missing = 1, updated_at = ? WHERE id = ?", [nowIso(), r.id]); missing++; }
-  const note = !exists ? `Folder not found (${store ? dir : path.basename(dir)})` : `${files.length} file(s): ${added} new, ${changed} changed, ${missing} gone${cannotPlay ? `, ${cannotPlay} need converting to MP4` : ""}`;
+  const note = !exists ? `Folder not found (${store ? dir : path.basename(dir)})` : `${files.length} file(s): ${added} new, ${changed} changed, ${missing} gone${cannotPlay ? `, ${cannotPlay} need converting to MP4` : ""}${held ? `, ${held} waiting for their safety check` : ""}`;
   await db.run("UPDATE media_settings SET last_scan_at = ?, last_scan_note = ? WHERE property_id = ?", [nowIso(), note, pid]);
-  return { folder: dir, exists, files: files.length, added, changed, missing, cannotPlay, note };
+  return { folder: dir, exists, files: files.length, added, changed, missing, cannotPlay, waitingForCheck: held, note };
 }
 
 // ------------------------------------------------------------------ uploads (in chunks, straight to disk)

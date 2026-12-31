@@ -8,7 +8,7 @@ Run commands from the repository root (see the root README). From this folder:
 ```
 npm start          # API on http://localhost:4000 (and the built web apps, if client/dist exists)
 npm run dev        # API in demo mode with sample tickets
-npm test           # 2493 API checks on throwaway databases (SQLite)
+npm test           # 2507 API checks on throwaway databases (SQLite)
 npm run test:pg    # the same checks on a real PostgreSQL server
 npm run test:ui    # 324 browser checks (build the client first; needs Playwright + Chromium)
 npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (build the client first)
@@ -428,7 +428,9 @@ npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (b
   premises (until a Jellyfin or Plex server is added). **Library**: the media folder is scanned (no symlinks, 5 levels, 5000 files); kinds
   are guessed from names and folders (`Adverts/` → advert, `S01E02` → episode, `Title (2021)` → film); lengths are read from the MP4
   (`mvhd`) or WebM header, so no ffmpeg is needed; MKV/AVI/MOV are listed as "needs converting to MP4". Uploads come in 8 MB chunks
-  (`start → chunk?offset= … → finish`), are typed by their first bytes, hashed and stored under `uploads/media/`. Files play only through
+  (`start → chunk?offset= … → finish`; the portal sends 3 at once, and a chunk may arrive up to 4 ahead at a whole number of
+  chunks: it is held in memory, 192 MB in all, and written in order once the gap is filled, or let go after
+  `MAIKI_MEDIA_PIECE_WAIT_MS`, 2 minutes), are typed by their first bytes, hashed and stored under `uploads/media/`. Files play only through
   **signed, expiring links** (`/v1/media/file/:id?e=&s=`, HMAC, with Range/206 for seeking). **Channels** (TV or signage) loop a playlist;
   **programmes** are fixed times on set weekdays; **advert campaigns** (dates, channels, weight) fill breaks every `ad_every_min`; the
   running order is computed from the clock (East Africa Time), so every TV agrees without a scheduler. **Screens** pair with a 6-digit

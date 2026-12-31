@@ -168,7 +168,7 @@ async function scan(pid, actor = null) {
 
 // ------------------------------------------------------------------ uploads (in chunks, straight to disk)
 // A film can be gigabytes, and every request must arrive within the server's time limit (slow-loris defence), so the
-// portal sends files in chunks of up to 8 MB: start -> chunk, chunk… (each at the expected offset) -> finish. Nothing is
+// portal sends files in chunks of up to 8 MB: start -> chunk, chunk… (each at its offset, up to 3 on the way at once) -> finish. Nothing is
 // held in memory; the SHA-256 is computed as the bytes arrive and the type is read from the first bytes, not the name.
 // A property with a media server (lib/mediastore.js): each chunk is checked here the same way and passed straight on to
 // it, so nothing is staged on the app server's disk; at the end the server's own SHA-256 must match the one made here.
@@ -182,7 +182,7 @@ function quotaBytes() { return (Number(process.env.MAIKI_PROPERTY_MEDIA_GB) > 0 
 /** Bytes promised to uploads of this property still under way. */
 function pendingBytes(pid) { pruneUploads(); let n = 0; for (const u of uploads.values()) if (u.pid === pid) n += u.size; return n; }
 function pruneUploads(now = Date.now()) {
-  for (const [k, u] of uploads) if (u.touched + UPLOAD_IDLE_MS < now) { uploads.delete(k); if (u.tmp) fs.rm(u.tmp, { force: true }, () => {}); } // the media server drops its own
+  for (const [k, u] of uploads) if (u.touched + UPLOAD_IDLE_MS < now && !u.writing && !u.claimed.size) { uploads.delete(k); u.gone = true; if (u.tmp) fs.rm(u.tmp, { force: true }, () => {}); } // the media server drops its own
 }
 const tmpDirOf = () => path.join(path.resolve(filestore.root()), "media", "tmp");
 /** Half-finished upload files no upload is using (left by a restart or a crash) are deleted after 2 minutes. Returns how many. */
@@ -208,7 +208,7 @@ async function startUpload({ pid, userId, name, kind, size, store = null }) {
   const id = newId("med");
   if (store) {
     await require("./mediastore").startUpload(store, pid, id, size); // the media server checks its own free space
-    uploads.set(id, { id, pid, userId, name, kind, size, received: 0, hash: crypto.createHash("sha256"), head: Buffer.alloc(0), mime: null, tmp: null, store, touched: Date.now(), busy: false });
+    uploads.set(id, { id, pid, userId, name, kind, size, received: 0, hash: crypto.createHash("sha256"), head: Buffer.alloc(0), mime: null, tmp: null, store, touched: Date.now(), pieces: new Map(), claimed: new Set(), writing: false, gone: false });
     return { id, chunkBytes: CHUNK_MAX };
   }
   const tmpDir = tmpDirOf();
@@ -216,7 +216,7 @@ async function startUpload({ pid, userId, name, kind, size, store = null }) {
   require("./diskguard").ensureRoom(tmpDir, size); // the whole file must fit and still leave the reserve free
   const tmp = path.join(tmpDir, `${id}.${crypto.randomBytes(4).toString("hex")}.part`);
   fs.writeFileSync(tmp, Buffer.alloc(0), { flag: "wx", mode: 0o600 });
-  uploads.set(id, { id, pid, userId, name, kind, size, received: 0, hash: crypto.createHash("sha256"), head: Buffer.alloc(0), mime: null, tmp, touched: Date.now(), busy: false });
+  uploads.set(id, { id, pid, userId, name, kind, size, received: 0, hash: crypto.createHash("sha256"), head: Buffer.alloc(0), mime: null, tmp, touched: Date.now(), pieces: new Map(), claimed: new Set(), writing: false, gone: false });
   return { id, chunkBytes: CHUNK_MAX };
 }
 function uploadOf(id, pid, userId) {
@@ -225,84 +225,104 @@ function uploadOf(id, pid, userId) {
   if (!u || u.pid !== pid || u.userId !== userId) throw Object.assign(new Error("gone"), { code: "gone" });
   return u;
 }
-/** One chunk for the media server: read it (at most 8 MB), check it as below, then pass it on. */
-function appendToStore(req, u) {
-  u.busy = true;
+// Several pieces can be on the way at once: the portal sends 3 together, so a slow or distant link is kept busy while
+// the piece before is still being written. Each piece is read whole (at most 8 MB), held in memory until the pieces before
+// it are in, then checked, hashed and written strictly in order, so the type check on the first bytes and the SHA-256
+// work exactly as with one piece at a time. A piece may come at most WINDOW pieces ahead of the next one expected (and
+// only at a whole number of pieces); if the gap before it is not filled within 2 minutes (MAIKI_MEDIA_PIECE_WAIT_MS) it is dropped (send it again).
+const WINDOW = 4;
+const pieceWaitMs = () => Number(process.env.MAIKI_MEDIA_PIECE_WAIT_MS) > 0 ? Number(process.env.MAIKI_MEDIA_PIECE_WAIT_MS) : 2 * MIN;
+const HELD_MAX = 192 * 1024 * 1024; // early pieces held in memory, all uploads together
+let heldBytes = 0;
+const err = (code, extra) => Object.assign(new Error(code), { code }, extra);
+/** Read one piece (the request body), at most 8 MB and never past the announced size. */
+function readPiece(req, u, offset) {
   return new Promise((resolve, reject) => {
     const parts = []; let got = 0, failed = false;
-    const fail = (e) => { if (failed) return; failed = true; u.busy = false; req.resume(); reject(e); };
+    const fail = (e) => { if (failed) return; failed = true; req.resume(); reject(e); };
     req.on("data", (chunk) => {
       if (failed) return;
       got += chunk.length;
-      if (got > CHUNK_MAX || u.received + got > u.size) return fail(Object.assign(new Error("too_large"), { code: "too_large" }));
+      if (got > CHUNK_MAX || offset + got > u.size) return fail(err("too_large"));
       parts.push(chunk);
     });
-    req.on("aborted", () => fail(Object.assign(new Error("aborted"), { code: "aborted" })));
-    req.on("error", () => fail(Object.assign(new Error("aborted"), { code: "aborted" })));
-    req.on("end", async () => {
-      if (failed) return;
-      const buf = Buffer.concat(parts);
-      const MS = require("./mediastore");
-      if (u.received === 0) {
-        u.mime = sniff(buf.subarray(0, 64));
-        if (!u.mime || !EXT_OF[u.mime]) { failed = true; u.busy = false; uploads.delete(u.id); MS.cancelUpload(u.store, u.id).catch(() => {}); return reject(Object.assign(new Error("type"), { code: "unsupported_type" })); }
-      }
-      if (!buf.length) { u.busy = false; u.touched = Date.now(); return resolve(u.received); }
-      try {
-        await MS.appendPiece(u.store, u.id, u.received, buf);
-        u.hash.update(buf); u.received += buf.length; u.touched = Date.now(); u.busy = false;
-        resolve(u.received);
-      } catch (e) {
-        u.busy = false;
-        // the server lost the upload (a restart), or holds bytes this side never confirmed (an answer lost on the way):
-        // the checksum made here can no longer match, so the upload starts again
-        if (e.code === "gone" || e.code === "offset") { uploads.delete(u.id); MS.cancelUpload(u.store, u.id).catch(() => {}); return reject(Object.assign(new Error("gone"), { code: "gone" })); }
-        if (e.code === "media_server_unreachable") MS.noteDown(u.pid, e).catch(() => {});
-        reject(e);
-      }
-    });
+    req.on("aborted", () => fail(err("aborted")));
+    req.on("error", () => fail(err("aborted")));
+    req.on("end", () => { if (!failed) resolve(Buffer.concat(parts)); });
   });
 }
-/** Append one chunk (the request body) at `offset`. Resolves to bytes received so far. */
-function appendChunk(req, u, offset) {
-  if (u.busy) throw Object.assign(new Error("busy"), { code: "busy" });
-  if (offset !== u.received) throw Object.assign(new Error("offset"), { code: "offset", expected: u.received });
-  if (u.store) return appendToStore(req, u);
-  require("./diskguard").ensureRoom(path.dirname(u.tmp), u.size - u.received); // space can run short while a long upload goes on
-  u.busy = true;
+/** The upload cannot go on: forget it, free its half file and turn away the pieces still waiting. */
+function dropUpload(u, e) {
+  u.gone = true;
+  uploads.delete(u.id);
+  if (u.store) require("./mediastore").cancelUpload(u.store, u.id).catch(() => {});
+  else if (u.tmp) fs.rm(u.tmp, { force: true }, () => {});
+  for (const [at, p] of u.pieces) { u.pieces.delete(at); clearTimeout(p.timer); heldBytes -= p.buf.length; p.reject(e || err("gone")); }
+  u.claimed.clear();
+}
+/** Check and write the next piece (it starts at u.received). Throws; e.fatal means the upload must start again. */
+async function writePiece(u, buf) {
+  if (u.received === 0) {
+    u.mime = sniff(buf.subarray(0, 64));
+    if (!u.mime || !EXT_OF[u.mime]) throw err("unsupported_type", { fatal: true });
+  }
+  if (!buf.length) return;
+  if (u.store) {
+    const MS = require("./mediastore");
+    try { await MS.appendPiece(u.store, u.id, u.received, buf); } catch (e) {
+      // the server lost the upload (a restart), or holds bytes this side never confirmed (an answer lost on the way):
+      // the checksum made here can no longer match, so the upload starts again
+      if (e.code === "gone" || e.code === "offset") throw err("gone", { fatal: true });
+      if (e.code === "media_server_unreachable") MS.noteDown(u.pid, e).catch(() => {});
+      throw e;
+    }
+  } else {
+    // a failed write may leave part of the piece on disk, so the file no longer matches what was counted
+    try { await fs.promises.appendFile(u.tmp, buf); } catch (e) { throw err(e && e.code === "ENOSPC" ? "disk_full" : "gone", { fatal: true }); }
+  }
+  u.hash.update(buf); u.received += buf.length; u.touched = Date.now();
+}
+/** Write every piece that is next in line, one after another. */
+async function drain(u) {
+  if (u.writing) return;
+  u.writing = true;
+  try {
+    for (let p = u.pieces.get(u.received); p && !u.gone; p = u.pieces.get(u.received)) {
+      const at = u.received;
+      u.pieces.delete(at); clearTimeout(p.timer); heldBytes -= p.buf.length;
+      try { await writePiece(u, p.buf); u.claimed.delete(at); p.resolve(u.received); }
+      catch (e) { u.claimed.delete(at); p.reject(e); if (e.fatal) dropUpload(u, err("gone")); }
+    }
+  } finally { u.writing = false; }
+}
+/** Add one piece (the request body) at `offset`. Resolves to the bytes written so far once this piece is written. */
+async function appendChunk(req, u, offset) {
+  const ahead = offset - u.received;
+  if (!Number.isInteger(offset) || ahead < 0 || ahead >= WINDOW * CHUNK_MAX || (ahead > 0 && offset % CHUNK_MAX) || offset > u.size || u.claimed.has(offset)) {
+    throw err("offset", { expected: u.received });
+  }
+  if (!u.store) require("./diskguard").ensureRoom(path.dirname(u.tmp), u.size - u.received); // space can run short while a long upload goes on
+  if (ahead > 0 && heldBytes + CHUNK_MAX > HELD_MAX) throw err("busy");
+  u.claimed.add(offset);
+  let buf;
+  try { buf = await readPiece(req, u, offset); } catch (e) { u.claimed.delete(offset); throw e; }
+  if (u.gone) throw err("gone");
+  u.touched = Date.now();
   return new Promise((resolve, reject) => {
-    const out = fs.createWriteStream(u.tmp, { flags: "a" });
-    let got = 0, failed = false;
-    const fail = (code) => { if (failed) return; failed = true; u.busy = false; out.destroy(); req.resume(); reject(Object.assign(new Error(code), { code })); };
-    req.on("data", (chunk) => {
-      if (failed) return;
-      got += chunk.length;
-      if (got > CHUNK_MAX || u.received + got > u.size) return fail("too_large");
-      if (u.head.length < 64) u.head = Buffer.concat([u.head, chunk.subarray(0, 64 - u.head.length)]);
-      if (!out.write(chunk)) { req.pause(); out.once("drain", () => req.resume()); }
-    });
-    req.on("aborted", () => fail("aborted"));
-    req.on("error", () => fail("aborted"));
-    req.on("end", () => {
-      if (failed) return;
-      if (u.received === 0) {
-        u.mime = sniff(u.head);
-        if (!u.mime || !EXT_OF[u.mime]) { failed = true; out.destroy(); uploads.delete(u.id); fs.rm(u.tmp, { force: true }, () => {}); u.busy = false; return reject(Object.assign(new Error("type"), { code: "unsupported_type" })); }
-      }
-      out.end(() => {
-        // hash what is now on disk for this chunk (the file is append-only, so read back just the new range)
-        const s = fs.createReadStream(u.tmp, { start: u.received, end: u.received + got - 1 });
-        if (got === 0) { u.busy = false; u.touched = Date.now(); return resolve(u.received); }
-        s.on("data", (d) => u.hash.update(d));
-        s.on("error", () => fail("aborted"));
-        s.on("end", () => { u.received += got; u.touched = Date.now(); u.busy = false; resolve(u.received); });
-      });
-    });
+    const p = { buf, resolve, reject, timer: null };
+    p.timer = setTimeout(() => {
+      if (u.pieces.get(offset) !== p) return;
+      u.pieces.delete(offset); u.claimed.delete(offset); heldBytes -= buf.length; reject(err("aborted"));
+    }, pieceWaitMs());
+    if (p.timer.unref) p.timer.unref();
+    heldBytes += buf.length;
+    u.pieces.set(offset, p);
+    drain(u);
   });
 }
 /** All bytes are in: move the file into place. Returns { ref, mime, size, sha256, duration, storedOn }. */
 async function finishUpload(u) {
-  if (u.busy) throw Object.assign(new Error("busy"), { code: "busy" });
+  if (u.writing || u.pieces.size || u.claimed.size) throw err("busy");
   if (u.received !== u.size) throw Object.assign(new Error("incomplete"), { code: "incomplete", expected: u.received });
   uploads.delete(u.id);
   const ref = `media/${u.id.slice(4, 6)}/${u.id}.${EXT_OF[u.mime]}`;
@@ -323,11 +343,7 @@ async function finishUpload(u) {
   fs.renameSync(u.tmp, dest);
   return { ref, mime: u.mime, size: u.size, sha256: u.hash.digest("hex"), duration: u.mime.startsWith("video/") ? durationOf(dest, u.mime) : null, storedOn: "local" };
 }
-function cancelUpload(u) {
-  uploads.delete(u.id);
-  if (u.store) require("./mediastore").cancelUpload(u.store, u.id).catch(() => {});
-  else fs.rm(u.tmp, { force: true }, () => {});
-}
+function cancelUpload(u) { dropUpload(u, err("gone")); }
 
 // ------------------------------------------------------------------ signed links
 const linkKey = () => secrets.derive("media-link");

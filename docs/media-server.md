@@ -84,6 +84,12 @@ The app and the media server reach each other only on addresses that stay the sa
 
 From then on, new uploads go straight to the media server, and nothing is staged on the app server's disk.
 
+**Upload speed.** The portal sends each file in 8 MB pieces, **3 at a time**, so the next piece is on its way while the
+app server writes the one before to the box. The app still checks the first bytes for the type, writes the pieces in
+order and compares its SHA-256 with the box's at the end. On the property network the box itself is not the limit
+(about 50 MB/s from the app server). For a whole season or a large library, copying the files onto the box is still
+quickest: see *Films in a scanned folder* below.
+
 ### One box for several properties
 One media server can serve more than one property on the same site, while each waits for its own:
 - **Films and uploads:**
@@ -117,6 +123,9 @@ docker compose --env-file .env.production exec app node --no-warnings scripts/mo
 **Films in a scanned folder** (copied onto the server by hand): copy them into `/srv/maiki/library/<folder>` on the
 box. `<folder>` is the folder named in TV settings, or the property ID. Then press **Scan the folder**. Films already
 in the list keep their channels and programmes, because they are matched by their path in the folder.
+- From Windows: WinSCP (SFTP to the box's address, its user and password), or in Git Bash
+  `scp -r "Season 1" <you>@<box address>:/srv/maiki/library/<folder>/`.
+- Name films `Title (Year).mp4` and episodes `Show S01E03 Title.mp4`, optionally inside a folder named after the show.
 
 **The relay on the app server:** after the box's relay is registered, start the app VM without `--profile relay`. Its
 test recordings are not moved.

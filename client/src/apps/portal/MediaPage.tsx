@@ -686,7 +686,7 @@ function EditItem({ item, onClose, onSaved }: { item: MediaItem; onClose: () => 
     </EditPanel>
   );
 }
-/** Uploads in 8 MB pieces, so a film of several GB goes up without hitting any time limit, with progress. */
+/** Uploads in 8 MB pieces, 3 at a time, so a film of several GB goes up quickly without hitting any time limit, with progress. */
 function Uploader({ maxMb, onDone }: { maxMb: number; onDone: () => void }) {
   const { pid } = usePortal();
   const toast = useToast();
@@ -700,14 +700,30 @@ function Uploader({ maxMb, onDone }: { maxMb: number; onDone: () => void }) {
     try {
       const s = await post<{ uploadId: string; chunkBytes: number }>(`/v1/properties/${pid}/media/uploads`, { name: file.name, size: file.size, kind: file.type.startsWith("image/") && kind !== "advert" ? "image" : kind });
       id = s.uploadId;
-      for (let off = 0; off < file.size; off += s.chunkBytes) {
-        const url = `/v1/media/uploads/${s.uploadId}/chunk?pid=${encodeURIComponent(pid)}&offset=${off}`, part = file.slice(off, off + s.chunkBytes);
-        // a dropped connection: try that chunk twice more (the server only accepts it at the right offset, so no double bytes)
+      const pieces = Math.ceil(file.size / s.chunkBytes);
+      let next = 0, done = 0, stop = false;
+      const sendPiece = async (i: number) => {
+        const off = i * s.chunkBytes, part = file.slice(off, off + s.chunkBytes);
+        const url = `/v1/media/uploads/${s.uploadId}/chunk?pid=${encodeURIComponent(pid)}&offset=${off}`;
+        // a dropped connection or a full server: try that piece three more times (the server writes each offset once, so no double bytes)
         for (let tries = 0; ; tries++) {
-          try { await postBytes(url, part); break; } catch (e) { const st = (e as { status?: number }).status; if (tries >= 2 || (st && st !== 400 && st < 500)) throw e; await new Promise((r) => setTimeout(r, 1500 * (tries + 1))); }
+          try { await postBytes(url, part); return; } catch (e) {
+            const st = (e as { status?: number }).status;
+            // the answer to an earlier try was lost, but the piece was written: the server is already past it
+            if (tries > 0 && st === 409 && Number(/has (\d+) bytes/.exec((e as Error).message)?.[1]) >= off + part.size) return;
+            if (stop || tries >= 3 || (st && st !== 400 && st !== 429 && st < 500)) throw e;
+            await new Promise((r) => setTimeout(r, 1500 * (tries + 1)));
+          }
         }
-        setPct(Math.round(((off + s.chunkBytes) / file.size) * 100));
-      }
+      };
+      // 3 pieces on the way at once: the next one travels while the server writes the one before
+      const lane = async () => {
+        while (!stop && next < pieces) {
+          try { await sendPiece(next++); } catch (e) { stop = true; throw e; }
+          setPct(Math.round((++done / pieces) * 100));
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(3, pieces) }, lane));
       await post(`/v1/media/uploads/${s.uploadId}/finish`, { propertyId: pid });
       id = null;
       toast(`"${file.name}" is in the library`); onDone();

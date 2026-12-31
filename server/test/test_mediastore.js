@@ -24,7 +24,7 @@ const FULL_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "maiki-store-full-"));
 const MEDIA = fs.mkdtempSync(path.join(os.tmpdir(), "maiki-media-"));
 const DB = TD.fresh("test_mediastore");
 const ENV = { ...process.env, ...DB, PORT: String(PORT), MAIKI_DEV_LOGIN: "1", MAIKI_MFA_ROLES: "nobody", MAIKI_NOTIFY_INTERVAL_MS: "3600000", MAIKI_API_RATE: "20000", MAIKI_LOGIN_RATE: "5000",
-  MAIKI_MEDIA_DIR: MEDIA, MAIKI_MEDIA_MAX_MB: "20", MAIKI_MEDIA_UPLOAD_RATE: "200", MAIKI_VISION_DEMO: "0", MAIKI_MEDIA_DEMO: "0", MAIKI_PUSH: "off", MAIKI_PAYMENT_SIMULATOR: "0",
+  MAIKI_MEDIA_DIR: MEDIA, MAIKI_MEDIA_MAX_MB: "20", MAIKI_MEDIA_PIECE_WAIT_MS: "3000", MAIKI_MEDIA_UPLOAD_RATE: "200", MAIKI_VISION_DEMO: "0", MAIKI_MEDIA_DEMO: "0", MAIKI_PUSH: "off", MAIKI_PAYMENT_SIMULATOR: "0",
   MAIKI_CAMERA_ALLOW_LOOPBACK: "1" };
 const storeEnv = (port, dir, reserveMb) => ({ ...process.env, MAIKI_STORE_PORT: String(port), MAIKI_STORE_HOST: "127.0.0.1", MAIKI_STORE_DIR: dir, MAIKI_STORE_PASSWORD: PASSWORD, MAIKI_DISK_RESERVE_MB: String(reserveMb) });
 let pass = 0, fail = 0;
@@ -143,6 +143,24 @@ const filesUnder = (dir) => { const out = []; const walk = (d) => { let e = []; 
   const localB = r.item;
   T("...and plays from there", (await call("GET", localA.url)).s === 200);
 
+  // ================= pieces sent together (the portal sends 3 at once): written in order, whatever order they arrive in
+  const MB8 = 8 * 1024 * 1024;
+  const chunkUrl = (id, off) => `/v1/media/uploads/${id}/chunk?pid=prop_kilimani&offset=${off}`;
+  const piecesOf = (buf) => { const out = []; for (let off = 0; off < buf.length; off += MB8) out.push([off, buf.subarray(off, off + MB8)]); return out; };
+  const startUp = async (name, size) => (await call("POST", `${K}/media/uploads`, { name, size }, mgr)).j.uploadId;
+  async function together(name, buf, order) {
+    const id = await startUp(name, buf.length), ps = piecesOf(buf), got = [];
+    for (const i of order) { got[i] = call("POST", chunkUrl(id, ps[i][0]), ps[i][1], mgr); await sleep(150); }
+    const res = await Promise.all(got);
+    const fin = await call("POST", `/v1/media/uploads/${id}/finish`, { propertyId: "prop_kilimani" }, mgr);
+    return { res, fin, item: fin.j.item };
+  }
+  const THREE = mp4(900, 18 * 1024 * 1024); // three pieces
+  r = await together("Backwards Local.mp4", THREE, [2, 1, 0]);
+  T("three pieces sent at once, last first: each is answered once it is written", r.res.every((x) => x.s === 200) && r.res[0].j.received === MB8 && r.res[1].j.received === 2 * MB8 && r.res[2].j.received === THREE.length, r.res.map((x) => `${x.s}:${x.j && x.j.received}`).join(" "));
+  T("...and the file on the app server is whole and in order", r.fin.s === 201 && r.item.storedOn === "local" && sha((await call("GET", r.item.url)).b) === sha(THREE), JSON.stringify(r.fin.j).slice(0, 160));
+  T("(removed again)", (await call("POST", `/v1/media/items/${r.item.id}/delete`, {}, mgr)).s === 200);
+
   // ================= setting the media server
   T("a manager cannot see the media server settings", (await call("GET", `${K}/media/store`, null, mgr)).s === 403);
   r = await call("GET", `${K}/media/store`, null, admin);
@@ -179,6 +197,37 @@ const filesUnder = (dir) => { const out = []; const walk = (d) => { let e = []; 
   r = await upload(mgr, "Notes.mp4", Buffer.from("<html>not a video</html>".padEnd(400, " ")));
   await sleep(200); // the store is told to drop it without waiting
   T("a file that is not a video or picture is refused before the store keeps it", r.chunk && r.chunk.s === 415 && filesUnder(path.join(STORE_DIR, "tmp")).length === 0, `${r.chunk && r.chunk.s} ${filesUnder(path.join(STORE_DIR, "tmp")).length}`);
+
+  // ================= pieces sent together, to the media server
+  r = await together("Backwards Film.mp4", THREE, [1, 2, 0]);
+  T("three pieces at once, out of order, go to the media server in order", r.res.every((x) => x.s === 200) && r.fin.s === 201 && r.item.storedOn === "store" && sha(fs.readFileSync(path.join(STORE_DIR, "uploads", "prop_kilimani", `${r.item.id}.mp4`))) === sha(THREE), r.res.map((x) => x.s).join(" ") + " " + JSON.stringify(r.fin.j).slice(0, 160));
+  {
+    const buf = mp4(600, 17 * 1024 * 1024), ps = piecesOf(buf), id = await startUp("Rules.mp4", buf.length);
+    T("a piece ahead at an offset that is not a whole number of pieces: 409", (await call("POST", chunkUrl(id, 1000), buf.subarray(1000, 2000), mgr)).s === 409);
+    T("a piece past the end of the file: 409", (await call("POST", chunkUrl(id, 4 * MB8), buf.subarray(0, 10), mgr)).s === 409);
+    const waiting = call("POST", chunkUrl(id, ps[1][0]), ps[1][1], mgr);
+    await sleep(400);
+    T("the same piece again while it waits for the one before: 409", (await call("POST", chunkUrl(id, ps[1][0]), ps[1][1], mgr)).s === 409);
+    T("finishing while a piece waits: 429", (await call("POST", `/v1/media/uploads/${id}/finish`, { propertyId: "prop_kilimani" }, mgr)).s === 429);
+    r = await call("POST", chunkUrl(id, 0), ps[0][1], mgr);
+    const w = await waiting;
+    T("when the gap is filled both are written, in order", r.s === 200 && r.j.received === MB8 && w.s === 200 && w.j.received === 2 * MB8, `${r.s} ${w.s} ${w.j && w.j.received}`);
+    r = await call("POST", chunkUrl(id, 0), ps[0][1], mgr);
+    T("a piece sent again after its answer was lost: 409 saying how far the server is (the portal then moves on)", r.s === 409 && /has 16777216 bytes/.test(r.j.detail || ""), JSON.stringify(r.j));
+    r = await call("POST", chunkUrl(id, ps[2][0]), ps[2][1], mgr);
+    const fin = await call("POST", `/v1/media/uploads/${id}/finish`, { propertyId: "prop_kilimani" }, mgr);
+    T("...and the upload finishes whole", r.s === 200 && fin.s === 201 && sha(fs.readFileSync(path.join(STORE_DIR, "uploads", "prop_kilimani", `${fin.j.item.id}.mp4`))) === sha(buf));
+  }
+  {
+    const buf = mp4(300, 9 * 1024 * 1024), ps = piecesOf(buf), id = await startUp("Gap.mp4", buf.length);
+    const t0 = Date.now();
+    r = await call("POST", chunkUrl(id, ps[1][0]), ps[1][1], mgr);
+    T("a piece whose gap is never filled is let go after a while: 400, send it again", r.s === 400 && Date.now() - t0 >= 2500, `${r.s} after ${Date.now() - t0} ms`);
+    const left = call("POST", chunkUrl(id, ps[1][0]), ps[1][1], mgr);
+    await sleep(400);
+    T("cancelling", (await call("POST", `/v1/media/uploads/${id}/cancel`, { propertyId: "prop_kilimani" }, mgr)).s === 200);
+    T("...turns away the piece still waiting (404)", (await left).s === 404);
+  }
 
   // ================= the library folder on the media server
   await call("POST", `${K}/media/settings`, { folder: "Films" }, admin);

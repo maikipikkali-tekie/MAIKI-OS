@@ -178,6 +178,10 @@ convert_one() {
   done
   wait "$pid"; rc=$?
   took=$(( $(now) - STARTED )); CUR=""; STATE_NOW=working; rm -f "$STATE/progress"
+  if [ "$rc" -ne 0 ] && [ "$(free_mb)" -lt $(( RESERVE_MB + 1024 )) ]; then
+    # the disk filled up (other files were copied in meanwhile): not the film's fault, so it is tried again once there is room
+    log "stopped: the disk is full; tried again when there is room: $f"; rm -f "$tmp"; set_state "$f" room; return 2
+  fi
   if [ "$rc" -ne 0 ]; then
     log "failed: $f"; rm -f "$tmp"; echo "$size $f" >> "$STATE/failed"; set_state "$f" failed; return 1
   fi

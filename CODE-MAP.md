@@ -100,7 +100,7 @@ is caught by **Security › Verify integrity**.
 
 ## Every file
 
-Made by `node scripts/codemap.js` from the note at the top of each file (464 files). Migrations are numbered and run in order; each has a SQLite and a PostgreSQL twin.
+Made by `node scripts/codemap.js` from the note at the top of each file (476 files). Migrations are numbered and run in order; each has a SQLite and a PostgreSQL twin.
 
 ### .claude/skills
 
@@ -256,6 +256,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (464 fil
 | [Caddyfile](deploy/Caddyfile) | HTTPS in front of Maiki OS. Caddy gets and renews the certificate by itself (ports 80 and 443 must reach this server, and MAIKI_DOMAIN must point at it in DNS). |
 | [backup.sh](deploy/backup.sh) | One dated file with the database and the files (ticket photos, phone-alert keys). |
 | [count-rows.sql](deploy/count-rows.sql) | Rows per table, to compare a copy with the original (backup.sh, restore.sh). |
+| [create-media-vm.ps1](deploy/create-media-vm.ps1) | Creates the media server VM ("maiki-media") next to the app VM on this Hyper-V PC. |
 | [create-vm.ps1](deploy/create-vm.ps1) | Creates the rehearsal VM on a Windows PC with Hyper-V. |
 | [docker-compose.yml](deploy/docker-compose.yml) | Maiki OS on one server: the app behind Caddy (HTTPS). |
 | [drill.sh](deploy/drill.sh) | Restore drill: prove a backup can be brought back, and time it. |
@@ -277,6 +278,13 @@ Made by `node scripts/codemap.js` from the note at the top of each file (464 fil
 | [vm-up.sh](deploy/vm-up.sh) | Sets up and starts Maiki OS inside the rehearsal VM, with its own PostgreSQL. |
 | [zap-rules.tsv](deploy/zap-rules.tsv) | OWASP ZAP baseline rules for deploy/security-gates.sh: |
 
+### deploy/media-box
+
+| File | What it is |
+|---|---|
+| [docker-compose.yml](deploy/media-box/docker-compose.yml) | The media server ("site box") of one property: |
+| [setup.sh](deploy/media-box/setup.sh) | Sets up the media server ("site box") of one property, inside the maiki-media VM (deploy/create-media-vm.ps1) or any small Ubuntu machine on the property's network. |
+
 ### deploy/network-collector
 
 | File | What it is |
@@ -295,6 +303,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (464 fil
 | [commissioning.md](docs/commissioning.md) | Commissioning a property: energy feed and mobile money |
 | [connecting-cameras.md](docs/connecting-cameras.md) | Connecting IP cameras |
 | [integrations.md](docs/integrations.md) | Connecting other apps to Maiki OS |
+| [media-server.md](docs/media-server.md) | The media server (site box) |
 | [phase-15.md](docs/phase-15.md) | Phase 15 deployment and recovery |
 | [room-hardware.md](docs/room-hardware.md) | Room equipment pilot |
 | [rooms-rollout.md](docs/rooms-rollout.md) | Rooms rollout |
@@ -328,6 +337,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (464 fil
 |---|---|
 | [.env.example](server/.env.example) | Maiki OS local settings. Copy to server/.env; |
 | [README.md](server/README.md) | Maiki OS server (API), v0.6 |
+| [media-store.js](server/media-store.js) | The media store: the film library and uploaded videos of one property, on its own media server (the "site box", deploy/media-box/). |
 | [package.json](server/package.json) | Server packages and the full test command (every suite in order). |
 | [server.js](server/server.js) | The Maiki OS server: one plain Node http server for every app (staff portal, technician app, guest page, TV). |
 
@@ -397,6 +407,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (464 fil
 | [056_verify_after.{sqlite,postgres}.sql](server/db/migrations/056_verify_after.sqlite.sql) | Risk-based re-check: when the threat detectors flag a sign-in on an account (a success after repeated failures, or a privileged sign-in from an unknown device and address), every change from that acco |
 | [057_lockdown.{sqlite,postgres}.sql](server/db/migrations/057_lockdown.sqlite.sql) | Lockdown: during an attack a super admin can pause every sign-in except the super admins' own for a set time (at most a day), and optionally sign everyone else out. |
 | [059_integrations.{sqlite,postgres}.sql](server/db/migrations/059_integrations.sqlite.sql) | Integrations: Maiki fetches information from other apps (weather, exchange rates, booking-channel calendars, any app with a JSON address) and other apps read from Maiki (API keys with scopes, calendar |
+| [060_media_store.{sqlite,postgres}.sql](server/db/migrations/060_media_store.sqlite.sql) | The media server: a second box on the property's network that keeps the films, uploads and camera recordings, so a full media disk can never stop the app or the database. |
 | [pgmini.js](server/db/pgmini.js) | Minimal PostgreSQL wire-protocol client (protocol v3) so the Postgres path can be exercised with ZERO npm dependencies. |
 | [property.js](server/db/property.js) | Rooms and facilities: what a room is (type, size, beds, amenities), what is installed in it (TV, Wi-Fi access point, smart lock and their health), and what the property offers (restaurant, pool, gym,  |
 | [readiness.js](server/db/readiness.js) | How ready each property's rooms are right now (units, occupied, blocked, cleaning nobody has taken, and rooms not ready for a guest arriving within 2 hours), in one query for all properties or one. |
@@ -436,6 +447,8 @@ Made by `node scripts/codemap.js` from the note at the top of each file (464 fil
 | [lockdown.js](server/lib/lockdown.js) | Lockdown: the "panic button" for an attack in progress. |
 | [mailer.js](server/lib/mailer.js) | Sends one plain-text email through the property's SMTP server (any provider: |
 | [media.js](server/lib/media.js) | Maiki Media: the property's own TV. library films, shows, adverts and pictures. |
+| [mediaprobe.js](server/lib/mediaprobe.js) | Lengths and types of video and picture files, read from their headers (no ffmpeg). |
+| [mediastore.js](server/lib/mediastore.js) | The property's media server, from the app's side (the box runs media-store.js; |
 | [modules.js](server/lib/modules.js) | Whole modules can be paused on a deployment: |
 | [netplatform.js](server/lib/netplatform.js) | The network platform: switches, router and access points with their ports, VLANs and traffic, and every device seen on the property's network. |
 | [notify.js](server/lib/notify.js) | Alerts to people's phones (SMS and WhatsApp) for ticket events. |
@@ -464,6 +477,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (464 fil
 | [scope.js](server/lib/scope.js) | Who oversees what. - Super admin: role "admin" with no property. |
 | [secrets.js](server/lib/secrets.js) | Password hashing (scrypt) and at-rest encryption for small secrets (AES-256-GCM). |
 | [stepup.js](server/lib/stepup.js) | Step-up: the most dangerous admin actions (permissions, people, password / authenticator resets, unblocking addresses, prices and setup) need proof of identity from the last few minutes, not just a va |
+| [storesign.js](server/lib/storesign.js) | How the app and the property's media server (media-store.js) trust each other. |
 | [tenant.js](server/lib/tenant.js) | Row-level security: which properties the current request may read and write. |
 | [testdb.js](server/lib/testdb.js) | Test helper: a throwaway database per suite, on SQLite (default) or on a real PostgreSQL server when DB_DRIVER=postgres (see scripts/pg-fresh.sh). |
 | [threats.js](server/lib/threats.js) | Threat detection: watches what the audit trail records (and refused requests), recognises attack patterns, maps them to MITRE ATT&CK, links them into an attack path per source and answers back automat |
@@ -518,6 +532,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (464 fil
 | [explain.js](server/scripts/explain.js) | Which queries do the busy pages run, how long do they take, and does each one use an index? SQLITE_PATH=db/volume.db node scripts/explain.js DB_DRIVER=postgres DATABASE_URL=... |
 | [loadtest.js](server/scripts/loadtest.js) | Load test: many staff at once on the volume properties (scripts/seed-volume.js --staff). |
 | [make-demo-media.js](server/scripts/make-demo-media.js) | Makes the demo films, shows, welcome videos, adverts and lobby pictures for Maiki Media (no ffmpeg needed). |
+| [move-media-to-store.js](server/scripts/move-media-to-store.js) | Move a property's uploaded videos and pictures from this app server to its media server (docs/media-server.md). |
 | [nova-sim.js](server/scripts/nova-sim.js) | A stand-in for a TBB NOVA site feed (docs/tbb-nova.md), with the faults a real installation shows, so Energy can be checked before the real feed is connected, and an installer can rehearse what each f |
 | [pg-fresh.sh](server/scripts/pg-fresh.sh) | Create a fresh PostgreSQL database with the base schema. |
 | [preflight.js](server/scripts/preflight.js) | Check a settings file before the server starts: |
@@ -565,6 +580,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (464 fil
 | [test_media.js](server/test/test_media.js) | Maiki Media: the media folder is scanned (kinds and lengths read from the files), channels build a running order with programmes and advert breaks, TVs pair with a 6-digit code and get a key that only |
 | [test_media2.js](server/test/test_media2.js) | Maiki Media, next parts: room TVs that greet the guest, the guest's phone as the TV remote, and live TV channels (IPTV) through the property's site relay. |
 | [test_media3.js](server/test/test_media3.js) | Maiki Media, the lineup and the room-TV experience: |
+| [test_mediastore.js](server/test/test_mediastore.js) | The media server: a second box that keeps a property's films and uploads (media-store.js, lib/mediastore.js). |
 | [test_modules.js](server/test/test_modules.js) | Deployment switches: whole modules can be paused (MAIKI_MODULES_OFF=media,vision) and a production start refuses demo settings. |
 | [test_network.js](server/test/test_network.js) | Network (Maiki Connect) API: links, readings, failover history and who may switch. |
 | [test_network2.js](server/test/test_network2.js) | The network platform: equipment, ports, VLANs, devices on the network and traffic, read by the on-site collector (deploy/network-collector) from real SNMP agents (test/snmp_standin.js) and sent signed |

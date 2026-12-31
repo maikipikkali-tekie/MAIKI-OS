@@ -194,6 +194,9 @@ const routes = [
   route("POST", "/v1/media/screens/:id", media.updateScreen),
   route("POST", "/v1/media/screens/:id/delete", media.removeScreen),
   route("POST", "/v1/properties/:propertyId/media/settings", media.saveSettings),
+  route("GET", "/v1/properties/:propertyId/media/store", media.storeGet),
+  route("POST", "/v1/properties/:propertyId/media/store", media.storeSave),
+  route("POST", "/v1/properties/:propertyId/media/store/test", media.storeTest),
   // the TV player (/tv): pairing without sign-in, then its screen key
   route("POST", "/v1/tv/pair", media.tvPair),
   route("POST", "/v1/tv/pair/poll", media.tvPairPoll),

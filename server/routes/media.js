@@ -20,6 +20,7 @@ const { HttpError } = require("../lib/errors");
 const V = require("../lib/validate");
 const { id: newId } = require("../lib/ids");
 const relay = require("../lib/relay");
+const MS = require("../lib/mediastore");
 const stays = require("../db/stays");
 
 const json = (res, status, obj) => { res.statusCode = status; res.end(JSON.stringify(obj)); };
@@ -65,7 +66,7 @@ function shapeItem(r, withUrl = false) {
     genre: r.genre || "", rating: r.rating, description: r.description || "", file: r.source === "folder" ? r.file_ref : null, mime: r.mime,
     sizeBytes: Number(r.size_bytes) || 0, durationSec: r.duration_s == null ? null : Number(r.duration_s), playable: !!Number(r.playable), missing: !!Number(r.missing),
     needs: !Number(r.playable) ? "convert" : Number(r.missing) ? "missing" : !M.isImage(r) && !(Number(r.duration_s) > 0) ? "length" : null,
-    onDemand: !!Number(r.on_demand ?? 1), addedAt: M.iso(r.added_at), ...(withUrl && Number(r.playable) && !Number(r.missing) ? { url: M.signedUrl(r.id, 2 * 3600000) } : {}),
+    onDemand: !!Number(r.on_demand ?? 1), addedAt: M.iso(r.added_at), storedOn: r.stored_on === "store" ? "store" : "local", ...(withUrl && Number(r.playable) && !Number(r.missing) ? { url: M.signedUrl(r.id, 2 * 3600000) } : {}),
   };
 }
 const shapeEntry = (e) => ({ start: new Date(e.start).toISOString(), end: new Date(e.end).toISOString(), mediaId: e.mediaId, title: e.title, kind: e.kind, itemKind: e.itemKind, image: e.image, fixed: !!e.fixed, campaignId: e.campaignId || null, rating: e.rating });
@@ -112,7 +113,7 @@ async function overview(req, res, { propertyId: pid }) {
   const roomTvs = await roomTvsOf(pid, shaped);
   json(res, 200, {
     settings: {
-      folder: s.folder || "", folderPath: perms.can(auth, "media.setup") ? M.propertyFolder(pid, s.folder) : "", adEveryMin: Number(s.ad_every_min), adsPerBreak: Number(s.ads_per_break),
+      folder: s.folder || "", folderPath: perms.can(auth, "media.setup") ? await folderPathOf(pid, s.folder) : "", adEveryMin: Number(s.ad_every_min), adsPerBreak: Number(s.ads_per_break),
       welcomeTitle: s.welcome_title || "", welcomeText: s.welcome_text || "", wifiOnTv: !!Number(s.wifi_on_tv), greetByName: s.greet_by_name === undefined ? true : !!Number(s.greet_by_name), lastScanAt: s.last_scan_at, lastScanNote: s.last_scan_note || "",
       maxUploadMb: Math.round(M.maxUploadBytes() / 1048576), onDemand: !!Number(s.on_demand), onDemandRating: s.on_demand_rating || "16",
     },
@@ -153,10 +154,24 @@ async function library(req, res, { propertyId: pid }) {
   const rows = await db.all(`SELECT * FROM media_items WHERE ${where.join(" AND ")} ORDER BY kind, series, season, episode, title LIMIT 1000`, params);
   json(res, 200, { items: rows.map((r) => shapeItem(r, true)) });
 }
+/** Where the property's media folder is: on its media server when it has one, else on this server. */
+async function folderPathOf(pid, folder) {
+  if (await MS.row(pid)) return `media server: /srv/maiki/library/${M.validFolder(folder) ? folder : pid}`;
+  return M.propertyFolder(pid, folder);
+}
+/** The media server's problems in plain words (a property without one never sees these). */
+const storeError = (e) => {
+  if (e && e.code === "media_server_unreachable") return new HttpError(503, "media_server_unreachable", `the media server cannot be reached (${e.message}); try again when it is back`);
+  if (e && e.code === "store_full") return new HttpError(507, "insufficient_storage", `the media server is full: ${e.reason}`);
+  if (e && e.code === "store_mismatch") return new HttpError(502, "media_server_error", "the media server's copy did not match what was sent; upload the file again");
+  if (e && e.status && e.code && !(e instanceof HttpError)) return new HttpError(502, "media_server_error", `the media server refused: ${e.message}`);
+  return e;
+};
 // POST /v1/properties/:propertyId/media/scan
 async function scanFolder(req, res, { propertyId: pid }) {
   const auth = allowed(req, res, pid, "media.manage"); if (!auth) return;
-  const r = await M.scan(pid, auth.sub);
+  let r;
+  try { r = await M.scan(pid, auth.sub); } catch (e) { throw storeError(e); }
   await repo.audit(auth.sub, "media.scanned", { propertyId: pid, added: r.added, changed: r.changed, missing: r.missing });
   publish(pid);
   json(res, 200, r);
@@ -172,7 +187,7 @@ const uploadError = (e) => {
   if (e.code === "offset" || e.code === "incomplete") return new HttpError(409, "conflict", `the server has ${e.expected} bytes; continue from there`);
   if (e.code === "aborted") return new HttpError(400, "invalid_request", "the upload was interrupted; send that chunk again");
   if (e.code === "disk_full") return new HttpError(507, "insufficient_storage", require("../lib/diskguard").fullText(e));
-  return e;
+  return storeError(e);
 };
 // POST /v1/properties/:propertyId/media/uploads   { name, size, kind? } -> { uploadId, chunkBytes }
 async function uploadStart(req, res, { propertyId: pid }, b) {
@@ -193,10 +208,13 @@ async function uploadStart(req, res, { propertyId: pid }, b) {
     }
   }
   try {
-    const u = M.startUpload({ pid, userId: auth.sub, name, kind, size: Number(b.size) });
-    json(res, 201, { uploadId: u.id, chunkBytes: u.chunkBytes });
+    const store = await MS.target(pid); // a property with a media server sends the file there
+    const u = await M.startUpload({ pid, userId: auth.sub, name, kind, size: Number(b.size), store });
+    json(res, 201, { uploadId: u.id, chunkBytes: u.chunkBytes, storedOn: store ? "store" : "local" });
   } catch (e) {
     if (e.code === "disk_full") await repo.audit(auth.sub, "media.disk_full", { propertyId: pid, bytes: Number(b.size), freeBytes: e.freeBytes, reserveBytes: e.reserveBytes });
+    if (e.code === "media_server_unreachable") await MS.noteDown(pid, e);
+    if (e.code === "store_full") await repo.audit(auth.sub, "media.store_full", { propertyId: pid, bytes: Number(b.size), reason: e.reason });
     throw uploadError(e);
   }
 }
@@ -217,12 +235,12 @@ async function uploadFinish(req, res, { id }, b) {
   const pid = String(b.propertyId || "");
   const auth = allowed(req, res, pid, "media.manage"); if (!auth) return;
   let got, u;
-  try { u = M.uploadOf(id, pid, auth.sub); got = M.finishUpload(u); } catch (e) { throw uploadError(e); }
+  try { u = M.uploadOf(id, pid, auth.sub); got = await M.finishUpload(u); } catch (e) { throw uploadError(e); }
   const image = got.mime.startsWith("image/");
   const kind = u.kind && (image ? ["advert", "image"].includes(u.kind) : u.kind !== "image") ? u.kind : image ? "image" : "advert";
-  await db.run(`INSERT INTO media_items (id, property_id, source, kind, title, file_ref, mime, size_bytes, duration_s, playable, sha256, added_at, added_by)
-    VALUES (?, ?, 'upload', ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`, [u.id, pid, kind, u.name, got.ref, got.mime, got.size, got.duration != null ? Math.round(got.duration * 10) / 10 : null, got.sha256, nowIso(), auth.sub]);
-  await repo.audit(auth.sub, "media.uploaded", { propertyId: pid, mediaId: u.id, kind, title: u.name, bytes: got.size, sha256: got.sha256 });
+  await db.run(`INSERT INTO media_items (id, property_id, source, kind, title, file_ref, mime, size_bytes, duration_s, playable, sha256, added_at, added_by, stored_on)
+    VALUES (?, ?, 'upload', ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`, [u.id, pid, kind, u.name, got.ref, got.mime, got.size, got.duration != null ? Math.round(got.duration * 10) / 10 : null, got.sha256, nowIso(), auth.sub, got.storedOn]);
+  await repo.audit(auth.sub, "media.uploaded", { propertyId: pid, mediaId: u.id, kind, title: u.name, bytes: got.size, sha256: got.sha256, storedOn: got.storedOn });
   publish(pid);
   json(res, 201, { item: shapeItem(await db.get("SELECT * FROM media_items WHERE id = ?", [u.id]), true) });
 }
@@ -264,7 +282,10 @@ async function removeItem(req, res, { id }) {
   await db.run("DELETE FROM tv_channel_items WHERE media_id = ?", [it.id]);
   await db.run("UPDATE tv_slots SET removed_at = ? WHERE media_id = ? AND removed_at IS NULL", [nowIso(), it.id]);
   await db.run("UPDATE ad_campaigns SET active = 0, updated_at = ? WHERE media_id = ? AND removed_at IS NULL", [nowIso(), it.id]);
-  if (it.source === "upload") { try { fs.rmSync(await M.filePath(it), { force: true }); } catch (e) { console.error("[media] delete file:", e.message); } }
+  if (it.source === "upload" && it.stored_on === "store") {
+    // on the media server; when it is down the file stays there (named after the item, so it can be found) and is logged
+    try { const t = await MS.target(it.property_id); if (t) await MS.deleteFile(t, it.property_id, MS.placeOf(it).file); } catch (e) { console.error("[media] delete file on the media server:", e.message); await MS.noteDown(it.property_id, e); }
+  } else if (it.source === "upload") { try { fs.rmSync(await M.filePath(it), { force: true }); } catch (e) { console.error("[media] delete file:", e.message); } }
   await repo.audit(auth.sub, "media.item_removed", { propertyId: it.property_id, mediaId: it.id, title: it.title, source: it.source });
   publish(it.property_id);
   json(res, 200, { ok: true });
@@ -276,6 +297,7 @@ async function file(req, res, { id }) {
   if (!/^med_[0-9a-f]{12}$/.test(id) || !M.checkSignature(id, q.get("e"), q.get("s"))) throw new HttpError(403, "forbidden", "this link is not valid or has expired");
   const it = await tenant.system(() => db.get("SELECT * FROM media_items WHERE id = ? AND removed_at IS NULL", [id]));
   if (!it || !Number(it.playable)) throw new HttpError(404, "not_found");
+  if (it.stored_on === "store") return fileFromStore(req, res, it);
   let p, st;
   try { p = await M.filePath(it); st = fs.statSync(p); } catch { throw new HttpError(404, "not_found"); }
   if (!st.isFile()) throw new HttpError(404, "not_found");
@@ -302,6 +324,98 @@ async function file(req, res, { id }) {
     res.on("close", () => { s.destroy(); resolve(); });
     s.pipe(res);
   });
+}
+
+/** Stream one item from the property's media server, passing the viewer's Range on (seeking) and nothing else. */
+async function fileFromStore(req, res, it) {
+  const range = /^bytes=\d*-\d*$/.test(String(req.headers.range || "")) ? String(req.headers.range) : "";
+  let r;
+  try {
+    const t = await tenant.system(() => MS.target(it.property_id));
+    if (!t) throw new HttpError(404, "not_found");
+    const s = it.source === "folder" ? await tenant.system(() => M.settings(it.property_id)) : null;
+    r = await MS.openFile(t, MS.placeOf(it, s && M.validFolder(s.folder) ? s.folder : it.property_id), range, req.method === "HEAD" ? "HEAD" : "GET");
+  } catch (e) {
+    if (e instanceof HttpError) throw e;
+    await tenant.system(() => MS.noteDown(it.property_id, e)).catch(() => {});
+    throw storeError(e);
+  }
+  if (!r.stream) {
+    if (r.status === 416) { res.statusCode = 416; if (r.headers["content-range"]) res.setHeader("Content-Range", String(r.headers["content-range"])); return res.end(); }
+    throw new HttpError(404, "not_found");
+  }
+  res.statusCode = r.status;
+  res.setHeader("Content-Type", it.mime);
+  res.setHeader("Accept-Ranges", "bytes");
+  res.setHeader("Cache-Control", "private, max-age=3600");
+  res.setHeader("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
+  for (const h of ["content-length", "content-range"]) if (r.headers[h]) res.setHeader(h, String(r.headers[h]));
+  if (req.method === "HEAD") { r.stream.resume(); return res.end(); }
+  await new Promise((resolve) => {
+    r.stream.on("error", () => { res.destroy(); resolve(); });
+    res.on("close", () => { r.req.destroy(); resolve(); });
+    r.stream.on("end", resolve);
+    r.stream.pipe(res);
+  });
+}
+
+// ------------------------------------------------------------------ the media server (a second box for the files)
+// GET /v1/properties/:propertyId/media/store
+async function storeGet(req, res, { propertyId: pid }) {
+  const auth = allowed(req, res, pid, "media.setup"); if (!auth) return;
+  const n = await db.get("SELECT COUNT(*) AS n, COALESCE(SUM(size_bytes), 0) AS bytes FROM media_items WHERE property_id = ? AND removed_at IS NULL AND source = 'upload' AND stored_on = 'local'", [pid]);
+  json(res, 200, { store: MS.shape(await MS.row(pid)), localUploads: { count: Number(n.n), bytes: Number(n.bytes) }, port: MS.DEFAULT_PORT });
+}
+// POST /v1/properties/:propertyId/media/store   { url, password? } (password: leave out to keep, for the same address)   or { remove: true }
+async function storeSave(req, res, { propertyId: pid }, b) {
+  const auth = allowed(req, res, pid, "media.setup"); if (!auth) return; // a fresh sign-in (step-up)
+  if (b.remove === true) {
+    const onStore = await db.get("SELECT COUNT(*) AS n FROM media_items WHERE property_id = ? AND removed_at IS NULL AND stored_on = 'store'", [pid]);
+    if (Number(onStore.n) > 0) throw new HttpError(409, "conflict", `${onStore.n} item(s) are kept on the media server; remove them or move them back first`);
+    await MS.remove(pid);
+    await repo.audit(auth.sub, "media.store_removed", { propertyId: pid });
+    publish(pid);
+    return json(res, 200, { store: MS.shape(null) });
+  }
+  const url = V.text(b.url, { field: "url", min: 8, max: 200, required: true });
+  const password = b.password === undefined || b.password === "" ? "" : V.text(b.password, { field: "password", max: 200 });
+  if (password && password.length < 24) throw new HttpError(400, "invalid_request", "the media server's password is at least 24 characters (it is in /srv/maiki/secrets/store-password on the box)");
+  let saved;
+  try { saved = await MS.save(pid, { url, password }, auth.sub); } catch (e) { throw new HttpError(400, "invalid_request", e.message); }
+  let check = null;
+  try { const t = await MS.target(pid); check = await MS.info(pid, t); } catch (e) { check = { error: e.message }; }
+  await repo.audit(auth.sub, "media.store_saved", { propertyId: pid, host: saved.host, passwordChanged: !!password, reachable: !check.error });
+  publish(pid);
+  json(res, 200, { store: MS.shape(await MS.row(pid)), check });
+}
+// POST /v1/properties/:propertyId/media/store/test   { url?, password? }   try the address (or the saved one)
+async function storeTest(req, res, { propertyId: pid }, b) {
+  const auth = allowed(req, res, pid, "media.setup"); if (!auth) return;
+  const hit = rl.hit(`store-test:${auth.sub}`, 20, 60000);
+  if (!hit.allowed) throw new HttpError(429, "rate_limited", "too many tests; wait a minute");
+  const saved = await MS.row(pid);
+  let t = null;
+  try {
+    if (b.url) {
+      const r = await MS.resolve(V.text(b.url, { field: "url", max: 200 }));
+      // the saved password only ever goes to the saved server's own address
+      const secret = b.password ? V.text(b.password, { field: "password", max: 200 }) : saved && saved.host === r.url.host ? (await MS.target(pid)).secret : "";
+      if (!secret) throw new Error("type the media server's password");
+      t = { ...r, secret };
+    } else {
+      t = await MS.target(pid);
+      if (!t) throw new Error("type the media server's address");
+    }
+    const started = Date.now();
+    const same = !b.url || (saved && saved.host === t.url.host);
+    const r = same && saved ? await MS.info(pid, t) : (await MS.call(t, "GET", "/v1/info")).body;
+    if (!r || r.ok !== true) throw new Error(r && r.message ? String(r.message).slice(0, 200) : "the media server refused the password");
+    await repo.audit(auth.sub, "media.store_tested", { propertyId: pid, ok: true, host: t.url.host });
+    json(res, 200, { ok: true, ms: Date.now() - started, freeBytes: r.freeBytes, totalBytes: r.totalBytes, reserveBytes: r.reserveBytes });
+  } catch (e) {
+    await repo.audit(auth.sub, "media.store_tested", { propertyId: pid, ok: false, reason: String(e.message).slice(0, 200) });
+    json(res, 200, { ok: false, reason: String(e.message).slice(0, 200) });
+  }
 }
 
 // ------------------------------------------------------------------ channels, playlist, programmes
@@ -662,7 +776,7 @@ async function saveSettings(req, res, { propertyId: pid }, b) {
   if (b.onDemandRating !== undefined) await db.run("UPDATE media_settings SET on_demand_rating = ? WHERE property_id = ?", [V.oneOf(b.onDemandRating, RATINGS, { field: "onDemandRating" }), pid]);
   await repo.audit(auth.sub, "media.settings_changed", { propertyId: pid, folder, changed: Object.keys(b) });
   publish(pid);
-  json(res, 200, { ok: true, folderPath: M.propertyFolder(pid, folder) });
+  json(res, 200, { ok: true, folderPath: await folderPathOf(pid, folder) });
 }
 
 // ------------------------------------------------------------------ the TV player (screen key)
@@ -913,4 +1027,5 @@ module.exports = {
   overview, library, scanFolder, uploadStart, uploadChunk, uploadFinish, uploadCancel, updateItem, removeItem, file, createChannel, updateChannel, removeChannel, setPlaylist, guide, addSlot, removeSlot,
   campaigns, createCampaign, updateCampaign, removeCampaign, createMessage, endMessage, listScreens, pairScreen, updateScreen, tuneScreens, removeScreen, saveSettings,
   tvPair, tvPairPoll, tvState, tvSchedule, tvGuide, tvFilms, tvPlays, tvLive, tvLiveFile, tvCommands, guestTv, guestTvCommand, pushCommand, PLACES,
+  storeGet, storeSave, storeTest,
 };

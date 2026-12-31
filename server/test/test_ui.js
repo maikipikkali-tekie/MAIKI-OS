@@ -778,6 +778,14 @@ const untilQueued = async (page, owner, n, ms = 15000) => { const t0 = Date.now(
   T("the campaign editor changes how often an advert plays", true);
   await ad.click("[data-tab=guide]"); await ad.waitForSelector(".media-guide li", { timeout: 15000 });
   T("the guide shows the running order", (await ad.locator(".media-guide [data-entry], .media-guide li, .media-guide tr").count()) > 3);
+  // the media server card (a second box for the films): none yet, and only private addresses
+  await ad.click("[data-tab=settings]"); await ad.waitForSelector(".media-store [data-store-status]");
+  T("TV settings has a Media server card, none set yet", (await ad.getAttribute(".media-store [data-store-status]", "data-store-status")) === "none" && (await ad.locator(".media-store-save:disabled").count()) === 1);
+  await ad.fill(".media-store-url", "http://8.8.8.8:8890"); await ad.fill(".media-store-password", "a-long-enough-password-for-the-test");
+  await ad.click(".media-store-test"); await ad.waitForSelector(".media-store-result");
+  T("Test refuses a public address in plain words", /property's own network/.test(await ad.locator(".media-store-result").innerText()));
+  await ad.click(".media-store-save"); await ad.waitForTimeout(600);
+  T("...and Save does not keep it", (await ad.getAttribute(".media-store [data-store-status]", "data-store-status")) === "none");
   // a room TV greets the guest by name, and the guest's phone is its remote
   const fdT = await dev("u_frontdesk");
   const vacant = (await api("GET", "/v1/properties/prop_kilimani/rooms", null, fdT)).j.rooms.find((x) => x.state === "vacant" && !["109", "204"].includes(x.number));

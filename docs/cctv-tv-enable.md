@@ -54,6 +54,12 @@ This page is the checklist for switching them on. Nothing in the code needs to c
    - a room TV greets a checked-in guest;
    - the guest's phone changes the channel.
 
+## A media server per property (recommended)
+
+Run the relay on its own box: films and recordings then live on its disk, never on the app server's. On this PC
+that is a second Hyper-V VM. Its address never changes (Tailscale), so it keeps working after the app moves to the
+cloud. See [media-server.md](media-server.md).
+
 ## When the Maiki server is on the property network
 
 If the Maiki server itself sits at the property (a VM or small PC on the same network as the cameras), it can be the relay too. One command sets it up:

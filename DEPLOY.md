@@ -146,7 +146,11 @@ Also, on a developer machine before each release: `npm audit --omit=dev` (at the
 ### What is backed up, and where
 `deploy/backup.sh --nightly` makes a backup every night at 02:30. Each backup holds:
 - the database (`pg_dump`);
-- the files in the `maiki-data` volume: ticket photos, uploaded media, camera frames and push keys.
+- the files in the `maiki-data` volume: ticket photos, camera frames and push keys.
+
+The TV film library (`uploads/media`) is left out, because it is large and the property still has the original files. To include it, set `MAIKI_BACKUP_MEDIA=1` in `.env.production`, but only on a disk with room for seven copies of it.
+
+Before writing anything, the script checks that the backup fits and still leaves `MAIKI_DISK_RESERVE_MB` (2048) free for the database. If it doesn't fit, no backup is made, the reason is recorded as a failed backup, and the super admins are told. A run that fails for any reason deletes its unfinished copy first. On the test VM a backup with the films filled the disk and stopped PostgreSQL.
 
 The script then checks each backup before calling it good: it loads the copy into a scratch database and compares every table's row count.
 
@@ -243,6 +247,12 @@ cd deploy && docker compose --env-file .env.production up -d --build
 Their pages, permissions and background work come back, and nothing was lost meanwhile.
 
 Real cameras and room TVs sit on each property's own network, so plan a small on-site box per property for them, linked to this server over a VPN.
+
+### The media server (a box per property for films and recordings)
+Films, uploads and camera recordings can live on a second machine, so a full media disk never stops the app or its
+database. On this PC it is a second Hyper-V VM, made by `deploy/create-media-vm.ps1` and set up with
+`deploy/media-box/setup.sh`. In the portal: **TV & media › TV settings › Media server**, and the box as the **Site relay**.
+Old uploads move with `scripts/move-media-to-store.js` (SHA-256 checked). The full steps are in [docs/media-server.md](docs/media-server.md).
 
 ## 10. Network collector (accurate network figures)
 Maiki shows a property's network (equipment, every device with its VLAN, traffic per port, VLAN and device, and the internet links)
@@ -430,3 +440,8 @@ This carries the data of the VM (or any server with the bundled database) to ano
 5. Sign in, check a ticket with a photo, then set `bash deploy/backup.sh --nightly` there too. Copy backups to a second place.
 
 For real clients, do not move the test data: start clean with a managed PostgreSQL, from step 1 of this guide.
+
+**With a media server** ([docs/media-server.md](docs/media-server.md)): it stays where it is. Join the new server to the
+same Tailscale network; the media server's `100.x` address in the portal does not change. On the box, put the new app
+address in `deploy/media-box/.env` (`MAIKI_APP_URL=`) and run `sudo docker compose up -d` there. The films are not in
+the app's backups, because they are on the box: copy `/srv/maiki/library` and `/srv/maiki/uploads` somewhere safe too.

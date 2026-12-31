@@ -3,9 +3,9 @@
 // they played, and the screens (room TVs, lobby and restaurant monitors) with their channel, live or not.
 // Managers run it; admins pair screens and choose the media folder. Live: the page refreshes when anything changes.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowDown, ArrowUp, CalendarDays, Cast, Clapperboard, Pause, Play, Film, FolderSync, Image as ImageIcon, Megaphone, MonitorPlay, Plus, Radio, Settings2, Trash2, Tv, Upload, Volume2, VolumeX, X } from "lucide-react";
+import { ArrowDown, ArrowUp, CalendarDays, Cast, Clapperboard, HardDrive, Pause, Play, Film, FolderSync, Image as ImageIcon, Megaphone, MonitorPlay, Plus, Radio, Settings2, Trash2, Tv, Upload, Volume2, VolumeX, X } from "lucide-react";
 import { errText, get, post, postBytes } from "../../api/client";
-import type { AdCampaign, AgeRating, MediaItem, MediaKind, MediaOverview, RoomBoard, RoomTv, ScreenPlace, TvChannel, TvEntry, TvGuide, TvScreen, TvSlot } from "../../api/types";
+import type { AdCampaign, AgeRating, MediaItem, MediaKind, MediaOverview, MediaStore, RoomBoard, RoomTv, ScreenPlace, TvChannel, TvEntry, TvGuide, TvScreen, TvSlot } from "../../api/types";
 import { BarList, ChartCard, Nothing, SimpleTable, Stat, download } from "../../components/charts";
 import { Artwork, ChipToggles, CineCard, EditPanel, EditSection, Rail, SaveBar, Sheet, TwoStep, isImage, minutesText, progressOf, reducedMotion, scrollBehavior, tint, useStill } from "../../components/cinema";
 import { useToast } from "../../components/toast";
@@ -55,7 +55,7 @@ export function MediaPage() {
           {tab === "library" && <Library d={d} reload={o.reload} />}
           {tab === "ads" && <Adverts d={d} />}
           {tab === "screens" && <Screens d={d} reload={o.reload} />}
-          {tab === "settings" && <TvSettings d={d} reload={o.reload} />}
+          {tab === "settings" && <><TvSettings d={d} reload={o.reload} /><MediaServerCard reload={o.reload} /></>}
         </>
       )}
     </div>
@@ -939,6 +939,47 @@ function ScreenEditor({ s, d, rooms, now, onClose, onSaved }: { s: TvScreen; d: 
       </EditSection>
       {s.device && <EditSection title="Device"><div className="break-words text-xs text-mute">{s.device}</div></EditSection>}
     </EditPanel>
+  );
+}
+
+// ------------------------------------------------------------------ the media server (admins)
+const STORE_STATUS: Record<MediaStore["status"], { tone: "green" | "red" | "mute"; label: string }> = { online: { tone: "green", label: "Connected" }, offline: { tone: "red", label: "Not reachable" }, unknown: { tone: "mute", label: "Not checked yet" } };
+const gbText = (n: number | null | undefined) => (n == null ? "?" : n >= 1024 ** 3 ? `${Math.round((n / 1024 ** 3) * 10) / 10} GB` : `${Math.max(1, Math.round(n / 1024 ** 2))} MB`);
+type StoreInfo = { store: MediaStore; localUploads: { count: number; bytes: number }; port: number };
+function MediaServerCard({ reload }: { reload: () => void }) {
+  const { pid } = usePortal();
+  const toast = useToast();
+  const now = useNow(30000);
+  const r = useAsync(() => get<StoreInfo>(`/v1/properties/${pid}/media/store`), [pid]);
+  const [url, setUrl] = useState("");
+  const [password, setPassword] = useState("");
+  const [test, setTest] = useState<{ ok: boolean; reason?: string; ms?: number; freeBytes?: number; totalBytes?: number } | null>(null);
+  if (!r.data) return r.error != null ? <LoadError error={r.error} /> : null;
+  const x = r.data.store;
+  const save = async () => { try { await post(`/v1/properties/${pid}/media/store`, { url, ...(password ? { password } : {}) }); toast("Media server saved"); setPassword(""); setUrl(""); r.reload(); reload(); } catch (e) { toast(errText(e), true); } };
+  const tryIt = async () => { try { setTest(await post(`/v1/properties/${pid}/media/store/test`, { url: url || undefined, password: password || undefined })); } catch (e) { setTest({ ok: false, reason: errText(e) }); } };
+  return (
+    <Card className="media-store cine-form mt-4 max-w-3xl p-5">
+      <div className="flex items-center gap-2 font-semibold"><HardDrive className="size-4 text-gold" />Media server</div>
+      <EditSection title="Where the films are kept" hint={<>A second box on the property's network that keeps the films, uploads and camera recordings, so a full media disk can never stop sign-ins or payments. Give its Tailscale address (it never changes, also after the app moves to the cloud), port {r.data.port}. Its password is in /srv/maiki/secrets/store-password on the box. Empty: films stay on this server.</>}>
+        <div className="flex flex-wrap items-center gap-2 text-sm" data-store-status={x.configured ? x.status : "none"}>
+          {x.configured ? <><b className="font-mono">{x.host}</b><StatusPill tone={STORE_STATUS[x.status].tone}>{STORE_STATUS[x.status].label}</StatusPill>
+            <span className="text-xs text-mute">{x.lastCheckAt ? `checked ${ago(x.lastCheckAt, now)}` : ""}{x.freeBytes != null ? ` · ${gbText(x.freeBytes)} free of ${gbText(x.totalBytes)}` : ""}{x.lastError ? ` · ${x.lastError}` : ""}</span></>
+            : <span className="text-mute">No media server: films and uploads are kept on this server.</span>}
+        </div>
+        {r.data.localUploads.count > 0 && x.configured && <p className="text-xs text-mute">{r.data.localUploads.count} older upload(s), {gbText(r.data.localUploads.bytes)}, are still on this server. Your administrator moves them with scripts/move-media-to-store.js (each file is checked).</p>}
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div><Label>Media server address</Label><Input value={url} onChange={(e) => setUrl(e.target.value)} placeholder={x.configured ? `${x.host}: type it again to change` : `http://100.64.0.5:${r.data.port}`} className="font-mono media-store-url" /></div>
+          <div><Label>Media server password</Label><Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" placeholder={x.hasPassword ? "saved: leave empty to keep" : "at least 24 characters"} className="media-store-password" /></div>
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <AsyncButton variant="ghost" onClick={tryIt} className="media-store-test">Test</AsyncButton>
+          <AsyncButton onClick={save} disabled={!url.trim()} className="media-store-save">Save media server</AsyncButton>
+          {x.configured && <TwoStep label="Remove" confirm="Tap again: new uploads stay on this server" run={async () => { try { await post(`/v1/properties/${pid}/media/store`, { remove: true }); await r.reload(); reload(); toast("Media server removed"); } catch (e) { toast(errText(e), true); } }} />}
+          {test && (test.ok ? <span className="media-store-result text-sm text-green">Connected in {test.ms} ms · {gbText(test.freeBytes)} free of {gbText(test.totalBytes)}</span> : <span className="media-store-result text-sm text-red-soft">{test.reason}</span>)}
+        </div>
+      </EditSection>
+    </Card>
   );
 }
 

@@ -53,85 +53,8 @@ async function filePath(item) {
   return inside(propertyFolder(item.property_id, s.folder), item.file_ref);
 }
 
-// ------------------------------------------------------------------ lengths from headers
-function readAt(fd, pos, len) {
-  const b = Buffer.alloc(len);
-  const n = fs.readSync(fd, b, 0, len, pos);
-  return b.subarray(0, n);
-}
-/** MP4 / MOV: walk the top-level boxes to moov, then mvhd (timescale, duration). Fragmented files: mehd. */
-function mp4Duration(fd, size) {
-  let pos = 0;
-  for (let guard = 0; pos + 8 <= size && guard < 10000; guard++) {
-    const h = readAt(fd, pos, 16);
-    if (h.length < 8) return null;
-    let len = h.readUInt32BE(0); const type = h.toString("latin1", 4, 8); let hdr = 8;
-    if (len === 1) { len = Number(h.readBigUInt64BE(8)); hdr = 16; } else if (len === 0) len = size - pos;
-    if (len < hdr) return null;
-    if (type === "moov") {
-      const moov = readAt(fd, pos + hdr, Math.min(len - hdr, 64 * 1024 * 1024));
-      const find = (buf, name) => { // child box inside a container buffer
-        for (let p = 0; p + 8 <= buf.length;) {
-          const l = buf.readUInt32BE(p), t = buf.toString("latin1", p + 4, p + 8);
-          if (l < 8) return null;
-          if (t === name) return buf.subarray(p + 8, p + l);
-          p += l;
-        }
-        return null;
-      };
-      const mvhd = find(moov, "mvhd");
-      let secs = null;
-      if (mvhd) {
-        const v = mvhd[0];
-        const scale = v === 1 ? mvhd.readUInt32BE(20) : mvhd.readUInt32BE(12);
-        const dur = v === 1 ? Number(mvhd.readBigUInt64BE(24)) : mvhd.readUInt32BE(16);
-        if (scale > 0 && dur > 0 && dur !== 0xffffffff) secs = dur / scale;
-        if (!secs) {
-          const mvex = find(moov, "mvex"), mehd = mvex && find(mvex, "mehd");
-          if (mehd) { const d = mehd[0] === 1 ? Number(mehd.readBigUInt64BE(4)) : mehd.readUInt32BE(4); if (scale > 0 && d > 0) secs = d / scale; }
-        }
-      }
-      return secs;
-    }
-    pos += len;
-  }
-  return null;
-}
-/** WebM / Matroska: TimecodeScale (2AD7B1) and Duration (4489, a float) in the Segment Info near the start. */
-function webmDuration(fd) {
-  const b = readAt(fd, 0, 512 * 1024);
-  let scale = 1000000;
-  const ts = b.indexOf(Buffer.from([0x2a, 0xd7, 0xb1]));
-  if (ts >= 0) { const sz = b[ts + 3] & 0x7f; if (sz >= 1 && sz <= 8) { let v = 0; for (let i = 0; i < sz; i++) v = v * 256 + b[ts + 4 + i]; if (v > 0) scale = v; } }
-  for (let p = b.indexOf(Buffer.from([0x44, 0x89])); p >= 0; p = b.indexOf(Buffer.from([0x44, 0x89]), p + 1)) {
-    const sz = b[p + 2];
-    if (sz === 0x88 && p + 11 <= b.length) { const d = b.readDoubleBE(p + 3); if (d > 0 && Number.isFinite(d)) return (d * scale) / 1e9; }
-    if (sz === 0x84 && p + 7 <= b.length) { const d = b.readFloatBE(p + 3); if (d > 0 && Number.isFinite(d)) return (d * scale) / 1e9; }
-  }
-  return null;
-}
-function durationOf(file, mime) {
-  let fd;
-  try {
-    fd = fs.openSync(file, "r");
-    const size = fs.fstatSync(fd).size;
-    if (mime === "video/mp4" || mime === "video/quicktime") return mp4Duration(fd, size);
-    if (mime === "video/webm" || mime === "video/x-matroska") return webmDuration(fd);
-    return null;
-  } catch { return null; } finally { if (fd !== undefined) fs.closeSync(fd); }
-}
-/** What a file really is, from its first bytes (never the name or what an uploader claimed). */
-function sniff(head) {
-  if (head.length >= 12 && head.toString("latin1", 4, 8) === "ftyp") {
-    const brand = head.toString("latin1", 8, 12);
-    return brand === "qt  " ? "video/quicktime" : "video/mp4";
-  }
-  if (head.length >= 4 && head.readUInt32BE(0) === 0x1a45dfa3) return head.includes(Buffer.from("webm")) ? "video/webm" : "video/x-matroska";
-  if (head.length >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) return "image/jpeg";
-  if (head.length >= 8 && head.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
-  if (head.length >= 12 && head.toString("latin1", 0, 4) === "RIFF" && head.toString("latin1", 8, 12) === "WEBP") return "image/webp";
-  return null;
-}
+// lengths and types from the first bytes: lib/mediaprobe.js (shared with the media server, deploy/media-store.js)
+const { durationOf, sniff } = require("./mediaprobe");
 
 // ------------------------------------------------------------------ names -> titles
 /** "Kenya Wild S01E03 The River.mp4" -> episode; "Nairobi Nights (2021).mp4" -> film; in an Adverts folder -> advert. */
@@ -188,36 +111,57 @@ function walk(dir, base, out, depth = 0) {
 async function scan(pid, actor = null) {
   await ensureSettings(pid);
   const s = await settings(pid);
-  const dir = propertyFolder(pid, s.folder);
-  const exists = fs.existsSync(dir);
-  const files = [];
-  if (exists) walk(dir, dir, files);
+  const MS = require("./mediastore");
+  const store = await MS.target(pid); // the property's media server, if it has one (throws when it cannot be reached)
+  const where = store ? "store" : "local";
+  let dir, exists, files = [];
+  if (store) {
+    // the folder of the same name in the media server's library; the server reads sizes and lengths there
+    const folder = validFolder(s.folder) ? s.folder : pid;
+    let got;
+    try { got = await MS.list(store, folder); } catch (e) { await MS.noteDown(pid, e); throw e; }
+    dir = `media server ${store.url.host}: library/${folder}`;
+    exists = !!(got && got.exists);
+    for (const f of (got && Array.isArray(got.files) ? got.files : []).slice(0, MAX_FILES)) {
+      if (!f || typeof f.rel !== "string" || f.rel.includes("..") || f.rel.startsWith("/")) continue;
+      const ext = path.extname(f.rel).toLowerCase(), mime = VIDEO[ext] || IMAGE[ext];
+      if (!mime) continue;
+      const d = Number(f.duration);
+      files.push({ rel: f.rel, mime, size: Math.max(0, Number(f.size) || 0), duration: Number.isFinite(d) && d > 0 ? d : null });
+    }
+  } else {
+    dir = propertyFolder(pid, s.folder);
+    exists = fs.existsSync(dir);
+    if (exists) walk(dir, dir, files);
+  }
+  const lengthOf = (f) => (!f.mime.startsWith("video/") ? null : store ? f.duration : durationOf(f.full, f.mime));
   const known = new Map((await db.all("SELECT * FROM media_items WHERE property_id = ? AND source = 'folder'", [pid])).map((r) => [r.file_ref, r]));
   let added = 0, changed = 0, missing = 0, cannotPlay = 0;
   const seen = new Set();
   for (const f of files) {
     if (f.rel.length > 400) continue;
     seen.add(f.rel);
-    let size = 0; try { size = fs.statSync(f.full).size; } catch { continue; }
+    let size = f.size || 0;
+    if (!store) { try { size = fs.statSync(f.full).size; } catch { continue; } }
     const playable = PLAYABLE.has(f.mime) ? 1 : 0;
     if (!playable) cannotPlay++;
     const old = known.get(f.rel);
     if (!old) {
       const g = guess(f.rel, f.mime);
-      const dur = f.mime.startsWith("video/") ? durationOf(f.full, f.mime) : null;
-      await db.run(`INSERT INTO media_items (id, property_id, source, kind, title, series, season, episode, year, file_ref, mime, size_bytes, duration_s, playable, added_at, added_by)
-        VALUES (?, ?, 'folder', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [newId("med"), pid, g.kind, g.title.slice(0, 120) || "Untitled", (g.series || "").slice(0, 120), g.season ?? null, g.episode ?? null, g.year ?? null, f.rel, f.mime, size, dur != null ? Math.round(dur * 10) / 10 : null, playable, nowIso(), actor]);
+      const dur = lengthOf(f);
+      await db.run(`INSERT INTO media_items (id, property_id, source, kind, title, series, season, episode, year, file_ref, mime, size_bytes, duration_s, playable, added_at, added_by, stored_on)
+        VALUES (?, ?, 'folder', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [newId("med"), pid, g.kind, g.title.slice(0, 120) || "Untitled", (g.series || "").slice(0, 120), g.season ?? null, g.episode ?? null, g.year ?? null, f.rel, f.mime, size, dur != null ? Math.round(dur * 10) / 10 : null, playable, nowIso(), actor, where]);
       added++;
-    } else if (Number(old.size_bytes) !== size || old.missing) {
-      const dur = f.mime.startsWith("video/") ? durationOf(f.full, f.mime) : null;
-      await db.run("UPDATE media_items SET size_bytes = ?, missing = 0, duration_s = COALESCE(?, duration_s), updated_at = ? WHERE id = ?",
-        [size, dur != null ? Math.round(dur * 10) / 10 : null, nowIso(), old.id]);
+    } else if (Number(old.size_bytes) !== size || old.missing || (old.stored_on || "local") !== where) {
+      const dur = lengthOf(f);
+      await db.run("UPDATE media_items SET size_bytes = ?, missing = 0, stored_on = ?, duration_s = COALESCE(?, duration_s), updated_at = ? WHERE id = ?",
+        [size, where, dur != null ? Math.round(dur * 10) / 10 : null, nowIso(), old.id]);
       changed++;
     }
   }
   for (const [rel, r] of known) if (!seen.has(rel) && !r.missing) { await db.run("UPDATE media_items SET missing = 1, updated_at = ? WHERE id = ?", [nowIso(), r.id]); missing++; }
-  const note = !exists ? `Folder not found (${path.basename(dir)})` : `${files.length} file(s): ${added} new, ${changed} changed, ${missing} gone${cannotPlay ? `, ${cannotPlay} need converting to MP4` : ""}`;
+  const note = !exists ? `Folder not found (${store ? dir : path.basename(dir)})` : `${files.length} file(s): ${added} new, ${changed} changed, ${missing} gone${cannotPlay ? `, ${cannotPlay} need converting to MP4` : ""}`;
   await db.run("UPDATE media_settings SET last_scan_at = ?, last_scan_note = ? WHERE property_id = ?", [nowIso(), note, pid]);
   return { folder: dir, exists, files: files.length, added, changed, missing, cannotPlay, note };
 }
@@ -226,6 +170,8 @@ async function scan(pid, actor = null) {
 // A film can be gigabytes, and every request must arrive within the server's time limit (slow-loris defence), so the
 // portal sends files in chunks of up to 8 MB: start -> chunk, chunk… (each at the expected offset) -> finish. Nothing is
 // held in memory; the SHA-256 is computed as the bytes arrive and the type is read from the first bytes, not the name.
+// A property with a media server (lib/mediastore.js): each chunk is checked here the same way and passed straight on to
+// it, so nothing is staged on the app server's disk; at the end the server's own SHA-256 must match the one made here.
 const EXT_OF = { "video/mp4": "mp4", "video/webm": "webm", "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" };
 const CHUNK_MAX = 8 * 1024 * 1024;
 const UPLOAD_IDLE_MS = 30 * MIN;
@@ -236,12 +182,12 @@ function quotaBytes() { return (Number(process.env.MAIKI_PROPERTY_MEDIA_GB) > 0 
 /** Bytes promised to uploads of this property still under way. */
 function pendingBytes(pid) { pruneUploads(); let n = 0; for (const u of uploads.values()) if (u.pid === pid) n += u.size; return n; }
 function pruneUploads(now = Date.now()) {
-  for (const [k, u] of uploads) if (u.touched + UPLOAD_IDLE_MS < now) { uploads.delete(k); fs.rm(u.tmp, { force: true }, () => {}); }
+  for (const [k, u] of uploads) if (u.touched + UPLOAD_IDLE_MS < now) { uploads.delete(k); if (u.tmp) fs.rm(u.tmp, { force: true }, () => {}); } // the media server drops its own
 }
 const tmpDirOf = () => path.join(path.resolve(filestore.root()), "media", "tmp");
 /** Half-finished upload files no upload is using (left by a restart or a crash) are deleted after 2 minutes. Returns how many. */
 function sweepTmp(now = Date.now()) {
-  const live = new Set([...uploads.values()].map((u) => path.resolve(u.tmp)));
+  const live = new Set([...uploads.values()].filter((u) => u.tmp).map((u) => path.resolve(u.tmp)));
   let n = 0, names = [];
   try { names = fs.readdirSync(tmpDirOf()); } catch { return 0; }
   for (const name of names) {
@@ -253,13 +199,18 @@ function sweepTmp(now = Date.now()) {
   if (n) console.log(`[media] removed ${n} unfinished upload file(s)`);
   return n;
 }
-/** Open an upload. Returns its id (also the future media id) or throws { code }. */
-function startUpload({ pid, userId, name, kind, size }) {
+/** Open an upload. Returns its id (also the future media id) or throws { code }. store: the property's media server. */
+async function startUpload({ pid, userId, name, kind, size, store = null }) {
   pruneUploads();
   if (!Number.isInteger(size) || size <= 0) throw Object.assign(new Error("empty"), { code: "empty" });
   if (size > maxUploadBytes()) throw Object.assign(new Error("too_large"), { code: "too_large" });
   if ([...uploads.values()].filter((u) => u.userId === userId).length >= 3) throw Object.assign(new Error("busy"), { code: "busy" });
   const id = newId("med");
+  if (store) {
+    await require("./mediastore").startUpload(store, pid, id, size); // the media server checks its own free space
+    uploads.set(id, { id, pid, userId, name, kind, size, received: 0, hash: crypto.createHash("sha256"), head: Buffer.alloc(0), mime: null, tmp: null, store, touched: Date.now(), busy: false });
+    return { id, chunkBytes: CHUNK_MAX };
+  }
   const tmpDir = tmpDirOf();
   fs.mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
   require("./diskguard").ensureRoom(tmpDir, size); // the whole file must fit and still leave the reserve free
@@ -274,10 +225,49 @@ function uploadOf(id, pid, userId) {
   if (!u || u.pid !== pid || u.userId !== userId) throw Object.assign(new Error("gone"), { code: "gone" });
   return u;
 }
+/** One chunk for the media server: read it (at most 8 MB), check it as below, then pass it on. */
+function appendToStore(req, u) {
+  u.busy = true;
+  return new Promise((resolve, reject) => {
+    const parts = []; let got = 0, failed = false;
+    const fail = (e) => { if (failed) return; failed = true; u.busy = false; req.resume(); reject(e); };
+    req.on("data", (chunk) => {
+      if (failed) return;
+      got += chunk.length;
+      if (got > CHUNK_MAX || u.received + got > u.size) return fail(Object.assign(new Error("too_large"), { code: "too_large" }));
+      parts.push(chunk);
+    });
+    req.on("aborted", () => fail(Object.assign(new Error("aborted"), { code: "aborted" })));
+    req.on("error", () => fail(Object.assign(new Error("aborted"), { code: "aborted" })));
+    req.on("end", async () => {
+      if (failed) return;
+      const buf = Buffer.concat(parts);
+      const MS = require("./mediastore");
+      if (u.received === 0) {
+        u.mime = sniff(buf.subarray(0, 64));
+        if (!u.mime || !EXT_OF[u.mime]) { failed = true; u.busy = false; uploads.delete(u.id); MS.cancelUpload(u.store, u.id).catch(() => {}); return reject(Object.assign(new Error("type"), { code: "unsupported_type" })); }
+      }
+      if (!buf.length) { u.busy = false; u.touched = Date.now(); return resolve(u.received); }
+      try {
+        await MS.appendPiece(u.store, u.id, u.received, buf);
+        u.hash.update(buf); u.received += buf.length; u.touched = Date.now(); u.busy = false;
+        resolve(u.received);
+      } catch (e) {
+        u.busy = false;
+        // the server lost the upload (a restart), or holds bytes this side never confirmed (an answer lost on the way):
+        // the checksum made here can no longer match, so the upload starts again
+        if (e.code === "gone" || e.code === "offset") { uploads.delete(u.id); MS.cancelUpload(u.store, u.id).catch(() => {}); return reject(Object.assign(new Error("gone"), { code: "gone" })); }
+        if (e.code === "media_server_unreachable") MS.noteDown(u.pid, e).catch(() => {});
+        reject(e);
+      }
+    });
+  });
+}
 /** Append one chunk (the request body) at `offset`. Resolves to bytes received so far. */
 function appendChunk(req, u, offset) {
   if (u.busy) throw Object.assign(new Error("busy"), { code: "busy" });
   if (offset !== u.received) throw Object.assign(new Error("offset"), { code: "offset", expected: u.received });
+  if (u.store) return appendToStore(req, u);
   require("./diskguard").ensureRoom(path.dirname(u.tmp), u.size - u.received); // space can run short while a long upload goes on
   u.busy = true;
   return new Promise((resolve, reject) => {
@@ -310,18 +300,34 @@ function appendChunk(req, u, offset) {
     });
   });
 }
-/** All bytes are in: move the file into place. Returns { ref, mime, size, sha256, duration }. */
-function finishUpload(u) {
+/** All bytes are in: move the file into place. Returns { ref, mime, size, sha256, duration, storedOn }. */
+async function finishUpload(u) {
   if (u.busy) throw Object.assign(new Error("busy"), { code: "busy" });
   if (u.received !== u.size) throw Object.assign(new Error("incomplete"), { code: "incomplete", expected: u.received });
   uploads.delete(u.id);
   const ref = `media/${u.id.slice(4, 6)}/${u.id}.${EXT_OF[u.mime]}`;
+  if (u.store) {
+    const MS = require("./mediastore");
+    const sha256 = u.hash.digest("hex");
+    const got = await MS.finishUpload(u.store, u.id);
+    // what the media server wrote must be exactly what arrived here
+    if (!got || got.sha256 !== sha256 || Number(got.size) !== u.size || got.file !== `${u.id}.${EXT_OF[u.mime]}`) {
+      MS.deleteFile(u.store, u.pid, `${u.id}.${EXT_OF[u.mime]}`).catch(() => {});
+      throw Object.assign(new Error("mismatch"), { code: "store_mismatch" });
+    }
+    const d = Number(got.duration);
+    return { ref, mime: u.mime, size: u.size, sha256, duration: Number.isFinite(d) && d > 0 ? d : null, storedOn: "store" };
+  }
   const dest = inside(path.resolve(filestore.root()), ref);
   fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
   fs.renameSync(u.tmp, dest);
-  return { ref, mime: u.mime, size: u.size, sha256: u.hash.digest("hex"), duration: u.mime.startsWith("video/") ? durationOf(dest, u.mime) : null };
+  return { ref, mime: u.mime, size: u.size, sha256: u.hash.digest("hex"), duration: u.mime.startsWith("video/") ? durationOf(dest, u.mime) : null, storedOn: "local" };
 }
-function cancelUpload(u) { uploads.delete(u.id); fs.rm(u.tmp, { force: true }, () => {}); }
+function cancelUpload(u) {
+  uploads.delete(u.id);
+  if (u.store) require("./mediastore").cancelUpload(u.store, u.id).catch(() => {});
+  else fs.rm(u.tmp, { force: true }, () => {});
+}
 
 // ------------------------------------------------------------------ signed links
 const linkKey = () => secrets.derive("media-link");

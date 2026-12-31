@@ -8,9 +8,9 @@ Run commands from the repository root (see the root README). From this folder:
 ```
 npm start          # API on http://localhost:4000 (and the built web apps, if client/dist exists)
 npm run dev        # API in demo mode with sample tickets
-npm test           # 2343 API checks on throwaway databases (SQLite)
+npm test           # 2413 API checks on throwaway databases (SQLite)
 npm run test:pg    # the same checks on a real PostgreSQL server
-npm run test:ui    # 317 browser checks (build the client first; needs Playwright + Chromium)
+npm run test:ui    # 320 browser checks (build the client first; needs Playwright + Chromium)
 npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (build the client first)
 ```
 `MAIKI_DEV_LOGIN=1` lets anyone sign in with just a user ID. Demos and tests only, never on a real server.
@@ -71,6 +71,7 @@ npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (b
 | `MAIKI_DISK_RESERVE_MB` | space that must stay free on the server's disk for the database: an upload that would eat into it is refused (507 `insufficient_storage`, audited `media.disk_full`), checked at the start and for every piece (`lib/diskguard.js`) | 2048 |
 | `MAIKI_DISK_ALERTS` / `MAIKI_DISK_SWEEP_MS` | inbox alert to the super admins when the disk is nearly full (90%, or under 1.5 times the reserve free) or full, at most once a day: on in production, `1` anywhere, `0` off / how often it is checked | production / 600000 |
 | `MAIKI_INTEGRATIONS_INTERVAL_MS` / `MAIKI_WEBHOOK_INTERVAL_MS` | how often connected apps are checked for a due fetch / queued webhooks are sent | 60000 / 10000 |
+| `MAIKI_STORE_PORT`, `MAIKI_STORE_DIR`, `MAIKI_STORE_PASSWORD_FILE` | the media server (`media-store.js`, on the property's box; docs/media-server.md): its port, its folder (library, uploads, tmp), and the file with its password (at least 24 characters; or `MAIKI_STORE_PASSWORD`) | 8890, /srv/maiki |
 | `MAIKI_WEBHOOK_PAUSE_AFTER` | a webhook is paused (audited `webhook.paused`, managers told) after this many failed deliveries in a row | 20 |
 | `MAIKI_WEATHER_URL` / `MAIKI_FX_URL` | other weather (Open-Meteo-shaped) and exchange-rate (open.er-api-shaped) services | Open-Meteo / open.er-api.com |
 | `MAIKI_INTEGRATIONS_ALLOW_PRIVATE` | `1` lets connected apps and webhooks reach private and local addresses: **tests and local development only**, never on a real server | off |
@@ -321,6 +322,14 @@ npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (b
     4xx other than 408/425/429 is not retried), paused after `MAIKI_WEBHOOK_PAUSE_AFTER` failures in a row; delivery log kept 14 days.
 - **Disk guard** (`lib/diskguard.js`): a full disk stops PostgreSQL and every sign-in fails. Uploads keep `MAIKI_DISK_RESERVE_MB` free, the super
   admins are warned before it fills, and half-finished upload files left by a restart are deleted after 2 minutes.
+- **Media server** (`media-store.js` on the property's box, `lib/mediastore.js`, `lib/storesign.js`, `lib/mediaprobe.js`, migration 060;
+  portal **TV & media › TV settings › Media server**, admins with a fresh sign-in; docs/media-server.md). A property's films and uploads live
+  on its own box, so a full media disk never stops the app or its database. Uploads pass through the app piece by piece (checked as before:
+  type from the first bytes, SHA-256) straight to the box, and the box's SHA-256 must match; the library scan reads the box; films play
+  through the app with seeking. The address must be private (Tailscale or the property network), sealed with the password; every call is
+  signed (time, nonce, body SHA-256; stale, changed or repeated calls refused) and play links are signed and expire. A box that is down
+  gives 503 `media_server_unreachable`, one inbox notice a day to the managers and super admins (audited `media.store_unreachable`), and
+  nothing else stops. `scripts/move-media-to-store.js` moves old uploads, checked file by file.
 - **Password storage** (`lib/secrets.js`): scrypt N=2^15, r=8, p=3 (OWASP), at most three at a time. Hashes made with weaker settings still
   work and are replaced at that person's next sign-in. Unknown and switched-off IDs take as long and lock with the same answers as real ones
   (the count for unknown IDs is in memory). Wrong tries are counted in one SQL statement, so parallel guesses cannot share a count.
@@ -479,5 +488,8 @@ The pg driver path (`pg` package, TLS, SCRAM) is the one thing I could not run h
 - A property that loses internet cannot reach the central service desk until the link returns (local work continues). Edge-to-cloud sync is not built.
 - CCTV events from the box need something on site to raise them (the cameras' or NVR's alarms, or a detector) posting to the reporter; Maiki does not analyse video itself. Live video, recordings and clips are tested against a stand-in relay and were checked against a real MediaMTX 1.23 with a test picture on the pilot server; camera connections against stand-in Hikvision/Dahua/Reolink/UniFi cameras and MediaMTX's own RTSP server, not yet against each make's real hardware or an IPTV provider.
 - Energy readings are simulated; no inverter or meter protocol (Modbus, SunSpec, vendor clouds) is connected yet, and load and room switching changes Maiki's records only, not real relays.
+- Media server: films are streamed by the app, so once the app is in the cloud a film crosses the property's internet line twice (TVs
+  cannot play straight from the box without a certificate they trust). Uploads under way are lost if the box restarts (start again).
+  The films on the box are not in the app's backups.
 - Integrations: accounting apps (QuickBooks, Xero, Zoho, Sage) are reached through the API keys and webhooks with Zapier, Make or similar; there is no direct sign-in (OAuth) link to them yet, and booking channels are calendar (iCal) sync, not a channel manager (no rates or availability pushed, and a channel imports Maiki's feed only as often as it chooses, often every few hours).
 - Not built: on-call rotations and business-hours deadlines, per-tenant encryption keys, data-retention purge, payment webhook source verification beyond the HMAC already there, listing/inviting users (accounts are seeded).

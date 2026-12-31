@@ -1,0 +1,64 @@
+# The media server ("site box") of one property: the camera relay, its reporter and the media store.
+# Made to be started by setup.sh, which writes .env and /srv/maiki/{relay,secrets}. By hand:
+#   cd ~/maiki-os/deploy/media-box && sudo docker compose up -d
+#
+# Everything uses the box's own network (network_mode: host), so the firewall setup.sh sets (ufw) decides who reaches
+# what: the relay (8888 live, 9996 recordings, 9997 status) and the store (8890) only over Tailscale and from this PC's
+# 192.168.200.x network, never from the home network. Docker's own published ports would skip ufw; none are used.
+# Files live on the data disk mounted at /srv/maiki, so a full disk stops only new recordings and uploads.
+services:
+  # Cameras in, live video, recordings and live TV out (MediaMTX). Settings: /srv/maiki/relay/mediamtx.yml.
+  relay:
+    image: bluenviron/mediamtx:1.23.0-ffmpeg
+    restart: always
+    network_mode: host
+    volumes:
+      - /srv/maiki/relay/mediamtx.yml:/mediamtx.yml:ro
+      - /srv/maiki/recordings:/recordings
+
+  # Tells Maiki how full the recordings disk is, signed with the relay password, at the app's public address (so it
+  # works the same once the app runs in the cloud: change MAIKI_APP_URL in .env, then up -d).
+  relay-reporter:
+    image: maiki-os:latest
+    restart: always
+    network_mode: host
+    depends_on: [relay]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9990/health"]
+      interval: 60s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    environment:
+      MAIKI_URL: ${MAIKI_APP_URL:?set MAIKI_APP_URL in .env (setup.sh does)}
+      MAIKI_PROPERTY: ${MAIKI_PROPERTY:?set MAIKI_PROPERTY in .env (setup.sh does)}
+      RELAY_PASSWORD_FILE: /run/relay-password
+      RECORDINGS_DIR: /recordings
+    volumes:
+      - ../relay-reporter.js:/relay/relay-reporter.js:ro
+      - /srv/maiki/secrets/relay-password:/run/relay-password:ro
+      - /srv/maiki/recordings:/recordings:ro
+    command: ["node", "/relay/relay-reporter.js"]
+
+  # Films and uploads (server/media-store.js): signed calls from the app only, signed expiring links for playback.
+  store:
+    image: maiki-os:latest
+    restart: always
+    network_mode: host
+    environment:
+      MAIKI_STORE_PORT: "8890"
+      MAIKI_STORE_DIR: /srv/maiki
+      MAIKI_STORE_PASSWORD_FILE: /run/store-password
+      MAIKI_DISK_RESERVE_MB: ${MAIKI_DISK_RESERVE_MB:-2048}
+    volumes:
+      - /srv/maiki/library:/srv/maiki/library
+      - /srv/maiki/uploads:/srv/maiki/uploads
+      - /srv/maiki/tmp:/srv/maiki/tmp
+      - /srv/maiki/secrets/store-password:/run/store-password:ro
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8890/health"]
+      interval: 60s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    command: ["node", "--no-warnings", "media-store.js"]

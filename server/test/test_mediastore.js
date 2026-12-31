@@ -1,0 +1,240 @@
+// The media server: a second box that keeps a property's films and uploads (media-store.js, lib/mediastore.js).
+//   The store: every call signed (wrong password, replays, stale times and tampered bodies refused), play links signed
+//   and expiring, paths kept inside their folders, its disk reserve kept free.
+//   The app: the address must be private and the password is sealed; uploads pass straight to the store (nothing on
+//   the app's disk), play with seeking through the app, the scan reads the store, deletes reach it; a store that is
+//   down gives 503 and one inbox notice while the rest of the app works; the move script checks SHA-256 and stops at
+//   a damaged copy; a property without a store works as before.
+// The store runs on 127.0.0.1:4530 (a second, "full" one on 4531); the app on 4529 with loopback allowed as private.
+// Usage: node --no-warnings test/test_mediastore.js
+const http = require("http");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const crypto = require("crypto");
+const { spawn, spawnSync } = require("child_process");
+const TD = require("../lib/testdb");
+const sign = require("../lib/storesign");
+const ROOT = path.join(__dirname, "..");
+process.chdir(ROOT);
+const PORT = 4529, STORE = 4530, FULL = 4531;
+const PASSWORD = "store-password-" + crypto.randomBytes(12).toString("hex");
+const STORE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "maiki-store-"));
+const FULL_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "maiki-store-full-"));
+const MEDIA = fs.mkdtempSync(path.join(os.tmpdir(), "maiki-media-"));
+const DB = TD.fresh("test_mediastore");
+const ENV = { ...process.env, ...DB, PORT: String(PORT), MAIKI_DEV_LOGIN: "1", MAIKI_MFA_ROLES: "nobody", MAIKI_NOTIFY_INTERVAL_MS: "3600000", MAIKI_API_RATE: "20000", MAIKI_LOGIN_RATE: "5000",
+  MAIKI_MEDIA_DIR: MEDIA, MAIKI_MEDIA_MAX_MB: "20", MAIKI_MEDIA_UPLOAD_RATE: "200", MAIKI_VISION_DEMO: "0", MAIKI_MEDIA_DEMO: "0", MAIKI_PUSH: "off", MAIKI_PAYMENT_SIMULATOR: "0",
+  MAIKI_CAMERA_ALLOW_LOOPBACK: "1" };
+const storeEnv = (port, dir, reserveMb) => ({ ...process.env, MAIKI_STORE_PORT: String(port), MAIKI_STORE_HOST: "127.0.0.1", MAIKI_STORE_DIR: dir, MAIKI_STORE_PASSWORD: PASSWORD, MAIKI_DISK_RESERVE_MB: String(reserveMb) });
+let pass = 0, fail = 0;
+const T = (n, c, x = "") => { c ? pass++ : fail++; console.log(`${c ? "PASS" : "FAIL"}  ${n}${x ? "  " + x : ""}`); };
+const req = (port, method, p, body, headers = {}) => new Promise((resolve, reject) => {
+  const raw = Buffer.isBuffer(body);
+  const data = body == null ? null : raw ? body : Buffer.from(JSON.stringify(body));
+  const r = http.request({ host: "127.0.0.1", port, path: p, method, headers: { "content-type": raw ? "application/octet-stream" : "application/json", ...(data ? { "content-length": data.length } : {}), ...headers } },
+    (res) => { const ch = []; res.on("data", (c) => ch.push(c)); res.on("end", () => { const b = Buffer.concat(ch); let j = {}; try { j = JSON.parse(b.toString() || "{}"); } catch {} resolve({ s: res.statusCode, j, b, h: res.headers }); }); });
+  r.on("error", reject); if (data) r.write(data); r.end();
+});
+const call = (method, p, body, token, headers = {}) => req(PORT, method, p, body, { ...(token ? { authorization: "Bearer " + token } : {}), ...headers });
+const signedReq = (method, p, body, secret = PASSWORD, port = STORE) => { const data = body == null ? null : Buffer.isBuffer(body) ? body : Buffer.from(JSON.stringify(body)); return req(port, method, p, data, sign.headers(secret, method, p, data)); };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const sha = (b) => crypto.createHash("sha256").update(b).digest("hex");
+
+// small made-up media files (only their headers matter)
+const box = (type, payload) => { const b = Buffer.alloc(8 + payload.length); b.writeUInt32BE(8 + payload.length, 0); b.write(type, 4, "latin1"); payload.copy(b, 8); return b; };
+function mp4(seconds, pad = 4000) {
+  const ftyp = box("ftyp", Buffer.from("isom\0\0\x02\0isommp41", "latin1"));
+  const mvhd = Buffer.alloc(100); mvhd.writeUInt32BE(1000, 12); mvhd.writeUInt32BE(seconds * 1000, 16);
+  return Buffer.concat([ftyp, box("moov", box("mvhd", mvhd)), box("mdat", crypto.randomBytes(pad))]);
+}
+const startStore = (port, dir, reserveMb) => { const p = spawn("node", ["--no-warnings", "media-store.js"], { env: storeEnv(port, dir, reserveMb), cwd: ROOT, stdio: process.env.SHOW ? "inherit" : "ignore" }); process.on("exit", () => { try { p.kill("SIGKILL"); } catch {} }); return p; };
+async function waitStore(port) { for (let i = 0; i < 100; i++) { try { if ((await req(port, "GET", "/health")).s === 200) return; } catch {} await sleep(100); } throw new Error("the store did not start"); }
+async function upload(token, name, buf, { chunk = 8 * 1024 * 1024 } = {}) {
+  const st = await call("POST", "/v1/properties/prop_kilimani/media/uploads", { name, size: buf.length }, token);
+  if (st.s !== 201) return { start: st };
+  let r;
+  for (let off = 0; off < buf.length; off += chunk) {
+    r = await call("POST", `/v1/media/uploads/${st.j.uploadId}/chunk?pid=prop_kilimani&offset=${off}`, buf.subarray(off, off + chunk), token);
+    if (r.s !== 200) return { start: st, chunk: r };
+  }
+  const fin = await call("POST", `/v1/media/uploads/${st.j.uploadId}/finish`, { propertyId: "prop_kilimani" }, token);
+  return { start: st, fin, id: st.j.uploadId, item: fin.j.item };
+}
+const filesUnder = (dir) => { const out = []; const walk = (d) => { let e = []; try { e = fs.readdirSync(d, { withFileTypes: true }); } catch { return; } for (const x of e) { const f = path.join(d, x.name); if (x.isDirectory()) walk(f); else out.push(f); } }; walk(dir); return out; };
+
+(async () => {
+  let store = startStore(STORE, STORE_DIR, 0);
+  const full = startStore(FULL, FULL_DIR, 1e9);
+  const srv = spawn("node", ["--no-warnings", "server.js"], { env: ENV, cwd: ROOT, stdio: process.env.SHOW ? "inherit" : "ignore" });
+  process.on("exit", () => { try { srv.kill("SIGKILL"); } catch {} });
+  await Promise.all([waitStore(STORE), waitStore(FULL), TD.waitReady(PORT)]);
+  const tok = async (u) => (await call("POST", "/v1/auth/login", { userId: u })).j.token;
+  const admin = await tok("u_admin"), mgr = await tok("u_manager");
+  const K = "/v1/properties/prop_kilimani";
+  const audit = async (a) => (await call("GET", `/v1/audit-log?action=${a}&limit=100`, null, admin)).j.entries || [];
+
+  // ================= the store on its own: who it trusts
+  let r = await req(STORE, "GET", "/health");
+  T("store /health says only ok", r.s === 200 && JSON.stringify(r.j) === '{"ok":true}');
+  T("an unsigned call is refused (401)", (await req(STORE, "GET", "/v1/info")).s === 401);
+  T("a call signed with another password is refused", (await signedReq("GET", "/v1/info", null, "not-the-password-at-all-xxxxxxxx")).s === 401);
+  r = await signedReq("GET", "/v1/info");
+  T("a signed call works and says the free space", r.s === 200 && r.j.ok === true && Number(r.j.freeBytes) > 0, JSON.stringify(r.j).slice(0, 120));
+  const h = sign.headers(PASSWORD, "GET", "/v1/info", null);
+  await req(STORE, "GET", "/v1/info", null, h);
+  T("the same signed call sent twice is refused (no replays)", (await req(STORE, "GET", "/v1/info", null, h)).s === 401);
+  {
+    const ts = String(Date.now() - 10 * 60000), nonce = crypto.randomBytes(12).toString("hex"), bh = sha(Buffer.alloc(0));
+    const sig = crypto.createHmac("sha256", PASSWORD).update(`GET\n/v1/info\n${ts}\n${nonce}\n${bh}`).digest("hex");
+    T("a call signed 10 minutes ago is refused", (await req(STORE, "GET", "/v1/info", null, { "X-Maiki-Time": ts, "X-Maiki-Nonce": nonce, "X-Maiki-Body-SHA256": bh, "X-Maiki-Signature": sig })).s === 401);
+  }
+  {
+    const body = Buffer.from(JSON.stringify({ pid: "prop_kilimani", id: "med_000000000001", size: 10 }));
+    const hh = sign.headers(PASSWORD, "POST", "/v1/uploads", body);
+    T("a body changed after signing is refused", (await req(STORE, "POST", "/v1/uploads", Buffer.from(JSON.stringify({ pid: "prop_kilimani", id: "med_000000000002", size: 10 })), hh)).s === 401);
+  }
+  // play links
+  fs.mkdirSync(path.join(STORE_DIR, "library", "Films"), { recursive: true });
+  const FILM = mp4(600, 20000);
+  fs.writeFileSync(path.join(STORE_DIR, "library", "Films", "Lake Film (2020).mp4"), FILM);
+  fs.writeFileSync(path.join(STORE_DIR, "secret.txt"), "not for anyone");
+  const link = sign.playLink(PASSWORD, "library/Films/Lake Film (2020).mp4", 60000);
+  r = await req(STORE, "GET", link, null, { Range: "bytes=100-199" });
+  T("a signed play link streams with seeking (206, the right bytes)", r.s === 206 && r.b.equals(FILM.subarray(100, 200)) && r.h["content-range"] === `bytes 100-199/${FILM.length}`);
+  T("a changed signature is refused (403)", (await req(STORE, "GET", link.replace(/s=./, "s=A"))).s === 403);
+  T("a link for another file does not work", (await req(STORE, "GET", link.replace("Lake%20Film", "Other%20Film"))).s === 403);
+  T("an expired link is refused", (await req(STORE, "GET", sign.playLink(PASSWORD, "library/Films/Lake Film (2020).mp4", -120000))).s === 403);
+  r = await req(STORE, "GET", sign.playLink(PASSWORD, "library/Films/../../secret.txt", 60000));
+  T("even a signed link cannot leave its folder", r.s >= 400 && !r.b.toString().includes("not for anyone"), String(r.s));
+  r = await signedReq("GET", "/v1/files/stat?area=library&owner=Films&file=..%2F..%2Fsecret.txt");
+  T("file checks cannot leave their folder either", r.s === 400);
+  r = await signedReq("POST", "/v1/files/delete", { pid: "..", file: "secret.txt" });
+  T("deletes cannot name a file outside the uploads", r.s >= 400 && fs.existsSync(path.join(STORE_DIR, "secret.txt")));
+  r = await signedReq("POST", "/v1/uploads", { pid: "prop_kilimani", id: "med_00000000000f", size: 1000 }, PASSWORD, FULL);
+  T("a store whose disk is at its reserve refuses uploads (507)", r.s === 507 && r.j.error === "disk_full", JSON.stringify(r.j));
+
+  // ================= a property without a media server works as before
+  r = await upload(mgr, "Local Clip.mp4", mp4(30));
+  T("without a media server, an upload is stored on the app server", r.fin && r.fin.s === 201 && r.item.storedOn === "local", JSON.stringify(r.fin && r.fin.j).slice(0, 160));
+  const localA = r.item;
+  r = await upload(mgr, "Second Local.mp4", mp4(40));
+  const localB = r.item;
+  T("...and plays from there", (await call("GET", localA.url)).s === 200);
+
+  // ================= setting the media server
+  T("a manager cannot see the media server settings", (await call("GET", `${K}/media/store`, null, mgr)).s === 403);
+  r = await call("GET", `${K}/media/store`, null, admin);
+  T("none set at first; two uploads still on the app server", r.s === 200 && r.j.store.configured === false && r.j.localUploads.count === 2, JSON.stringify(r.j));
+  r = await call("POST", `${K}/media/store`, { url: "http://8.8.8.8:8890", password: PASSWORD }, admin);
+  T("a public address is refused", r.s === 400 && /property's own network/.test(r.j.message || r.j.error && r.j.error.message || r.text || JSON.stringify(r.j)));
+  T("an address without the password is refused", (await call("POST", `${K}/media/store`, { url: `http://127.0.0.1:${STORE}` }, admin)).s === 400);
+  T("a short password is refused", (await call("POST", `${K}/media/store`, { url: `http://127.0.0.1:${STORE}`, password: "short" }, admin)).s === 400);
+  r = await call("POST", `${K}/media/store/test`, { url: `http://127.0.0.1:${STORE}`, password: "wrong-password-wrong-password-1" }, admin);
+  T("Test with the wrong password says so", r.s === 200 && r.j.ok === false, JSON.stringify(r.j));
+  r = await call("POST", `${K}/media/store/test`, { url: `http://127.0.0.1:${STORE}`, password: PASSWORD }, admin);
+  T("Test with the right password shows the free space", r.s === 200 && r.j.ok === true && r.j.freeBytes > 0);
+  r = await call("POST", `${K}/media/store`, { url: `http://127.0.0.1:${STORE}`, password: PASSWORD }, admin);
+  T("saved and checked at once", r.s === 200 && r.j.store.configured && r.j.store.status === "online" && r.j.check.freeBytes > 0, JSON.stringify(r.j).slice(0, 200));
+  T("the password is never sent back", !JSON.stringify(r.j).includes(PASSWORD) && !(await call("GET", `${K}/media/store`, null, admin)).b.toString().includes(PASSWORD));
+  T("saving is audited (the password is not)", (await audit("media.store_saved")).some((e) => e.details && e.details.host === `127.0.0.1:${STORE}`) && !JSON.stringify(await audit("media.store_saved")).includes(PASSWORD));
+
+  // ================= uploads go to the media server
+  const appUploads = DB.MAIKI_UPLOADS_DIR;
+  const beforeApp = filesUnder(appUploads).length;
+  const BIG = mp4(1200, 9 * 1024 * 1024); // two pieces
+  r = await upload(mgr, "Big Film.mp4", BIG);
+  T("an upload with a media server is stored there", r.fin && r.fin.s === 201 && r.item.storedOn === "store" && r.start.j.storedOn === "store", JSON.stringify(r.fin && r.fin.j).slice(0, 200));
+  const big = r.item;
+  const onStore = path.join(STORE_DIR, "uploads", "prop_kilimani", `${big.id}.mp4`);
+  T("the file is on the media server, whole and unchanged", fs.existsSync(onStore) && sha(fs.readFileSync(onStore)) === sha(BIG));
+  T("nothing of it was written to the app server's disk", filesUnder(appUploads).length === beforeApp, `${beforeApp} -> ${filesUnder(appUploads).length}`);
+  T("its length was read by the media server", big.durationSec === 1200);
+  r = await call("GET", big.url, null, null, { Range: "bytes=5000000-5000999" });
+  T("it plays through the app with seeking (206, the right bytes)", r.s === 206 && r.b.equals(BIG.subarray(5000000, 5001000)) && r.h["content-range"] === `bytes 5000000-5000999/${BIG.length}`);
+  r = await call("GET", big.url);
+  T("...and whole", r.s === 200 && sha(r.b) === sha(BIG) && r.h["content-type"] === "video/mp4");
+  T("a changed link still does not play", (await call("GET", big.url.replace(/s=./, "s=A"))).s === 403);
+  r = await upload(mgr, "Notes.mp4", Buffer.from("<html>not a video</html>".padEnd(400, " ")));
+  await sleep(200); // the store is told to drop it without waiting
+  T("a file that is not a video or picture is refused before the store keeps it", r.chunk && r.chunk.s === 415 && filesUnder(path.join(STORE_DIR, "tmp")).length === 0, `${r.chunk && r.chunk.s} ${filesUnder(path.join(STORE_DIR, "tmp")).length}`);
+
+  // ================= the library folder on the media server
+  await call("POST", `${K}/media/settings`, { folder: "Films" }, admin);
+  r = await call("POST", `${K}/media/scan`, null, mgr);
+  T("TV settings show the folder on the media server", ((await call("GET", `${K}/media`, null, admin)).j.settings || {}).folderPath === "media server: /srv/maiki/library/Films");
+  T("the scan reads the media server's library folder", r.s === 200 && r.j.added === 1 && /media server/.test(r.j.folder), JSON.stringify(r.j));
+  const lib = (await call("GET", `${K}/media/library`, null, mgr)).j.items;
+  const film = lib.find((i) => i.title === "Lake Film");
+  T("its film is listed with its length, kept on the media server", film && film.durationSec === 600 && film.storedOn === "store" && film.kind === "film", JSON.stringify(film));
+  r = await call("GET", film.url, null, null, { Range: "bytes=0-99" });
+  T("...and plays through the app", r.s === 206 && r.b.equals(FILM.subarray(0, 100)));
+
+  // ================= removing an upload removes it from the media server
+  r = await upload(mgr, "Short Ad.mp4", mp4(15));
+  const ad = r.item;
+  const adFile = path.join(STORE_DIR, "uploads", "prop_kilimani", `${ad.id}.mp4`);
+  T("(another upload on the media server)", fs.existsSync(adFile));
+  T("removing it", (await call("POST", `/v1/media/items/${ad.id}/delete`, {}, mgr)).s === 200);
+  T("...deletes the file on the media server", !fs.existsSync(adFile));
+
+  // ================= moving old uploads (SHA-256 checked)
+  const run = (...args) => spawnSync("node", ["--no-warnings", "scripts/move-media-to-store.js", ...args], { env: ENV, cwd: ROOT, encoding: "utf8", timeout: 120000 });
+  let out = run("prop_kilimani", "--dry-run");
+  T("--dry-run lists the two old uploads and moves nothing", out.status === 0 && /2 upload\(s\)/.test(out.stdout) && !fs.existsSync(path.join(STORE_DIR, "uploads", "prop_kilimani", `${localA.id}.mp4`)), out.stdout + out.stderr);
+  // damage the second one's copy on the app server
+  const fileB = filesUnder(appUploads).find((f) => f.includes(localB.id));
+  const bufB = fs.readFileSync(fileB); bufB[bufB.length - 1] ^= 0xff; fs.writeFileSync(fileB, bufB);
+  out = run("prop_kilimani");
+  T("the move stops at a copy that does not match its recorded SHA-256", out.status === 1 && /does not match/.test(out.stderr), (out.stdout + out.stderr).slice(-300));
+  T("...after moving the good one (checked) first", /moved\s+med_/.test(out.stdout) && fs.existsSync(path.join(STORE_DIR, "uploads", "prop_kilimani", `${localA.id}.mp4`)));
+  lib.length = 0;
+  const items = (await call("GET", `${K}/media/library`, null, mgr)).j.items;
+  const a2 = items.find((i) => i.id === localA.id), b2 = items.find((i) => i.id === localB.id);
+  T("the moved one plays from the media server, the damaged one stays here", a2.storedOn === "store" && b2.storedOn === "local");
+  r = await call("GET", a2.url);
+  T("...and the moved one still plays", r.s === 200 && r.b.length === a2.sizeBytes);
+  T("each move is audited", (await audit("media.moved_to_store")).some((e) => e.details && e.details.mediaId === localA.id));
+  const fileA = filesUnder(appUploads).find((f) => f.includes(localA.id));
+  out = run("prop_kilimani", "--delete-local");
+  T("--delete-local frees the app server's copy only where the media server's copy checks out", out.status === 0 && !fs.existsSync(fileA) && fs.existsSync(fileB), out.stdout + out.stderr);
+  T("...and the moved one still plays", (await call("GET", a2.url)).s === 200);
+
+  // ================= the media server goes down
+  store.kill("SIGKILL");
+  await sleep(300);
+  r = await call("POST", `${K}/media/uploads`, { name: "While Down.mp4", size: 1000 }, mgr);
+  T("uploads answer 503 media_server_unreachable in plain words", r.s === 503 && JSON.stringify(r.j).includes("media_server_unreachable"), JSON.stringify(r.j));
+  r = await call("GET", big.url);
+  T("a film kept there answers 503, quickly", r.s === 503);
+  await call("GET", big.url);
+  const inbox = (await call("GET", "/v1/me/inbox", null, admin)).j.items || [];
+  T("the super admins get one notice", inbox.filter((i) => i.kind === "media_server_down").length === 1, JSON.stringify(inbox.map((i) => i.kind)));
+  const minbox = (await call("GET", "/v1/me/inbox", null, mgr)).j.items || [];
+  T("...and the property's manager too", minbox.some((i) => i.kind === "media_server_down"));
+  T("it is shown as offline", (await call("GET", `${K}/media/store`, null, admin)).j.store.status === "offline");
+  T("the rest of the app works: health, sign-in and the TV channels", (await call("GET", "/v1/health")).s === 200 && !!(await tok("u_frontdesk")) && (await call("GET", `${K}/media`, null, mgr)).s === 200);
+  T("a film still on the app server still plays", (await call("GET", b2.url)).s === 200);
+  T("the outage is audited", (await audit("media.store_unreachable")).length >= 1);
+  T("the media server cannot be removed while items are kept on it", (await call("POST", `${K}/media/store`, { remove: true }, admin)).s === 409);
+
+  // back up: everything plays again
+  store = startStore(STORE, STORE_DIR, 0);
+  await waitStore(STORE);
+  T("back again: the film plays", (await call("GET", big.url)).s === 200);
+
+  // a full media server: a new address needs its password typed again
+  T("a new address without its password is refused", (await call("POST", `${K}/media/store`, { url: `http://127.0.0.1:${FULL}` }, admin)).s === 400);
+  T("(pointed at the full one)", (await call("POST", `${K}/media/store`, { url: `http://127.0.0.1:${FULL}`, password: PASSWORD }, admin)).s === 200);
+  r = await call("POST", `${K}/media/uploads`, { name: "No Room.mp4", size: 1000 }, mgr);
+  T("a full media server refuses the upload in plain words (507)", r.s === 507 && /media server is full/.test(JSON.stringify(r.j)), JSON.stringify(r.j));
+  T("...audited", (await audit("media.store_full")).length === 1);
+  T("tests are audited", (await audit("media.store_tested")).length >= 2);
+
+  console.log(`\n${pass} passed, ${fail} failed`);
+  srv.kill(); store.kill(); full.kill();
+  await sleep(300);
+  for (const d of [STORE_DIR, FULL_DIR, MEDIA]) { try { fs.rmSync(d, { recursive: true, force: true }); } catch {} }
+  TD.cleanup("test_mediastore");
+  process.exit(fail ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });

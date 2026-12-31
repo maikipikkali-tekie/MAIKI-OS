@@ -640,6 +640,12 @@ export interface MediaItem {
   playable: boolean; missing: boolean; needs: "convert" | "missing" | "length" | null; addedAt: string; url?: string;
   /** Guests may pick it from the room TV's on-demand menu (films and episodes, when the property offers it). */
   onDemand: boolean;
+  /** Where the file is kept: the app server, or the property's media server. */
+  storedOn?: "local" | "store";
+}
+/** The property's media server (a second box that keeps the films and uploads). */
+export interface MediaStore {
+  configured: boolean; host: string; status: "online" | "offline" | "unknown"; hasPassword: boolean; lastCheckAt: string | null; lastError: string; freeBytes: number | null; totalBytes: number | null;
 }
 export interface TvEntry { start: string; end: string; mediaId: string; title: string; kind: "programme" | "ad"; itemKind: MediaKind; image: boolean; fixed: boolean; campaignId: string | null; rating: AgeRating }
 export interface TvChannel {

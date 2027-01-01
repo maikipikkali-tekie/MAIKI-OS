@@ -216,6 +216,8 @@ function fakeMp4(seconds) {
     });
     T("every basket price stays inside its card on a 390 px phone, long names included", fit.every((x) => x.right <= x.card && x.right <= x.screen && /KES/.test(x.text)), JSON.stringify(fit));
     const basketBar = await g.evaluate(() => { const b = document.querySelector("[data-basket-bar]").getBoundingClientRect(), n = document.querySelector(".guest-tabs").getBoundingClientRect(); return { bottom: Math.round(b.bottom), tabsTop: Math.round(n.top), h: Math.round(b.height) }; });
+    const room = await g.evaluate(() => ({ clear: parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--toast-clear")) || 0, bar: Math.ceil(innerHeight - document.querySelector("[data-basket-bar]").getBoundingClientRect().top) }));
+    T("messages on the Order tab keep clear of the basket bar", room.clear >= room.bar && room.bar > 0, JSON.stringify(room));
     T("the basket bar stays in view, just above the tabs, never under them", basketBar.bottom <= basketBar.tabsTop && basketBar.tabsTop - basketBar.bottom <= 24 && basketBar.h >= 48, JSON.stringify(basketBar));
     T("paying shows three M-PESA steps, the first one current", (await g.locator("#o-basket [data-mpesa-steps='1'] [role=listitem]").count()) === 3 && /M-PESA number/.test(await g.locator("#o-basket [data-mpesa-steps] [role=listitem][aria-current=step]").innerText()));
     const less = await box(g, "#o-basket [aria-label='One less']");
@@ -353,6 +355,9 @@ function fakeMp4(seconds) {
     await tp.click("[data-act=start]"); await tp.waitForSelector("#offbar[data-state=offline]:not(.hide)");
     T("with no signal the status bar says so, for screen readers too", (await tp.getAttribute("#offbar", "role")) === "status" && /Offline · 1 waiting to send/.test(await tp.locator("#offbar").innerText()), await tp.locator("#offbar").innerText());
     T("...the action bar says taps are kept and sent later", await tp.locator(".bar-offline").isVisible());
+    await tp.waitForSelector(".toast:has-text('Saved on this device')");
+    const clear = await tp.evaluate(() => { const t = document.querySelector(".toast").getBoundingClientRect(), b = document.querySelector(".bar").getBoundingClientRect(); return { toastBottom: Math.round(t.bottom), barTop: Math.round(b.top) }; });
+    T("...and the 'saved' message comes up above the bar, not over the note", clear.toastBottom <= clear.barTop, JSON.stringify(clear));
     T("...and the job shows its update waiting on the phone", (await tp.locator(".job-sheet .job-waiting[data-waiting='1']").count()) === 1);
     await tp.click("header a:has-text('Jobs')"); await tp.waitForSelector(`.job[data-ticket='${job.id}']`);
     T("the job's card shows it too", (await tp.locator(`.job[data-ticket='${job.id}'] .job-waiting`).count()) === 1);

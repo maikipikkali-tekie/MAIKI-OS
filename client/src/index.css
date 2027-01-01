@@ -886,3 +886,7 @@ html[data-motion="off"] .bottom-sheet, html[data-motion="off"] .sheet-backdrop {
 .tech-app header :is(button, a) { min-height: 44px; min-width: 44px; }
 .tech-app input[type="checkbox"] { width: 22px; height: 22px; }
 .tech-app .job-sheet .big, .tech-app .acct-name { letter-spacing: -0.01em; }
+
+/* Toasts: above any bar fixed to the bottom of the screen (useToastClearance in components/toast.tsx sets --toast-clear). */
+.toast-stack { bottom: max(6rem, calc(var(--toast-clear, 0px) + 0.75rem)); }
+@media (min-width: 640px) { .toast-stack { bottom: max(1.25rem, calc(var(--toast-clear, 0px) + 0.75rem)); } }

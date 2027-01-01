@@ -136,6 +136,10 @@ theme buttons move out of the header; they are in **My account → Language and 
 face, sentence case, a thick gold ring where the remote is, and everything inside a title-safe margin
 (`--tv-safe`, 3.5% of the width) so a TV that crops its edges still shows it all. Films on demand show four a row.
 
+**On real devices:** [docs/device-check.md](docs/device-check.md) is a 20-minute check for a real Android phone and
+a smart TV (the automatic checks use simulated ones). Toasts come up above any bar fixed to the bottom of the screen
+(`useToastClearance` in `client/src/components/toast.tsx`).
+
 **The water.** A slow wave surface across the top and soft moving light behind the pages. The guest's screens also have
 light rays and a few bubbles; the staff portal and the technician app stay calm. The water pauses while the tab is hidden and
 stops for the operating system's *reduce motion* setting, or **My account → Motion** (per browser). The styles are in

@@ -100,7 +100,7 @@ is caught by **Security › Verify integrity**.
 
 ## Every file
 
-Made by `node scripts/codemap.js` from the note at the top of each file (493 files). Migrations are numbered and run in order; each has a SQLite and a PostgreSQL twin.
+Made by `node scripts/codemap.js` from the note at the top of each file (494 files). Migrations are numbered and run in order; each has a SQLite and a PostgreSQL twin.
 
 ### .claude/skills
 
@@ -308,6 +308,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (493 fil
 | [cctv-tv-enable.md](docs/cctv-tv-enable.md) | Switching on CCTV and TV at a property |
 | [commissioning.md](docs/commissioning.md) | Commissioning a property: energy feed and mobile money |
 | [connecting-cameras.md](docs/connecting-cameras.md) | Connecting IP cameras |
+| [device-check.md](docs/device-check.md) | Checking Maiki on a real phone and a real TV |
 | [integrations.md](docs/integrations.md) | Connecting other apps to Maiki OS |
 | [maiki-pos-link.md](docs/maiki-pos-link.md) | The Maiki POS link |
 | [media-server.md](docs/media-server.md) | The media server (site box) |

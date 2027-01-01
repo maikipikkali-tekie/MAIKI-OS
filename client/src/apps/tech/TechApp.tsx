@@ -1,12 +1,12 @@
 // Maiki Jobs: the technician's phone view. Big buttons, one job at a time, and it keeps working
 // when the signal drops (see outbox.ts).
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { AlarmClock, BatteryLow, BellRing, Building2, CheckCheck, ChevronLeft, ChevronRight, CircleCheck, CircleHelp, CircleX, CloudUpload, Flame, Hand, Inbox, KeyRound, Languages, ListChecks, LogOut, Mail, Phone, Play, ShieldCheck, Smartphone, StickyNote, UserRound, WifiOff, Wrench, Zap } from "lucide-react";
 import { errText, get, getToken, isApiError, setToken } from "../../api/client";
 import type { Me, Queue, ResolutionCode, RoomDetail, SignInResult, Ticket, TicketDetail } from "../../api/types";
 import { ChangePassword } from "../../auth/ChangePassword";
 import { LoginScreen } from "../../auth/LoginScreen";
-import { useToast } from "../../components/toast";
+import { useToast, useToastClearance } from "../../components/toast";
 import { BottomSheet } from "../../components/sheet";
 import { AsyncButton, Button, Freshness, IconTile, Input, Loading, SectionTitle, Select, SlaBar, Textarea, Timeline, slaTone, type TileTone } from "../../components/ui";
 import { InboxBell } from "../../components/inbox";
@@ -280,6 +280,8 @@ const DEVICE_TONE: Record<string, [string, typeof CircleCheck, TileTone]> = {
 function JobView({ id, me, box, version, refresh }: { id: string; me: Me; box: Outbox; version: number; refresh: () => void }) {
   const toast = useToast();
   const [sheet, setSheet] = useState<null | "note" | "resolve">(null);
+  const barRef = useRef<HTMLDivElement>(null);
+  useToastClearance(barRef);
   const r = useAsync(async () => {
     const d = await box.cached<TicketDetail>("t:" + id, "/v1/tickets/" + id);
     let room: RoomDetail | null = null;
@@ -436,7 +438,7 @@ function JobView({ id, me, box, version, refresh }: { id: string; me: Me; box: O
       {sheet === "note" && <BottomSheet id="t-note" title={tr("Add a note")} focusField onClose={() => setSheet(null)}><NoteSheet ticket={t} internalAllowed={p.internalNote} onSend={(body, internal) => doAct(tr("Note added"), `/v1/tickets/${id}/comments`, { body, internal })} onPending={() => doAct(tr("Waiting on customer"), `/v1/tickets/${id}/status`, { status: "pending_customer" })} /></BottomSheet>}
       {sheet === "resolve" && <BottomSheet id="t-fixed" title={tr("Mark as fixed")} onClose={() => setSheet(null)}><ResolveSheet onResolve={(code, note) => (code ? doAct(tr("Resolved"), `/v1/tickets/${id}/status`, { status: "resolved", resolutionCode: code, note: note || undefined }) : (toast(tr("Choose how it was fixed"), true), Promise.resolve()))} /></BottomSheet>}
       {bar.length > 0 && (
-        <div className="bar glass-strong fixed inset-x-0 bottom-0 z-20 border-t px-3 pt-2.5 pb-[calc(10px+env(safe-area-inset-bottom))] backdrop-blur">
+        <div ref={barRef} className="bar glass-strong fixed inset-x-0 bottom-0 z-20 border-t px-3 pt-2.5 pb-[calc(10px+env(safe-area-inset-bottom))] backdrop-blur">
           {box.offline && <p className="bar-offline mx-auto mb-2 flex max-w-[520px] items-center justify-center gap-1.5 text-center text-[12.5px] font-semibold text-amber-soft md:max-w-2xl lg:max-w-3xl"><WifiOff className="size-3.5 shrink-0" aria-hidden />{tr("No signal: what you tap is saved on this phone and sent later.")}</p>}
           <div className="mx-auto flex max-w-[520px] gap-2 md:max-w-2xl lg:max-w-3xl">{bar}</div>
         </div>

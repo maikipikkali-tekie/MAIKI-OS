@@ -1,6 +1,6 @@
 // Short messages at the corner of the screen ("Saved", or what went wrong), with an Undo button where an action
 // can be undone.
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode, type RefObject } from "react";
 import { CircleAlert, CircleCheck, Undo2 } from "lucide-react";
 import { cx } from "../lib/format";
 import { post, errText } from "../api/client";
@@ -32,7 +32,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastContext.Provider value={value}>
       {children}
-      <div className="pointer-events-none fixed inset-x-3 bottom-24 z-50 flex flex-col items-center gap-2 sm:inset-x-auto sm:right-5 sm:bottom-5 sm:items-end">
+      <div className="toast-stack pointer-events-none fixed inset-x-3 z-50 flex flex-col items-center gap-2 sm:inset-x-auto sm:right-5 sm:items-end">
         {items.map((t) => (
           <div
             key={t.id}
@@ -58,6 +58,25 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 }
 
 export const useToast = () => useContext(ToastContext);
+
+// Bars fixed to the bottom of the screen (the technician's action bar, the guest's tabs and basket bar) register here,
+// so toasts come up above the tallest of them instead of covering it (index.css: .toast-stack uses --toast-clear).
+const bars = new Set<HTMLElement>();
+let watcher: ResizeObserver | null = null;
+function measure() {
+  const clear = Math.max(0, ...[...bars].filter((e) => e.getClientRects().length && getComputedStyle(e).position === "fixed").map((e) => Math.ceil(innerHeight - e.getBoundingClientRect().top)));
+  if (clear > 0) document.documentElement.style.setProperty("--toast-clear", clear + "px");
+  else document.documentElement.style.removeProperty("--toast-clear");
+}
+/** Keep toasts above this bottom bar while it is on screen. */
+export function useToastClearance(ref: RefObject<HTMLElement | null>) {
+  useEffect(() => {
+    const el = ref.current; if (!el) return;
+    if (!watcher) { watcher = new ResizeObserver(measure); addEventListener("resize", measure); }
+    bars.add(el); watcher.observe(el); measure();
+    return () => { bars.delete(el); watcher?.unobserve(el); measure(); };
+  });
+}
 
 /** The server's answer to a change that can be taken back for a few seconds. */
 export interface Undoable { undo?: string }

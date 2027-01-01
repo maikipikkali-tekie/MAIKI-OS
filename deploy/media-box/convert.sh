@@ -33,6 +33,13 @@
 #    media server sends them (signed links), so the portal, the guest app and the TVs show pictures at once instead of
 #    each browser cutting its own out of the video.
 #
+# 4. Films shared between properties. The same film copied into two properties' folders is kept on the disk once: at
+#    the end of each pass, ready films of the same size are compared byte for byte (cmp), and a true copy becomes a hard
+#    link to the first one (so are their pictures). Both properties still list and play it under their own name;
+#    deleting it in one property removes only that name, and the film stays for the other. A file changed in the last
+#    10 minutes is left alone, and the swap is atomic (a film playing keeps playing). The films and the space saved
+#    are in status.json ("shared").
+#
 # By hand: docker compose run --rm converter once   (one pass, then stops)
 #          docker logs -f media-box-converter-1       (what it is doing)
 set -u
@@ -116,12 +123,12 @@ check() {
 }
 
 # ------------------------------------------------------------------ the status the portal shows
-STARTED=0; CUR=""; CUR_HOW=""; CUR_LEN=0; CUR_DONE=0; CUR_SPEED=""; STATE_NOW=idle; PASS_AT=0
+STARTED=0; CUR=""; CUR_HOW=""; CUR_LEN=0; CUR_DONE=0; CUR_SPEED=""; STATE_NOW=idle; PASS_AT=0; SHARED_FILMS=0; SHARED_BYTES=0
 write_status() {
   out="$STATE/status.json.tmp"
   {
     printf '{"version":1,"updatedAt":"%s","state":"%s","keepOriginals":%s,' "$(iso "$(now)")" "$STATE_NOW" "$([ "$KEEP" = no ] && echo false || echo true)"
-    printf '"passAt":"%s","everyMin":%s,' "$(iso "$PASS_AT")" "$EVERY_MIN"
+    printf '"passAt":"%s","everyMin":%s,"shared":{"films":%s,"savedBytes":%s},' "$(iso "$PASS_AT")" "$EVERY_MIN" "$SHARED_FILMS" "$SHARED_BYTES"
     if [ -n "$CUR" ]; then
       el=$(( $(now) - STARTED )); pct=0; eta=null
       [ "$CUR_LEN" -gt 0 ] && pct=$(( CUR_DONE * 100 / CUR_LEN ))
@@ -250,6 +257,38 @@ thumbs() {
     while IFS= read -r f; do thumb_one "$f" "$UPLOADS/.thumbs/${f#"$UPLOADS"/}.jpg"; done
 }
 
+# dedupe: a film that is a byte-for-byte copy of another ready film becomes a hard link to it (see 4. above)
+share_one() { # share_one <keep> <copy>: <copy> becomes another name for <keep>, atomically
+  k=$1; c=$2; tmp="$(dirname "$c")/.maiki-link-$(basename "$c")"
+  ln "$k" "$tmp" 2>/dev/null && mv -f "$tmp" "$c" || { rm -f "$tmp"; return 1; }
+}
+dedupe() {
+  grep "^ready$TAB" "$STATE/files" | cut -f2- | while IFS= read -r r; do
+    [ -f "$LIB/$r" ] && printf '%s\t%s\t%s\n' "$(stat -c %s "$LIB/$r")" "$(stat -c %i "$LIB/$r")" "$r"
+  done | sort -n -k1,1 -s > "$STATE/sizes"
+  last=""; : > "$STATE/keep"
+  while IFS="$TAB" read -r size ino r; do
+    [ "$size" = "$last" ] || { : > "$STATE/keep"; last=$size; }
+    c="$LIB/$r"; done_one=""
+    while IFS="$TAB" read -r kino kr; do
+      [ -n "$done_one" ] && break
+      [ "$kino" = "$ino" ] && { done_one=same; break; }
+      k="$LIB/$kr"
+      [ -n "$(find "$c" "$k" -mmin -10 2>/dev/null)" ] && continue
+      if cmp -s "$k" "$c" && share_one "$k" "$c"; then
+        log "shared: $r is the same film as $kr, kept once ($(( size / 1048576 )) MB saved)"
+        [ -f "$THUMBS/$kr.jpg" ] && mkdir -p "$(dirname "$THUMBS/$r.jpg")" && share_one "$THUMBS/$kr.jpg" "$THUMBS/$r.jpg"
+        done_one=linked
+      fi
+    done < "$STATE/keep"
+    [ -z "$done_one" ] && printf '%s\t%s\n' "$ino" "$r" >> "$STATE/keep"
+  done < "$STATE/sizes"
+  # what is shared now: every extra name of a film in the library is a film's worth of disk saved
+  set -- $(grep "^ready$TAB" "$STATE/files" | cut -f2- | while IFS= read -r r; do [ -f "$LIB/$r" ] && stat -c '%i %s' "$LIB/$r"; done |
+    sort | awk '{ n[$1]++; s[$1] = $2 } END { f = 0; b = 0; for (i in n) if (n[i] > 1) { f += n[i]; b += s[i] * (n[i] - 1) } print f, b }')
+  SHARED_FILMS=${1:-0}; SHARED_BYTES=${2:-0}
+}
+
 pass() {
   PASS_AT=$(now); STATE_NOW=checking
   find "$LIB" -mindepth 1 -name '.*' -prune -o -type f -mmin +2 -print > "$STATE/list" 2>/dev/null
@@ -265,11 +304,12 @@ pass() {
     check_new; write_status
   done < "$STATE/todo"
   thumbs
+  dedupe
   STATE_NOW=idle; write_status
 }
 
 # leftovers from a pass that was stopped half way
-find "$LIB" \( -path "$ORIG" -o -path "$QUAR" \) -prune -o -type f -name '.maiki-convert-*.mp4' -exec rm -f {} + 2>/dev/null
+find "$LIB" \( -path "$ORIG" -o -path "$QUAR" \) -prune -o -type f \( -name '.maiki-convert-*.mp4' -o -name '.maiki-link-*' \) -exec rm -f {} + 2>/dev/null
 rm -f "$STATE/progress"
 if [ "${1:-}" = once ]; then pass; exit 0; fi
 log "film converter started: every $EVERY_MIN min, originals ${KEEP}"

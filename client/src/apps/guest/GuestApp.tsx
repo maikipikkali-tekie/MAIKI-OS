@@ -5,7 +5,7 @@ import { AirVent, Bath, BedDouble, Check, Clapperboard, ChevronDown, ChevronUp, 
 import { errText, get, getToken, isApiError, post, setToken } from "../../api/client";
 import type { Facility, GuestCategory, GuestRequestKind, GuestRoomDetail, GuestStatus, GuestStay, GuestTicket, GuestTv, WatchList } from "../../api/types";
 import { Watch } from "../../components/watch";
-import { useToast } from "../../components/toast";
+import { useToast, useToastClearance } from "../../components/toast";
 import { AsyncButton, Brand, Button, Chip, FactGrid, IconTile, Input, Label, Loading, OpenBadge, SectionTitle, Textarea, hoursText, type TileTone } from "../../components/ui";
 import { ThemeButton } from "../../components/theme";
 import { OrderTab } from "./OrderTab";
@@ -56,6 +56,8 @@ export function GuestApp() {
   const end = useCallback(() => { setToken(null); removeKey(KEY); setSession(null); }, []);
   useSignedOut(end);
   useKeepAlive(!!session);
+  const tabsRef = useRef<HTMLElement>(null);
+  useToastClearance(tabsRef); // toasts come up above the phone's tab bar
   // The Order tab shows only where the property links Maiki POS and offers room orders (Phase 36)
   const ordering = useAsync(async () => session ? (await get<{ available: boolean }>("/v1/guest/menu").catch(() => ({ available: false }))).available : false, [session]);
   // The Watch tab shows only where the property lets guests watch its films and series on their phone (TV settings)
@@ -76,7 +78,7 @@ export function GuestApp() {
       </header>
       <div key={lang} className={cx("wrap mx-auto px-4 pt-3 pb-[calc(var(--guest-tabbar)+2rem)]", tab === "watch" ? "max-w-[1100px]" : "max-w-[560px]")}>
         {/* Phones: a tab bar along the bottom, in thumb reach. Wider screens: a segmented control under the header. */}
-        <nav aria-label={t("Your stay")} className="tabs guest-tabs fixed inset-x-0 bottom-0 z-40 grid border-t border-line bg-panel/95 px-1 pt-1 pb-[max(0.25rem,env(safe-area-inset-bottom))] backdrop-blur-md sm:static sm:z-auto sm:mx-auto sm:my-3 sm:max-w-[560px] sm:rounded-full sm:border sm:bg-field sm:p-1 sm:backdrop-blur-none"
+        <nav ref={tabsRef} aria-label={t("Your stay")} className="tabs guest-tabs fixed inset-x-0 bottom-0 z-40 grid border-t border-line bg-panel/95 px-1 pt-1 pb-[max(0.25rem,env(safe-area-inset-bottom))] backdrop-blur-md sm:static sm:z-auto sm:mx-auto sm:my-3 sm:max-w-[560px] sm:rounded-full sm:border sm:bg-field sm:p-1 sm:backdrop-blur-none"
           style={{ gridTemplateColumns: `repeat(${tabs.length}, minmax(0, 1fr))` }}>
           {tabs.map(([k, label]) => {
             const Icon = TAB_ICON[k];

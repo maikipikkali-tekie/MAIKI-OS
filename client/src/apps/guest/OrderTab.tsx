@@ -1,9 +1,9 @@
 // Phase 36: the guest's Order tab. The menu, prices and stock come from Maiki POS through Maiki OS (GET /v1/guest/menu);
 // an order goes to the guest's own stay only and is paid now by M-PESA into the hotel's POS till (never the room bill); Maiki POS sends it to the kitchen or bar once paid.
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Check, ChefHat, Clock, Minus, Plus, ShoppingBag, Smartphone, UtensilsCrossed } from "lucide-react";
 import { errText, get, getBlob, isApiError, post } from "../../api/client";
-import { useToast } from "../../components/toast";
+import { useToast, useToastClearance } from "../../components/toast";
 import { BottomSheet } from "../../components/sheet";
 import { AsyncButton, Chip, IconTile, Input, Label, Loading, SectionTitle, Textarea } from "../../components/ui";
 import { useAsync } from "../../hooks";
@@ -61,6 +61,8 @@ function ItemPicture({ src }: { src: string }) {
 
 export function OrderTab({ onExpired }: { onExpired: () => void }) {
   const toast = useToast();
+  const basketBar = useRef<HTMLButtonElement>(null);
+  useToastClearance(basketBar);
   const lang = useLang();
   const load = <T,>(p: string) => async () => { try { return await get<T>(p); } catch (e) { if (isApiError(e) && e.status === 401) onExpired(); throw e; } };
   const menu = useAsync(load<Menu>("/v1/guest/menu"), []);
@@ -224,7 +226,7 @@ export function OrderTab({ onExpired }: { onExpired: () => void }) {
         </>
       )}
       {basket.length > 0 && (
-        <button type="button" data-basket-bar onClick={() => document.getElementById("o-basket")?.scrollIntoView({ behavior: "smooth", block: "start" })}
+        <button ref={basketBar} type="button" data-basket-bar onClick={() => document.getElementById("o-basket")?.scrollIntoView({ behavior: "smooth", block: "start" })}
           className="fixed inset-x-3 bottom-[calc(var(--guest-tabbar,0px)+0.75rem)] z-30 mx-auto flex min-h-14 max-w-[496px] cursor-pointer items-center justify-between rounded-full bg-gold px-5 font-semibold text-ink shadow-[0_10px_30px_-10px_rgb(0_0_0/0.6)]">
           <span className="flex items-center gap-2"><ShoppingBag className="size-4" />{t("Your order")} · {basket.reduce((a, l) => a + l.qty, 0)}</span><span className="flex items-center gap-2 tabular-nums">{kes(total)}<span className="rounded-full bg-ink/15 px-2.5 py-1 text-[13px]">{t("Review")}</span></span>
         </button>

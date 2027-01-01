@@ -197,7 +197,33 @@ cat /srv/maiki/library/.convert/last-pass   # when it last looked
 ```
 
 **The relay on the app server:** after the box's relay is registered, start the app VM without `--profile relay`. Its
-test recordings are not moved.
+test recordings are not moved. (Done on the pilot VM on 1 January 2027: its relay, reporter and test recordings were
+removed; `deploy/relay/` is kept, so `--profile relay` brings it back.)
+
+### Films shared between properties
+
+The same film copied into two properties' folders is kept on the disk once. At the end of each pass the converter
+compares ready films of the same size byte for byte, and a true copy becomes a hard link to the first (its picture
+too). Each property still lists and plays it under its own name, and deleting it in one property leaves it for the
+other. Nothing needs doing: copy the film into each property's folder as before. How many films are shared and the
+space saved are in `library/.convert/status.json` (`"shared"`) and the converter's log ("shared: …"). Other
+properties' film names never reach a property's portal.
+
+### Reserving the home-network address (optional)
+
+The app never uses this address (see *Addresses that never change*), so nothing breaks if it changes. Reserving it
+keeps it predictable for anyone reaching the box on the property network, and for camera or firewall rules written
+with it. In the router's settings (usually *LAN → DHCP → Address reservation*), reserve the address it has now for its
+network card:
+
+| | Pilot media server |
+|---|---|
+| Network card (MAC) | `00:15:5d:b3:8c:37` |
+| Address to reserve | `192.168.100.21` |
+| Name | `maiki-media` |
+
+Nothing changes on the media server itself. On another site, read the two values with `ip -br link` and
+`ip -br addr` on the media server (the card with the default route, `ip route`).
 
 ## When the media server is down
 

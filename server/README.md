@@ -11,7 +11,7 @@ npm run dev        # API in demo mode with sample tickets
 npm test           # 2557 API checks on throwaway databases (SQLite)
 npm run test:pg    # the same checks on a real PostgreSQL server
 npm run test:ui    # 325 browser checks (build the client first; needs Playwright + Chromium)
-npm run test:design # 98 design checks on phone, laptop and TV sizes (same needs)
+npm run test:design # 100 design checks on phone, laptop and TV sizes (same needs)
 npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (build the client first)
 ```
 `MAIKI_DEV_LOGIN=1` lets anyone sign in with just a user ID. Demos and tests only, never on a real server.

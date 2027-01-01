@@ -25,6 +25,8 @@ export interface ActOptions {
 export interface Outbox {
   /** Actions waiting to be sent. */
   count: number;
+  /** Where each waiting action goes, oldest first (to mark the jobs that still have something to send). */
+  pending: { path: string; label: string }[];
   problem: string;
   retry: () => void;
   discard: () => void;
@@ -243,5 +245,6 @@ export function useOutbox(onFlushed: () => void, owner: string): Outbox {
 
   const flushNow = useCallback(() => flush(), [flush]); // stable, so callers can run it from an effect
   const photoBytes = items.reduce((n, a) => n + (a.photo?.size || 0), 0);
-  return { problem, retry, discard, count: items.length, offline, persistent, stored: { actions: items.length, photoBytes, ...space }, act, flush: flushNow, cached, prefetch };
+  const pending = useMemo(() => items.map((a) => ({ path: a.path, label: a.label })), [items]);
+  return { problem, retry, discard, count: items.length, pending, offline, persistent, stored: { actions: items.length, photoBytes, ...space }, act, flush: flushNow, cached, prefetch };
 }

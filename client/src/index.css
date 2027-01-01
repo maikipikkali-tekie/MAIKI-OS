@@ -421,70 +421,76 @@ html[data-motion="off"] .flow-line, html[data-motion="off"] .flow-dots { animati
 
 /* ---------------------------------------------------------------- Maiki TV player (tv.html): full screen, readable from a sofa */
 .tv-body { margin: 0; background: #000; overflow: hidden; }
-.tv-root { position: fixed; inset: 0; background: #000; color: #fff; overflow: hidden; font-family: "Inter Variable", system-ui, sans-serif; }
+/* Maiki TV (phase 5): read from across a room. Nothing smaller than 1.25vw (24 px on a 1080p screen), titles in the
+   display face, sentence case, and everything kept inside a title-safe margin (--tv-safe) so a TV that crops its
+   edges still shows it all. The remote's focus is a thick gold ring that can be seen from the bed. */
+.tv-root { --tv-safe: 3.5vw; --tv-safe-y: 2.8vw; position: fixed; inset: 0; background: #000; color: #fff; overflow: hidden; font-family: "Inter Variable", system-ui, sans-serif; }
+.tv-root :is(.tv-title, .tv-gd-h, .tv-menu-tab, .tv-film-art > span) { font-family: var(--font-display); letter-spacing: -0.01em; }
+.tv-kicker { font-family: var(--font-display); }
 .tv-root.tv-idle { cursor: none; }
 .tv-video, .tv-picture { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
 .tv-card, .tv-welcome, .tv-announce { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 4vw; }
 .tv-card { background: radial-gradient(circle at 30% 20%, #12343b, #020809 70%); }
 .tv-welcome { background: linear-gradient(160deg, rgba(4, 40, 46, .94), rgba(0, 0, 0, .92)); z-index: 20; }
 .tv-announce { background: linear-gradient(160deg, rgba(120, 24, 24, .96), rgba(20, 4, 4, .96)); z-index: 30; }
-.tv-top { position: absolute; top: 2.2vw; left: 2.6vw; right: 2.6vw; display: flex; justify-content: space-between; align-items: center; z-index: 10; pointer-events: none; }
+.tv-top { position: absolute; top: var(--tv-safe-y); left: var(--tv-safe); right: var(--tv-safe); display: flex; justify-content: space-between; align-items: center; z-index: 10; pointer-events: none; }
 .tv-chip, .tv-clock { background: rgba(0, 0, 0, .55); border-radius: .6vw; padding: .5vw 1vw; font-size: 1.5vw; }
 .tv-chip b { margin-right: .4vw; }
 :root { --tv-gold: color-mix(in srgb, var(--color-gold) 70%, #fff); }
-.tv-ad { margin-right: 1vw; padding: .1vw .6vw; border-radius: .3vw; background: var(--tv-gold); color: #1a1300; font-size: 1vw; font-weight: 700; text-transform: uppercase; letter-spacing: .1em; }
-.tv-live { margin-right: 1vw; padding: .1vw .6vw; border-radius: .3vw; background: #d8604c; color: #fff; font-size: 1vw; font-weight: 700; text-transform: uppercase; letter-spacing: .1em; }
-.tv-live[data-sim="1"] { background: rgba(216, 96, 76, .55); }
+.tv-ad { margin-right: 1vw; padding: .1vw .6vw; border-radius: .3vw; background: var(--tv-gold); color: #1a1300; font-size: 1.25vw; font-weight: 700; }
+.tv-live { margin-right: 1vw; padding: .1vw .6vw; border-radius: .3vw; background: #b8412f; color: #fff; font-size: 1.25vw; font-weight: 700; }
+.tv-live[data-sim="1"] { background: #7a3a30; }
 .tv-remote-note { position: absolute; top: 9vh; left: 50%; transform: translateX(-50%); padding: .8vw 1.6vw; border-radius: .8vw; background: rgba(0, 0, 0, .7); color: #fff; font-size: 1.5vw; font-weight: 600; }
-.tv-banner { position: absolute; left: 2.6vw; right: 2.6vw; bottom: 5.5vw; z-index: 10; max-width: 60vw; background: linear-gradient(90deg, rgba(0, 0, 0, .78), rgba(0, 0, 0, .35)); border-radius: 1vw; padding: 1.2vw 1.6vw; pointer-events: none; }
+.tv-banner { position: absolute; left: var(--tv-safe); right: var(--tv-safe); bottom: calc(3.6vw + var(--tv-safe-y)); z-index: 10; max-width: 60vw; background: linear-gradient(90deg, rgba(0, 0, 0, .78), rgba(0, 0, 0, .35)); border-radius: 1vw; padding: 1.2vw 1.6vw; pointer-events: none; }
 .tv-progress { margin-top: .6vw; height: .35vw; border-radius: 1vw; background: rgba(255, 255, 255, .2); overflow: hidden; }
 .tv-progress span { display: block; height: 100%; background: var(--tv-gold); }
 .tv-ticker { position: absolute; left: 0; right: 0; bottom: 0; z-index: 12; height: 3.6vw; background: rgba(6, 22, 26, .88); border-top: .2vw solid var(--tv-gold); overflow: hidden; display: flex; align-items: center; }
-.tv-ticker-run { display: inline-flex; gap: 6vw; white-space: nowrap; padding-left: 100%; font-size: 1.6vw; animation: tv-ticker 40s linear infinite; }
+.tv-ticker-run { display: inline-flex; gap: 6vw; white-space: nowrap; padding-left: 100%; font-size: 1.7vw; animation: tv-ticker 40s linear infinite; }
 @keyframes tv-ticker { to { transform: translateX(-100%); } }
 .tv-wifi { background: rgba(255, 255, 255, .08); border-radius: 1vw; padding: 1vw 1.6vw; }
-@media (prefers-reduced-motion: reduce) { .tv-ticker-run { animation-duration: 90s; } }
+@media (prefers-reduced-motion: reduce) { .tv-ticker-run { animation-duration: 90s; } .tv-root .tv-gd-row, .tv-root .tv-film { transition: none; } .tv-root .tv-gd-row.focus, .tv-root .tv-film.focus { transform: none; } }
+.tv-root :is(button, [role="tab"]):focus-visible { outline: .25vw solid var(--tv-gold); outline-offset: .2vw; }
 /* the TV menu (TvMenu.tsx): the guide for every channel, and films on demand. Sized in vw, read from across a room. */
-.tv-menu { position: absolute; inset: 0; z-index: 16; display: flex; flex-direction: column; padding: 2.4vw 3vw 1.6vw; color: #fff;
+.tv-menu { position: absolute; inset: 0; z-index: 16; display: flex; flex-direction: column; padding: var(--tv-safe-y) var(--tv-safe); color: #fff;
   background: linear-gradient(180deg, rgba(2, 14, 17, .97), rgba(2, 10, 12, .94) 60%, rgba(2, 10, 12, .88)); backdrop-filter: blur(6px); }
 .tv-menu-top { display: flex; align-items: center; justify-content: space-between; }
 .tv-menu-tabs { display: flex; gap: .8vw; }
-.tv-menu-tab { padding: .55vw 1.4vw; border-radius: 2vw; font-size: 1.35vw; font-weight: 600; color: rgba(255, 255, 255, .7); background: rgba(255, 255, 255, .07); cursor: pointer; }
+.tv-menu-tab { padding: .6vw 1.6vw; border-radius: 2vw; font-size: 1.5vw; font-weight: 700; color: rgba(255, 255, 255, .8); background: rgba(255, 255, 255, .07); cursor: pointer; }
 .tv-menu-tab[aria-selected="true"] { background: var(--tv-gold); color: #1a1300; }
 .tv-menu-clock { font-size: 1.6vw; font-variant-numeric: tabular-nums; color: rgba(255, 255, 255, .8); }
-.tv-menu-hint { margin-top: 1vw; font-size: 1.05vw; color: rgba(255, 255, 255, .5); }
+.tv-menu-hint { margin-top: 1vw; font-size: 1.3vw; color: rgba(255, 255, 255, .7); }
 .tv-gd { flex: 1; min-height: 0; display: grid; grid-template-columns: 1.55fr 1fr; gap: 2.4vw; margin-top: 1.6vw; }
 .tv-gd-list { list-style: none; margin: 0; padding: 0; overflow: hidden; display: flex; flex-direction: column; gap: .5vw; }
-.tv-gd-row { display: grid; grid-template-columns: 13vw 1fr 14vw; gap: 1.2vw; align-items: center; padding: .8vw 1.1vw; border-radius: .9vw; background: rgba(255, 255, 255, .045);
+.tv-gd-row { display: grid; grid-template-columns: 17vw 1fr 14vw; gap: 1.2vw; align-items: center; padding: .8vw 1.1vw; border-radius: .9vw; background: rgba(255, 255, 255, .045);
   border: .12vw solid transparent; cursor: pointer; transition: background .15s, border-color .15s, transform .15s; }
 .tv-gd-row.on { background: rgba(242, 179, 61, .1); }
-.tv-gd-row.focus { border-color: var(--tv-gold); background: rgba(255, 255, 255, .1); transform: scale(1.01); }
-.tv-gd-ch { display: flex; align-items: center; gap: .7vw; font-size: 1.3vw; min-width: 0; }
+.tv-gd-row.focus { border-color: var(--tv-gold); background: rgba(255, 255, 255, .12); outline: .25vw solid var(--tv-gold); outline-offset: .15vw; box-shadow: 0 0 2.2vw -.4vw var(--tv-gold); transform: scale(1.01); }
+.tv-gd-ch { display: flex; align-items: center; gap: .7vw; font-size: 1.4vw; min-width: 0; }
 .tv-gd-ch b { font-size: 1.7vw; color: var(--tv-gold); font-variant-numeric: tabular-nums; min-width: 2.6vw; }
 .tv-gd-ch span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tv-gd-live, .tv-film-art i { font-style: normal; padding: .1vw .45vw; border-radius: .3vw; background: #d8604c; font-size: .8vw; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; }
+.tv-gd-live, .tv-film-art i { font-style: normal; padding: .1vw .45vw; border-radius: .3vw; background: #b8412f; font-size: 1.25vw; font-weight: 700; color: #fff; }
 .tv-gd-now { min-width: 0; }
-.tv-gd-title { font-size: 1.35vw; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tv-gd-sub { font-size: 1vw; color: rgba(255, 255, 255, .55); margin-top: .2vw; }
+.tv-gd-title { font-size: 1.5vw; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tv-gd-sub { font-size: 1.25vw; color: rgba(255, 255, 255, .7); margin-top: .2vw; }
 .tv-gd-bar { margin-top: .4vw; height: .3vw; border-radius: 1vw; background: rgba(255, 255, 255, .16); overflow: hidden; }
 .tv-gd-bar span { display: block; height: 100%; background: var(--tv-gold); }
-.tv-gd-next { font-size: 1.1vw; color: rgba(255, 255, 255, .65); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tv-gd-next { font-size: 1.3vw; color: rgba(255, 255, 255, .75); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tv-gd-next b { color: rgba(255, 255, 255, .9); font-variant-numeric: tabular-nums; margin-right: .3vw; }
 .tv-gd-detail { padding: 1.6vw 1.8vw; border-radius: 1.2vw; background: rgba(255, 255, 255, .05); border: .1vw solid rgba(255, 255, 255, .08); overflow: hidden; }
-.tv-gd-kicker { font-size: .95vw; font-weight: 700; letter-spacing: .16em; text-transform: uppercase; color: var(--tv-gold); }
-.tv-gd-h { margin-top: .6vw; font-size: 2.3vw; line-height: 1.12; font-weight: 700; }
-.tv-gd-meta { margin-top: .5vw; font-size: 1.1vw; color: rgba(255, 255, 255, .65); }
-.tv-gd-desc { margin-top: .9vw; font-size: 1.25vw; line-height: 1.45; color: rgba(255, 255, 255, .85); display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; }
+.tv-gd-kicker { font-family: var(--font-display); font-size: 1.3vw; font-weight: 700; color: var(--tv-gold); }
+.tv-gd-h { margin-top: .6vw; font-size: 2.5vw; line-height: 1.12; font-weight: 700; }
+.tv-gd-meta { margin-top: .5vw; font-size: 1.3vw; color: rgba(255, 255, 255, .75); }
+.tv-gd-desc { margin-top: .9vw; font-size: 1.4vw; line-height: 1.45; color: rgba(255, 255, 255, .85); display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; }
 .tv-gd-later { margin-top: 1.4vw; }
-.tv-gd-later ol { list-style: none; margin: .5vw 0 0; padding: 0; display: grid; gap: .35vw; font-size: 1.15vw; color: rgba(255, 255, 255, .8); }
+.tv-gd-later ol { list-style: none; margin: .5vw 0 0; padding: 0; display: grid; gap: .35vw; font-size: 1.3vw; color: rgba(255, 255, 255, .85); }
 .tv-gd-later b { display: inline-block; width: 4.6vw; color: var(--tv-gold); font-variant-numeric: tabular-nums; }
-.tv-gd-later i { font-style: normal; color: rgba(255, 255, 255, .45); }
-.tv-gd-ok { margin-top: 1.4vw; display: inline-block; padding: .4vw 1vw; border-radius: .5vw; background: var(--tv-gold); color: #1a1300; font-size: 1.05vw; font-weight: 700; }
-.tv-gd-empty { padding: 2vw; font-size: 1.3vw; color: rgba(255, 255, 255, .6); }
+.tv-gd-later i { font-style: normal; color: rgba(255, 255, 255, .6); }
+.tv-gd-ok { margin-top: 1.4vw; display: inline-block; padding: .4vw 1vw; border-radius: .5vw; background: var(--tv-gold); color: #1a1300; font-size: 1.3vw; font-weight: 700; }
+.tv-gd-empty { padding: 2vw; font-size: 1.5vw; color: rgba(255, 255, 255, .7); }
 .tv-films { flex: 1; min-height: 0; display: flex; flex-direction: column; margin-top: 1.6vw; }
-.tv-films-grid { flex: 1; min-height: 0; overflow: hidden; display: grid; grid-template-columns: repeat(5, 1fr); grid-auto-rows: min-content; gap: 1.4vw; padding: .4vw; }
+.tv-films-grid { flex: 1; min-height: 0; overflow: hidden; display: grid; grid-template-columns: repeat(4, 1fr); grid-auto-rows: min-content; gap: 1.8vw; padding: .8vw; }
 .tv-film { text-align: left; color: #fff; background: none; border: 0; padding: 0; cursor: pointer; transition: transform .15s; }
-.tv-film-art { position: relative; aspect-ratio: 16 / 9; border-radius: .9vw; display: flex; align-items: flex-end; padding: .8vw; font-size: 1.25vw; font-weight: 700; line-height: 1.15;
+.tv-film-art { position: relative; aspect-ratio: 16 / 9; border-radius: .9vw; display: flex; align-items: flex-end; padding: 1vw; font-size: 1.5vw; font-weight: 700; line-height: 1.15;
   border: .15vw solid transparent; box-shadow: 0 1vw 2vw -1vw rgba(0, 0, 0, .8); overflow: hidden; }
 .tv-film-art i { position: absolute; top: .6vw; right: .6vw; background: rgba(0, 0, 0, .55); }
 /* the media server's picture of the film, under the title (which gets a shade so it stays readable) */
@@ -493,9 +499,9 @@ html[data-motion="off"] .flow-line, html[data-motion="off"] .flow-dots { animati
 .tv-film-art:has(.tv-film-thumb:not([hidden]))::after { content: ""; position: absolute; inset: 0; border-radius: inherit; background: linear-gradient(to top, rgb(0 0 0 / .65), transparent 55%); }
 .tv-film-art > span, .tv-film-art > i { z-index: 1; }
 .tv-film.focus { transform: scale(1.05); }
-.tv-film.focus .tv-film-art { border-color: var(--tv-gold); }
-.tv-film-title { margin-top: .5vw; font-size: 1.1vw; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tv-film-meta { font-size: .95vw; color: rgba(255, 255, 255, .6); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tv-film.focus .tv-film-art { border-color: var(--tv-gold); outline: .3vw solid var(--tv-gold); outline-offset: .2vw; box-shadow: 0 0 2.4vw -.4vw var(--tv-gold); }
+.tv-film-title { margin-top: .6vw; font-size: 1.4vw; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tv-film-meta { font-size: 1.25vw; color: rgba(255, 255, 255, .75); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tv-films-detail { margin-top: 1.2vw; padding: 1.2vw 1.6vw; border-radius: 1vw; background: rgba(255, 255, 255, .05); min-height: 9vw; }
 .tv-films-detail .tv-gd-desc { -webkit-line-clamp: 2; }
 .tv-film-bar { max-width: 70vw; }
@@ -864,9 +870,19 @@ html[data-motion="off"] .fx .btn:hover::before { translate: -130% 0; transition:
 .guest-app :is(button, select, [role="button"], input:not([type="checkbox"], [type="radio"], [type="range"])) { min-height: 48px; }
 .guest-app .sheet:not(.choice-sheet) h3 { font-family: var(--font-display); font-size: 1.0625rem; font-weight: 700; color: var(--color-fg); letter-spacing: -0.01em; }
 .guest-app .sheet { padding: 1.125rem; }
-.choice-sheet { animation: sheet-up .24s var(--ease-out) both; }
-.choice-backdrop { animation: fade-in .2s ease-out both; }
+.bottom-sheet { animation: sheet-up .24s var(--ease-out) both; }
+.sheet-backdrop { animation: fade-in .2s ease-out both; }
 @keyframes sheet-up { from { transform: translateY(24px); opacity: .4; } }
 @keyframes fade-in { from { opacity: 0; } }
-@media (prefers-reduced-motion: reduce) { .choice-sheet, .choice-backdrop { animation: none; } }
-html[data-motion="off"] .choice-sheet, html[data-motion="off"] .choice-backdrop { animation: none; }
+@media (prefers-reduced-motion: reduce) { .bottom-sheet, .sheet-backdrop { animation: none; } }
+html[data-motion="off"] .bottom-sheet, html[data-motion="off"] .sheet-backdrop { animation: none; }
+
+/* ---- the technician app (phase 4): gloves and one hand ----
+   Every control in the page is at least 48 px tall; the header's small round buttons get a 44 px target. The job
+   sheets (note, fixed) come up from the bottom and the action bar stays in thumb reach (BottomSheet, size "bar").
+   Unlayered on purpose, like the guest block: it wins over the utilities inside the technician app only. */
+.tech-app .wrap :is(button, select, summary, [role="button"], input:not([type="checkbox"], [type="radio"], [type="range"])),
+.tech-app .bottom-sheet :is(button, select, input:not([type="checkbox"], [type="radio"], [type="range"])) { min-height: 48px; }
+.tech-app header :is(button, a) { min-height: 44px; min-width: 44px; }
+.tech-app input[type="checkbox"] { width: 22px; height: 22px; }
+.tech-app .job-sheet .big, .tech-app .acct-name { letter-spacing: -0.01em; }

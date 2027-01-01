@@ -63,7 +63,7 @@ The terminal prints the links and a guest room code.
 | Routine jobs | **Prices & setup → Routine maintenance** (Platform Admin): "Service the pool pump every 30 days". A ticket is raised by itself when it's due. |
 | Kiswahili | **SW** at the top of the technician app and the guest page, or **My account → Language**: the technician app, the Cleaning page and the guest page switch to Swahili (a first translation: please have a native speaker check it). |
 | Phone alerts | **My account → Allow phone alerts** (or the card under the technician's jobs): new jobs and messages arrive on the phone even when Maiki is closed. Needs HTTPS or localhost; on iPhone, add Maiki to the Home Screen first. |
-| http://localhost:5173/tech | Click **Joel (Technician)**. Open a job: one-tap updates (**On my way**, **Arrived**, **Waiting for parts**…), **Send a photo** (camera or gallery, preview and caption, like WhatsApp), **Put room under maintenance** / **End maintenance**, add a note, mark it fixed. Works with no signal: it sends when the signal returns. |
+| http://localhost:5173/tech | Click **Joel (Technician)**. Open a job: one-tap updates (**On my way**, **Arrived**, **Waiting for parts**…), **Send a photo** (camera or gallery, preview and caption, like WhatsApp), **Put room under maintenance** / **End maintenance**, add a note, mark it fixed (both open as a sheet from the bottom). The next step is the one filled button in the bar along the bottom. Works with no signal: the bar at the top says **Offline · 1 waiting to send**, and the job and its card show what is still on the phone until the signal returns. |
 | http://localhost:5173/guest?r=204 | Type the room code from the terminal, see the room as a guest, report a problem (add a photo with the camera button), then find it in the staff queue. On a phone the tabs sit along the bottom, in thumb reach; every control is at least 48 px tall. **Order** (where Maiki POS is linked): a dish's choices open as a sheet from the bottom, the basket bar stays above the tabs, and paying by M-PESA shows its three steps (number, PIN on your phone, paid). |
 | **Brian (Front Desk)** | See what front desk can and can't do. |
 | **Grace (Housekeeping)** | Rooms only: mark rooms clean when they are ready. |
@@ -125,6 +125,16 @@ fonts). The sidebar is grouped: **Operations**, **Property systems**, **Insight*
 at least 44 px tall, and every text colour reads at 4.5:1 or better in both themes. Labels are in sentence case (no
 spaced capitals), a card inside a card is flat (no second shadow), and big figures use the display face
 (`npm run test:design` checks all of this).
+
+**The technician app** is made for one hand and gloves: every control is at least 48 px tall (the header's round
+buttons 44 px), each job card is one big target, and a job's actions sit in a bar along the bottom with the next step
+as the only filled button. Notes and "fixed" open as sheets from the bottom (the shared `BottomSheet` in
+`client/src/components/sheet.tsx`, also used by the guest's dish choices). On phones under 380 px wide the language and
+theme buttons move out of the header; they are in **My account → Language and look**.
+
+**Maiki TV** is read from across a room: no text smaller than 24 px on a 1080p screen (1.25vw), titles in the display
+face, sentence case, a thick gold ring where the remote is, and everything inside a title-safe margin
+(`--tv-safe`, 3.5% of the width) so a TV that crops its edges still shows it all. Films on demand show four a row.
 
 **The water.** A slow wave surface across the top and soft moving light behind the pages. The guest's screens also have
 light rays and a few bubbles; the staff portal and the technician app stay calm. The water pauses while the tab is hidden and

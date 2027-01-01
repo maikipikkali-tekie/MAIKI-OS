@@ -303,6 +303,113 @@ function fakeMp4(seconds) {
     T("Esc closes the player", (await gw.locator(".watch-player").count()) === 0);
     T("no sideways scrolling on the Watch tab", await gw.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await gw.close();
+
+    // ================= phase 4: the technician app on a phone (360 px), one hand, gloves, a basement with no signal
+    const lead = await tok("u_l1_lead"), techT = await tok("u_technician");
+    const made = await call("POST", P + "/tickets", { title: "Wi-Fi down in room 204", category: "network", roomNumber: "204", priority: "P3" }, front);
+    const job = made.j.ticket || made.j;
+    T("(setup) a job is reported for room 204", (made.s === 200 || made.s === 201) && !!job.id, JSON.stringify(made.j).slice(0, 200));
+    const sent = await call("POST", `/v1/tickets/${job.id}/dispatch`, { technicianId: "u_technician", note: "Design check" }, lead);
+    T("(setup) a job is sent to the technician", sent.s === 200 || sent.s === 201, JSON.stringify(sent.j).slice(0, 160));
+    const tctx = await browser.newContext({ viewport: { width: 360, height: 780 }, hasTouch: true, isMobile: true });
+    const tp = await tctx.newPage();
+    await tp.goto(BASE + "/tech"); await tp.evaluate((t) => sessionStorage.setItem("maiki.token", t), techT); await tp.reload();
+    await tp.waitForSelector(`.job[data-ticket='${job.id}']`, { timeout: 20000 });
+    const noScroll = () => tp.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.body.scrollWidth <= innerWidth + 1);
+    const clipped = "(e) => { for (let p = e.parentElement; p && p !== document.body; p = p.parentElement) if (getComputedStyle(p).overflowX !== 'visible') return true; return false; }";
+    const sticksOut = () => tp.evaluate((clipped) => { const inClip = eval(clipped); return [...document.querySelectorAll("body *")].filter((e) => e.getBoundingClientRect().right > innerWidth + 1 && e.getBoundingClientRect().width > 0 && !inClip(e))
+      .slice(0, 4).map((e) => `${e.tagName.toLowerCase()}.${String(e.getAttribute("class") || "").split(" ").slice(0, 3).join(".")} ${Math.round(e.getBoundingClientRect().right)}`).join(" ; "); }, clipped);
+    const small = (sel, min) => tp.locator(sel).evaluateAll((els, min) => els.filter((e) => e.offsetParent !== null || getComputedStyle(e).position === "fixed")
+      .map((e) => { const r = e.getBoundingClientRect(); return { t: (e.getAttribute("aria-label") || e.textContent || e.tagName).trim().slice(0, 24), h: Math.round(r.height), w: Math.round(r.width) }; })
+      .filter((x) => x.h > 0 && (x.h < min || x.w < min)), min);
+    const jc = await tp.evaluate((id) => { const c = document.querySelector(`.job[data-ticket='${id}']`), b = c.querySelector(".room-box b"); return { h: Math.round(c.getBoundingClientRect().height), face: getComputedStyle(b).fontFamily }; }, job.id);
+    T("a job card is a big target, at least 88 px tall", jc.h >= 88, JSON.stringify(jc));
+    T("...with the room number in the display face", /Plus Jakarta Sans/.test(jc.face), jc.face);
+    T("every control on the job list is at least 48 px", (await small(".wrap :is(button, a.btn, select)", 48)).length === 0, JSON.stringify(await small(".wrap :is(button, a.btn, select)", 48)));
+    T("the header's buttons are at least 44 px", (await small("header :is(button, a)", 44)).length === 0, JSON.stringify(await small("header :is(button, a)", 44)));
+    T("the job tabs are real tabs, one of them selected", (await tp.locator(".tabs [role=tab]").count()) === 2 && (await tp.locator(".tabs [role=tab][aria-selected=true]").count()) === 1);
+    T("no sideways scrolling on the job list at 360 px", await noScroll(), await sticksOut());
+    await tp.click(`.job[data-ticket='${job.id}']`); await tp.waitForSelector(".job-sheet");
+    const tbar = await tp.evaluate(() => { const b = document.querySelector(".bar"), r = b.getBoundingClientRect(); return { pos: getComputedStyle(b).position, gap: Math.round(innerHeight - r.bottom),
+      btns: [...b.querySelectorAll("button")].map((x) => ({ t: x.textContent.trim(), h: Math.round(x.getBoundingClientRect().height), main: x.dataset.main === "1" })) }; });
+    T("the job's actions sit in a bar along the bottom, in thumb reach", tbar.pos === "fixed" && tbar.gap === 0, JSON.stringify(tbar));
+    T("...every action at least 56 px tall", tbar.btns.length >= 3 && tbar.btns.every((x) => x.h >= 56), JSON.stringify(tbar.btns));
+    T("...and the next step is the one filled button", tbar.btns.filter((x) => x.main).length === 1 && /Start work|Take job/.test(tbar.btns.find((x) => x.main).t), JSON.stringify(tbar.btns));
+    T("the job title uses the display face", /Plus Jakarta Sans/.test(await tp.evaluate(() => getComputedStyle(document.querySelector(".job-sheet .big")).fontFamily)));
+    T("every control on the job is at least 48 px", (await small(".wrap :is(button, select, summary)", 48)).length === 0, JSON.stringify(await small(".wrap :is(button, select, summary)", 48)));
+    T("no sideways scrolling on the job at 360 px", await noScroll(), await sticksOut());
+    await tp.click("[data-act=note]"); await tp.waitForSelector("#t-note"); await tp.waitForTimeout(400);
+    const ns = await tp.evaluate(() => { const s = document.getElementById("t-note"), r = s.getBoundingClientRect(); return { role: s.getAttribute("role"), gap: Math.round(innerHeight - r.bottom), focus: document.activeElement && document.activeElement.tagName }; });
+    T("a note opens as a sheet from the bottom (a dialog), ready to type", ns.role === "dialog" && Math.abs(ns.gap) <= 1 && ns.focus === "TEXTAREA", JSON.stringify(ns));
+    T("...with its buttons at least 48 px", (await small("#t-note button", 48)).length === 0, JSON.stringify(await small("#t-note button", 48)));
+    await tp.keyboard.press("Escape");
+    T("Esc closes the note and the focus goes back to the Note button", (await tp.locator("#t-note").count()) === 0 && await tp.evaluate(() => document.activeElement && document.activeElement.dataset.act === "note"));
+    await tp.click("[data-act=fixed]"); await tp.waitForSelector("#t-fixed");
+    T("Fixed opens its own sheet with how it was fixed", (await tp.locator("#t-fixed select:has(option[value=fixed])").count()) === 1 && (await tp.locator("#t-fixed button:has-text('Confirm fixed')").count()) === 1);
+    await tp.mouse.click(180, 40); await tp.waitForSelector("#t-fixed", { state: "detached" });
+    T("a tap outside the sheet closes it", (await tp.locator("#t-fixed").count()) === 0);
+    // no signal: the tap is kept, and the phone says so where the thumb is, on the job and on its card
+    await tctx.setOffline(true);
+    await tp.click("[data-act=start]"); await tp.waitForSelector("#offbar[data-state=offline]:not(.hide)");
+    T("with no signal the status bar says so, for screen readers too", (await tp.getAttribute("#offbar", "role")) === "status" && /Offline · 1 waiting to send/.test(await tp.locator("#offbar").innerText()), await tp.locator("#offbar").innerText());
+    T("...the action bar says taps are kept and sent later", await tp.locator(".bar-offline").isVisible());
+    T("...and the job shows its update waiting on the phone", (await tp.locator(".job-sheet .job-waiting[data-waiting='1']").count()) === 1);
+    await tp.click("header a:has-text('Jobs')"); await tp.waitForSelector(`.job[data-ticket='${job.id}']`);
+    T("the job's card shows it too", (await tp.locator(`.job[data-ticket='${job.id}'] .job-waiting`).count()) === 1);
+    await tctx.setOffline(false); await tp.evaluate(() => window.dispatchEvent(new Event("online")));
+    await tp.waitForSelector("#offbar.hide", { state: "attached", timeout: 15000 });
+    await tp.waitForFunction((id) => !document.querySelector(`.job[data-ticket='${id}'] .job-waiting`), job.id, { timeout: 15000 });
+    T("back online it is sent, and the marks go away", (await call("GET", `/v1/tickets/${job.id}`, null, lead)).j.ticket.status === "in_progress");
+    await tp.click(".account-link"); await tp.waitForSelector(".account-page .acct-name");
+    T("no sideways scrolling on My account at 360 px", await noScroll(), await sticksOut());
+    T("every control on My account is at least 48 px", (await small(".wrap :is(button, select, summary)", 48)).length === 0, JSON.stringify(await small(".wrap :is(button, select, summary)", 48)));
+    await tctx.close();
+
+    // ================= phase 5: Maiki TV at 1080p, read from across the room with a remote
+    const tvc = await browser.newContext({ viewport: { width: 1920, height: 1080 } });
+    const tv = await tvc.newPage();
+    const tvText = () => tv.evaluate(() => {
+      const els = [...document.querySelectorAll(".tv-root *")].filter((e) => [...e.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim()) && e.getClientRects().length && getComputedStyle(e).visibility !== "hidden");
+      return {
+        small: els.filter((e) => parseFloat(getComputedStyle(e).fontSize) < 24).map((e) => `${String(e.getAttribute("class") || e.tagName).slice(0, 30)} ${getComputedStyle(e).fontSize} "${e.textContent.trim().slice(0, 20)}"`),
+        caps: els.filter((e) => getComputedStyle(e).textTransform === "uppercase" || /\b(CHANNEL|ANNOUNCEMENT|MAIKI TV|LIVE)\b/.test([...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join(""))).map((e) => `"${e.textContent.trim().slice(0, 24)}"`),
+      };
+    });
+    await tv.goto(BASE + "/tv"); await tv.waitForSelector(".tv-code[data-code]:not([data-code=''])", { timeout: 20000 });
+    const pairText = await tvText();
+    T("the TV's pairing screen is in sentence case, text 24 px or more at 1080p", pairText.caps.length === 0 && pairText.small.length === 0, JSON.stringify(pairText));
+    T("...with its title in the display face", /Plus Jakarta Sans/.test(await tv.evaluate(() => getComputedStyle(document.querySelector(".tv-root h1")).fontFamily)));
+    const chans = (await call("GET", P + "/media", null, admin)).j.channels || [];
+    const tvPaired = await call("POST", P + "/media/screens", { code: await tv.getAttribute(".tv-code", "data-code"), name: "Design room TV", place: "room", roomId: "room_prop_kilimani_109", channelId: chans[0] && chans[0].id }, admin);
+    T("(setup) room 109's TV is paired (a room TV can change channel)", tvPaired.s === 201 && chans.length >= 2, `${tvPaired.s} ${chans.length}`);
+    await tv.waitForSelector(".tv-root[data-channel]:not([data-channel=''])", { timeout: 20000 });
+    await tv.waitForSelector(".tv-top .tv-chip b", { timeout: 15000 });
+    const playText = await tvText();
+    T("while playing, every line on screen is 24 px or more and none in capitals", playText.caps.length === 0 && playText.small.length === 0, JSON.stringify(playText));
+    const safe = () => tv.evaluate((sel) => [...document.querySelectorAll(sel)].filter((e) => e.getClientRects().length).map((e) => { const r = e.getBoundingClientRect(); return { sel: e.className.split(" ")[0], l: Math.round(r.left), r: Math.round(innerWidth - r.right), t: Math.round(r.top) }; })
+      .filter((x) => x.l < innerWidth * 0.035 - 1 || x.r < innerWidth * 0.035 - 1 || x.t < innerWidth * 0.028 - 1), ".tv-top, .tv-banner, .tv-menu-top, .tv-menu-hint, .tv-gd, .tv-films");
+    T("the channel, clock and programme banner keep inside the title-safe margin", (await safe()).length === 0, JSON.stringify(await safe()));
+    await tv.keyboard.press("g"); await tv.waitForSelector(".tv-menu[data-tab=guide] .tv-gd-row.focus", { timeout: 15000 });
+    await tv.waitForTimeout(300);
+    const tvRing = await tv.evaluate(() => { const s = getComputedStyle(document.querySelector(".tv-gd-row.focus")); return { w: parseFloat(s.outlineWidth), style: s.outlineStyle, color: s.outlineColor }; });
+    T("the remote's place in the guide is a thick ring, seen from across the room", tvRing.style === "solid" && tvRing.w >= 4, JSON.stringify(tvRing));
+    const gAt = await tv.evaluate(() => ({ row: Number(document.querySelector(".tv-gd-row.focus").dataset.row), rows: document.querySelectorAll(".tv-gd-row").length }));
+    const down = gAt.row < gAt.rows - 1; // on the last channel ▼ has nowhere to go: ▲ then
+    await tv.keyboard.press(down ? "ArrowDown" : "ArrowUp"); await tv.waitForTimeout(200);
+    T("▲ ▼ on the remote move the ring from channel to channel", (await tv.evaluate(() => document.querySelector(".tv-gd-row.focus").dataset.row)) === String(gAt.row + (down ? 1 : -1)), JSON.stringify(gAt));
+    const guideText = await tvText();
+    T("the guide's text is 24 px or more, in sentence case", guideText.caps.length === 0 && guideText.small.length === 0, JSON.stringify(guideText));
+    T("the guide keeps inside the title-safe margin", (await safe()).length === 0, JSON.stringify(await safe()));
+    T("programme titles use the display face", /Plus Jakarta Sans/.test(await tv.evaluate(() => getComputedStyle(document.querySelector(".tv-gd-h") || document.querySelector(".tv-menu-tab")).fontFamily)));
+    await tvc.close();
+    const still2 = await browser.newContext({ viewport: { width: 1920, height: 1080 }, reducedMotion: "reduce" });
+    const tv2 = await still2.newPage();
+    await tv2.goto(BASE + "/tv"); await tv2.waitForSelector(".tv-code[data-code]:not([data-code=''])", { timeout: 20000 });
+    await call("POST", P + "/media/screens", { code: await tv2.getAttribute(".tv-code", "data-code"), name: "Design calm TV", place: "lobby", channelId: chans[0] && chans[0].id }, admin);
+    await tv2.waitForSelector(".tv-root[data-channel]:not([data-channel=''])", { timeout: 20000 });
+    await tv2.keyboard.press("g"); await tv2.waitForSelector(".tv-gd-row.focus", { timeout: 15000 });
+    T("with reduced motion asked for, the ring does not grow the row", await tv2.evaluate(() => getComputedStyle(document.querySelector(".tv-gd-row.focus")).transform === "none"));
+    await still2.close();
   } catch (e) {
     T("the design checks ran to the end", false, e.stack);
   } finally {

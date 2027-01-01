@@ -1,12 +1,13 @@
 // Maiki Jobs: the technician's phone view. Big buttons, one job at a time, and it keeps working
 // when the signal drops (see outbox.ts).
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { AlarmClock, BatteryLow, BellRing, Building2, CheckCheck, ChevronLeft, ChevronRight, CircleCheck, CircleHelp, CircleX, CloudUpload, Flame, Hand, Inbox, KeyRound, Languages, ListChecks, LogOut, Mail, Phone, Play, ShieldCheck, Smartphone, StickyNote, UserRound, WifiOff, Wrench, Zap } from "lucide-react";
 import { errText, get, getToken, isApiError, setToken } from "../../api/client";
 import type { Me, Queue, ResolutionCode, RoomDetail, SignInResult, Ticket, TicketDetail } from "../../api/types";
 import { ChangePassword } from "../../auth/ChangePassword";
 import { LoginScreen } from "../../auth/LoginScreen";
 import { useToast } from "../../components/toast";
+import { BottomSheet } from "../../components/sheet";
 import { AsyncButton, Button, Freshness, IconTile, Input, Loading, SectionTitle, Select, SlaBar, Textarea, Timeline, slaTone, type TileTone } from "../../components/ui";
 import { InboxBell } from "../../components/inbox";
 import { LiveAlerts } from "../../components/livealerts";
@@ -73,7 +74,7 @@ export function TechApp() {
   else if (screen.k === "login") content = <LoginScreen onSignedIn={(r: SignInResult) => (r.mustChangePassword ? setScreen({ k: "password", forced: true }) : void start())} />;
   else if (screen.k === "password") content = <ChangePassword forced={screen.forced} onDone={() => void start()} />;
   else content = <Jobs key={lang} me={screen.me} onChangePassword={() => setScreen({ k: "password", forced: false })} />;
-  return <div className="fx"><Underwater />{content}<StepUpDialog /></div>;
+  return <div className="fx tech-app"><Underwater />{content}<StepUpDialog /></div>;
 }
 
 function Jobs({ me, onChangePassword }: { me: Me; onChangePassword: () => void }) {
@@ -92,14 +93,18 @@ function Jobs({ me, onChangePassword }: { me: Me; onChangePassword: () => void }
     <div className="relative z-10 min-h-screen pt-10">
       <LiveAlerts mode="tech" />
       <SurfaceWaves height={40} />
-      <div id="offbar" className={cx("offline flex items-center justify-center gap-2 bg-amber px-3 py-1.5 text-center text-[13px] font-semibold text-[#201305]", !(box.offline || waiting) && "hide")}>
-        {box.offline && <IconTile icon={WifiOff} tone="current" size="sm" />}
+      {/* What the phone is doing with the work: no signal (amber), or sending what it kept (teal). Hidden when all is sent. */}
+      <div id="offbar" role="status" aria-live="polite" data-state={box.offline ? "offline" : waiting ? "sending" : "sent"}
+        className={cx("offline flex min-h-11 items-center justify-center gap-2 px-3 py-2 text-center text-[13.5px] font-semibold", box.offline ? "bg-amber text-[#201305]" : "bg-primary text-white", !(box.offline || waiting) && "hide")}>
+        {box.offline ? <WifiOff className="size-4 shrink-0" aria-hidden /> : <CloudUpload className="size-4 shrink-0 animate-pulse motion-reduce:animate-none" aria-hidden />}
         {box.offline ? tr("Offline · {n} waiting to send", { n: waiting }) : tr("{n} waiting to send", { n: waiting })}
       </div>
-      {box.problem && <div role="alert" className="m-3 rounded-xl bg-panel p-4">
-        <p>{box.problem}</p>
-        <button className="mr-4 underline" onClick={box.retry}>Retry</button>
-        <button className="underline" onClick={box.discard}>Discard action</button>
+      {box.problem && <div role="alert" className="problem m-3 rounded-2xl border border-red/30 bg-panel p-4">
+        <p className="font-medium">{box.problem}</p>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <Button onClick={box.retry}>{tr("Retry")}</Button>
+          <Button variant="ghost" onClick={box.discard}>Discard action</Button>
+        </div>
       </div>}
       {account ? <AccountView me={me} box={box} version={version} onChangePassword={onChangePassword} />
         : m ? <JobView key={m[1]} id={m[1]} me={me} box={box} version={version} refresh={refresh} /> : <JobList me={me} box={box} version={version} tab={tab} setTab={setTab} />}
@@ -111,8 +116,8 @@ function Header({ left: l, right, me }: { left: ReactNode; right?: ReactNode; me
   return (
     <header className="glass-strong sticky top-10 z-20 flex items-center justify-between gap-3 border-b px-4 py-3">
       {l}
-      <span className="flex items-center gap-2.5 text-[13px] text-mute"><ClockLine seconds={false} className={cx("hidden text-fg/80", right ? "sm:inline" : "min-[400px]:inline")} />{right}<InboxBell ticketHref={(id) => "#/job/" + id} label={false} className="p-1.5" /><LangButton className="px-1.5" /><ThemeButton className="size-8" />
-        <a href="#/account" className="account-link rounded-full no-underline" aria-label={tr("My account")} title={tr("My account")}><Initials name={me.name} /></a>
+      <span className="flex items-center gap-2.5 text-[13px] text-mute"><ClockLine seconds={false} className={cx("hidden text-fg/80", right ? "sm:inline" : "min-[400px]:inline")} />{right}<InboxBell ticketHref={(id) => "#/job/" + id} label={false} className="p-1.5" /><LangButton className="px-1.5 max-[379px]:hidden" /><ThemeButton className="size-8 max-[379px]:hidden" />
+        <a href="#/account" className="account-link grid place-items-center rounded-full no-underline" aria-label={tr("My account")} title={tr("My account")}><Initials name={me.name} /></a>
       </span>
     </header>
   );
@@ -148,14 +153,16 @@ function JobList({ me, box, version, tab, setTab }: { me: Me; box: Outbox; versi
   }, [q.data, tab, prefetch, box.offline]);
   return (
     <>
-      <Header left={<b className="flex items-center gap-2 text-[17px]"><span className="grid size-7 place-items-center rounded-md bg-gold text-xs font-black text-ink">M</span>Maiki Jobs</b>} right={me.name.split(" ")[0]} me={me} />
+      <Header left={<b className="flex items-center gap-2 font-display text-[17px]"><span className="grid size-7 place-items-center rounded-md bg-gold text-xs font-black text-ink">M</span>Maiki Jobs</b>} right={<span className="hidden min-[420px]:inline">{me.name.split(" ")[0]}</span>} me={me} />
       <Wrap wide>
-        <div className="tabs my-2 grid grid-cols-2 gap-1 rounded-full border border-edge/10 bg-abyss/40 p-1">
+        <div className="tabs my-2 grid grid-cols-2 gap-1 rounded-full border border-edge/10 bg-abyss/40 p-1" role="tablist" aria-label={t("Jobs")}>
           {([["mine", "My jobs"], ["team", "Waiting for someone"]] as const).map(([k, label]) => (
             <button
               key={k}
+              role="tab"
+              aria-selected={tab === k}
               onClick={() => setTab(k)}
-              className={cx("cursor-pointer rounded-full px-3 py-2.5 text-sm transition", tab === k ? "on bg-gold font-semibold text-ink" : "text-fg")}
+              className={cx("min-h-12 cursor-pointer rounded-full px-3 py-2.5 text-sm transition", tab === k ? "on bg-gold font-semibold text-ink" : "text-fg")}
             >
               {t(label)}
             </button>
@@ -164,7 +171,7 @@ function JobList({ me, box, version, tab, setTab }: { me: Me; box: Outbox; versi
         <div className="mb-1 flex justify-end"><Freshness at={q.updatedAt} loading={q.loading} onRefresh={q.reload} /></div>
         {!q.data && q.loading && <Loading />}
         {!q.data && q.error != null && <ErrorSheet text={offlineText(q.error)} />}
-        {q.data && (tickets.length ? <JobGroups tickets={tickets} /> : (
+        {q.data && (tickets.length ? <JobGroups tickets={tickets} pending={box.pending} /> : (
           <div className="mt-12 flex flex-col items-center gap-3 text-center text-mute">
             <IconTile icon={Inbox} tone="teal" size="lg" />
             {tab === "mine" ? t("No jobs for you right now.") : t("Nothing waiting.")}
@@ -186,7 +193,7 @@ function JobList({ me, box, version, tab, setTab }: { me: Me; box: Outbox; versi
 }
 
 /** Jobs grouped by priority (most urgent first), each group sorted by its fix deadline. */
-function JobGroups({ tickets: all }: { tickets: Ticket[] }) {
+function JobGroups({ tickets: all, pending }: { tickets: Ticket[]; pending: Outbox["pending"] }) {
   // Sent to more than one property today: pick one to see only its jobs (or all of them).
   const places = [...new Map(all.map((t) => [t.propertyId, t.propertyName || tr("Property")])).entries()];
   const [place, setPlace] = useState("");
@@ -197,7 +204,7 @@ function JobGroups({ tickets: all }: { tickets: Ticket[] }) {
         <div className="job-places mt-3 flex flex-wrap gap-2" role="group" aria-label="Jobs by property">
           {[["", t("All places")] as [string, string], ...places].map(([id, name]) => (
             <button key={id || "all"} type="button" aria-pressed={place === id} onClick={() => setPlace(id)}
-              className={cx("cursor-pointer rounded-full border px-3 py-1.5 text-[13px]", place === id ? "border-gold bg-gold/15 font-semibold text-gold" : "border-edge/12 text-mute")}>
+              className={cx("min-h-12 cursor-pointer rounded-full border px-4 py-1.5 text-[13px]", place === id ? "border-gold bg-gold/15 font-semibold text-gold" : "border-edge/12 text-mute")}>
               {name}{id ? ` (${all.filter((t) => t.propertyId === id).length})` : ""}
             </button>
           ))}
@@ -211,7 +218,7 @@ function JobGroups({ tickets: all }: { tickets: Ticket[] }) {
             <h2 className="mb-1 flex items-center gap-2 text-[12px] font-semibold text-mute">
               <PriorityBadge p={p} /> {tn(list.length, "{n} job", "{n} jobs")} · {t("fix within {fix}", { fix: PRIORITY_INFO[p].fix })}
             </h2>
-            <div className="grid gap-x-3 md:grid-cols-2 2xl:grid-cols-3">{list.map((t) => <JobCard key={t.id} t={t} />)}</div>
+            <div className="grid grid-cols-1 gap-x-3 md:grid-cols-2 2xl:grid-cols-3">{list.map((t) => <JobCard key={t.id} t={t} waiting={waitingFor(pending, t.id)} />)}</div>
           </section>
         );
       })}
@@ -219,15 +226,30 @@ function JobGroups({ tickets: all }: { tickets: Ticket[] }) {
   );
 }
 
-/** One job: where (room, big), what (incident type), how urgent (priority), and the clock. */
-function JobCard({ t }: { t: Ticket }) {
+/** How many actions kept on the phone still have to reach this job. */
+const waitingFor = (pending: Outbox["pending"], id: string) => pending.filter((a) => a.path.startsWith(`/v1/tickets/${id}/`)).length;
+
+/** Kept on the phone, not sent yet: shown on the job's card and on the job itself. */
+function WaitingNote({ n, long }: { n: number; long?: boolean }) {
+  if (!n) return null;
+  return (
+    <span className="job-waiting inline-flex items-center gap-1.5 rounded-full bg-amber/15 px-2.5 py-1 text-[12.5px] font-semibold text-amber-soft" data-waiting={n}>
+      <CloudUpload className="size-3.5 shrink-0" aria-hidden />
+      {long ? tn(n, "{n} update saved on this phone, waiting to send", "{n} updates saved on this phone, waiting to send") : tn(n, "{n} waiting to send", "{n} waiting to send")}
+    </span>
+  );
+}
+
+/** One job: where (room, big), what (incident type), how urgent (priority), and the clock. The whole card is the
+ *  button, at least 88 px tall, with an arrow to say it opens. */
+function JobCard({ t, waiting }: { t: Ticket; waiting: number }) {
   const place = t.roomNumber ? t.roomNumber : null;
   return (
     <a href={"#/job/" + t.id} data-ticket={t.id}
-      className={cx("job glass my-2 flex items-stretch gap-3 rounded-2xl border border-l-4 py-3 pr-3 pl-3 text-fg no-underline transition active:scale-[0.99] hover:border-edge/15", PRIORITY_EDGE[t.priority])}>
+      className={cx("job glass my-2 flex min-h-22 items-stretch gap-3 rounded-2xl border border-l-4 py-3 pr-2 pl-3 text-fg no-underline transition active:scale-[0.99] hover:border-edge/15", PRIORITY_EDGE[t.priority])}>
       <div className="room-box grid w-[68px] shrink-0 place-items-center rounded-xl bg-abyss/50 py-1.5 text-center xs:w-[76px]">
         <span className="text-[11.5px] font-semibold text-mute">{place ? tr("Room") : tr("Where")}</span>
-        <b className={cx("leading-none tabular-nums", place ? "text-2xl xs:text-[28px]" : "text-sm")}>{place || tr("Property")}</b>
+        <b className={cx("font-display leading-none tabular-nums", place ? "text-2xl xs:text-[28px]" : "text-sm")}>{place || tr("Property")}</b>
       </div>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -237,7 +259,9 @@ function JobCard({ t }: { t: Ticket }) {
         <IncidentType category={t.category} className="mt-1.5 text-[13px] font-semibold text-aqua" />
         <div className="mt-0.5 truncate font-semibold">{t.title}</div>
         <div className="truncate text-xs text-mute">{[t.propertyName, STATUS[t.status], t.number].filter(Boolean).join(" · ")}</div>
+        {waiting > 0 && <div className="mt-1.5"><WaitingNote n={waiting} /></div>}
       </div>
+      <ChevronRight className="size-5 shrink-0 self-center text-mute" aria-hidden />
     </a>
   );
 }
@@ -256,7 +280,6 @@ const DEVICE_TONE: Record<string, [string, typeof CircleCheck, TileTone]> = {
 function JobView({ id, me, box, version, refresh }: { id: string; me: Me; box: Outbox; version: number; refresh: () => void }) {
   const toast = useToast();
   const [sheet, setSheet] = useState<null | "note" | "resolve">(null);
-  const sheetRef = useRef<HTMLDivElement>(null);
   const r = useAsync(async () => {
     const d = await box.cached<TicketDetail>("t:" + id, "/v1/tickets/" + id);
     let room: RoomDetail | null = null;
@@ -265,8 +288,6 @@ function JobView({ id, me, box, version, refresh }: { id: string; me: Me; box: O
     }
     return { d, room };
   }, [id, version], { live: (e) => e.type === "ticket" && e.ticketId === id });
-
-  useEffect(() => { if (sheet) sheetRef.current?.scrollIntoView({ behavior: "smooth", block: "center" }); }, [sheet]);
 
   if (!r.data) {
     return (
@@ -287,17 +308,26 @@ function JobView({ id, me, box, version, refresh }: { id: string; me: Me; box: O
     refresh();
   };
 
-  const bar: ReactNode[] = [];
+  // The action bar, in thumb reach: the next step is the one filled button (take it, start it, or mark it fixed);
+  // the others are outlined. Each is at least 56 px tall.
+  const acts: { key: string; icon?: typeof Hand; label: string; run: () => Promise<unknown> | void; async?: boolean }[] = [];
   if (open && p.work) {
-    if (t.assigneeId !== me.id) bar.push(<AsyncButton key="take" size="bar" onClick={() => doAct(tr("Taken"), `/v1/tickets/${id}/assign`, { assigneeId: me.id })}><IconTile icon={Hand} tone="current" size="sm" />{tr("Take job")}</AsyncButton>);
+    if (t.assigneeId !== me.id) acts.push({ key: "take", icon: Hand, label: tr("Take job"), async: true, run: () => doAct(tr("Taken"), `/v1/tickets/${id}/assign`, { assigneeId: me.id }) });
     if ((NEXT[t.status] || []).includes("in_progress")) {
-      bar.push(<AsyncButton key="start" size="bar" onClick={() => doAct(tr("Work started"), `/v1/tickets/${id}/status`, { status: "in_progress" })}><IconTile icon={Play} tone="current" size="sm" />{t.status === "pending_customer" ? tr("Resume") : tr("Start work")}</AsyncButton>);
+      acts.push({ key: "start", icon: Play, label: t.status === "pending_customer" ? tr("Resume") : tr("Start work"), async: true, run: () => doAct(tr("Work started"), `/v1/tickets/${id}/status`, { status: "in_progress" }) });
     }
-    bar.push(<Button key="note" size="bar" variant="ghost" onClick={() => setSheet("note")}><IconTile icon={StickyNote} tone="gold" size="sm" />{tr("Note")}</Button>);
-    bar.push(<Button key="fixed" size="bar" onClick={() => setSheet("resolve")}><IconTile icon={CheckCheck} tone="current" size="sm" />{tr("Fixed")}</Button>);
+    acts.push({ key: "note", icon: StickyNote, label: tr("Note"), run: () => setSheet("note") });
+    acts.push({ key: "fixed", icon: CheckCheck, label: tr("Fixed"), run: () => setSheet("resolve") });
   } else if (t.status === "resolved" && p.confirm) {
-    bar.push(<AsyncButton key="close" size="bar" onClick={() => doAct(tr("Closed"), `/v1/tickets/${id}/status`, { status: "closed" })}>{tr("Close")}</AsyncButton>);
+    acts.push({ key: "close", label: tr("Close"), async: true, run: () => doAct(tr("Closed"), `/v1/tickets/${id}/status`, { status: "closed" }) });
   }
+  const main = (acts.find((a) => a.key === "take" || a.key === "start") || acts.find((a) => a.key === "fixed" || a.key === "close"))?.key;
+  const bar = acts.map((a) => {
+    const inner = <>{a.icon && <a.icon className="size-5" aria-hidden />}{a.label}</>;
+    const props = { key: a.key, size: "bar" as const, variant: a.key === main ? "primary" as const : "ghost" as const, "data-act": a.key, "data-main": a.key === main ? "1" : undefined };
+    return a.async ? <AsyncButton {...props} onClick={a.run}>{inner}</AsyncButton> : <Button {...props} onClick={a.run}>{inner}</Button>;
+  });
+  const waiting = waitingFor(box.pending, id);
 
   return (
     <>
@@ -311,9 +341,10 @@ function JobView({ id, me, box, version, refresh }: { id: string; me: Me; box: O
             </div>
             <div className="min-w-0 flex-1">
               <IncidentType category={t.category} className="text-sm font-semibold text-aqua" />
-              <div className="big mt-0.5 text-lg leading-snug font-bold xs:text-xl">{t.title}</div>
+              <div className="big mt-0.5 font-display text-lg leading-snug font-bold xs:text-xl">{t.title}</div>
             </div>
           </div>
+          {waiting > 0 && <div className="mt-3"><WaitingNote n={waiting} long /></div>}
           <dl className="job-facts mt-3 grid grid-cols-2 gap-x-4 gap-y-2.5 border-t border-edge/[0.06] pt-3 text-sm sm:grid-cols-3">
             <Fact k={tr("Property")} v={t.propertyName || "—"} />
             <Fact k={tr("Room")} v={t.roomNumber ? `${t.roomNumber}${room ? ` · ${tr("floor {f}", { f: room.room.floor === 0 ? "G" : room.room.floor })}` : ""}` : tr("Whole property")} />
@@ -401,13 +432,12 @@ function JobView({ id, me, box, version, refresh }: { id: string; me: Me; box: O
           <SectionTitle>{tr("Timeline")}</SectionTitle>
           <Timeline events={d.timeline} relative />
         </Sheet>
-        <div ref={sheetRef}>
-          {sheet === "note" && <NoteSheet ticket={t} internalAllowed={p.internalNote} onSend={(body, internal) => doAct(tr("Note added"), `/v1/tickets/${id}/comments`, { body, internal })} onPending={() => doAct(tr("Waiting on customer"), `/v1/tickets/${id}/status`, { status: "pending_customer" })} />}
-          {sheet === "resolve" && <ResolveSheet onResolve={(code, note) => (code ? doAct(tr("Resolved"), `/v1/tickets/${id}/status`, { status: "resolved", resolutionCode: code, note: note || undefined }) : (toast(tr("Choose how it was fixed"), true), Promise.resolve()))} />}
-        </div>
       </Wrap>
+      {sheet === "note" && <BottomSheet id="t-note" title={tr("Add a note")} focusField onClose={() => setSheet(null)}><NoteSheet ticket={t} internalAllowed={p.internalNote} onSend={(body, internal) => doAct(tr("Note added"), `/v1/tickets/${id}/comments`, { body, internal })} onPending={() => doAct(tr("Waiting on customer"), `/v1/tickets/${id}/status`, { status: "pending_customer" })} /></BottomSheet>}
+      {sheet === "resolve" && <BottomSheet id="t-fixed" title={tr("Mark as fixed")} onClose={() => setSheet(null)}><ResolveSheet onResolve={(code, note) => (code ? doAct(tr("Resolved"), `/v1/tickets/${id}/status`, { status: "resolved", resolutionCode: code, note: note || undefined }) : (toast(tr("Choose how it was fixed"), true), Promise.resolve()))} /></BottomSheet>}
       {bar.length > 0 && (
         <div className="bar glass-strong fixed inset-x-0 bottom-0 z-20 border-t px-3 pt-2.5 pb-[calc(10px+env(safe-area-inset-bottom))] backdrop-blur">
+          {box.offline && <p className="bar-offline mx-auto mb-2 flex max-w-[520px] items-center justify-center gap-1.5 text-center text-[12.5px] font-semibold text-amber-soft md:max-w-2xl lg:max-w-3xl"><WifiOff className="size-3.5 shrink-0" aria-hidden />{tr("No signal: what you tap is saved on this phone and sent later.")}</p>}
           <div className="mx-auto flex max-w-[520px] gap-2 md:max-w-2xl lg:max-w-3xl">{bar}</div>
         </div>
       )}
@@ -428,20 +458,19 @@ function NoteSheet({ ticket, internalAllowed, onSend, onPending }: { ticket: Tic
   const [text, setText] = useState("");
   const [internal, setInternal] = useState(false);
   return (
-    <Sheet className="border-gold/40">
-      <h2 className="mb-2 text-base font-semibold">{t("Add a note")}</h2>
-      <Textarea placeholder={t("Update for the team…")} value={text} onChange={(e) => setText(e.target.value)} />
+    <div className="mt-3">
+      <Textarea aria-label={t("Add a note")} placeholder={t("Update for the team…")} value={text} onChange={(e) => setText(e.target.value)} />
       {internalAllowed && (
-        <label htmlFor="i" className="my-2.5 flex items-center gap-2 text-sm text-mute">
+        <label htmlFor="i" className="my-2.5 flex min-h-12 items-center gap-3 text-sm text-mute">
           <input id="i" type="checkbox" checked={internal} onChange={(e) => setInternal(e.target.checked)} />
           {t("Internal (not visible to the property)")}
         </label>
       )}
-      <div className="mt-2 flex flex-wrap gap-2">
-        <AsyncButton onClick={() => (text.trim() ? onSend(text, internal) : undefined)}>{t("Send")}</AsyncButton>
-        {ticket.status !== "pending_customer" && <AsyncButton variant="ghost" onClick={onPending} title={t("Pauses the fix clock until the guest or property answers")}>{t("Waiting on guest (pauses the clock)")}</AsyncButton>}
+      <div className="mt-3 grid gap-2">
+        <AsyncButton size="lg" onClick={() => (text.trim() ? onSend(text, internal) : undefined)}>{t("Send")}</AsyncButton>
+        {ticket.status !== "pending_customer" && <AsyncButton size="lg" variant="ghost" onClick={onPending} title={t("Pauses the fix clock until the guest or property answers")}>{t("Waiting on guest (pauses the clock)")}</AsyncButton>}
       </div>
-    </Sheet>
+    </div>
   );
 }
 
@@ -449,8 +478,7 @@ function ResolveSheet({ onResolve }: { onResolve: (code: ResolutionCode | "", no
   const [code, setCode] = useState<ResolutionCode | "">("");
   const [note, setNote] = useState("");
   return (
-    <Sheet className="border-gold/40">
-      <h2 className="text-base font-semibold">{t("Mark as fixed")}</h2>
+    <div className="mt-1">
       <p className="mb-3 text-sm text-mute">{t("Test it first, then record how it was fixed.")}</p>
       <Select value={code} onChange={(e) => setCode(e.target.value as ResolutionCode | "")}>
         <option value="">{t("How was it fixed?")}</option>
@@ -458,7 +486,7 @@ function ResolveSheet({ onResolve }: { onResolve: (code: ResolutionCode | "", no
       </Select>
       <Input className="mt-2" placeholder={t("What did you do? (optional)")} value={note} onChange={(e) => setNote(e.target.value)} />
       <AsyncButton size="lg" className="mt-3 w-full" onClick={() => onResolve(code, note)}>{t("Confirm fixed")}</AsyncButton>
-    </Sheet>
+    </div>
   );
 }
 

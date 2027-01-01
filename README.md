@@ -34,7 +34,7 @@ them and the API from one port, under a strict content-security policy.
 | `node server/scripts/nova-sim.js` | a stand-in TBB NOVA feed with 20 faults, for rehearsing Energy before the real feed (see `docs/commissioning.md`) |
 | `npm run test:pg` | the same on PostgreSQL (see `server/README.md`) |
 | `npm run browsers` then `npm run test:ui` | install Chromium once, then 325 browser checks against the built apps |
-| `npm run test:design` | 61 design checks on phone and laptop sizes: colour contrast in both themes, sentence-case labels, no card inside a card, the display face on big figures, the guest app's tab bar, choice sheet and M-PESA steps, server thumbnails, Movies & series, no sideways scrolling from 360 to 1920 px, 44 px touch targets, focus rings, calm motion, nothing cut off, errors on the field they belong to |
+| `npm run test:design` | 98 design checks on phone, laptop and 1080p TV sizes: colour contrast in both themes, sentence-case labels, no card inside a card, the display face on big figures, the guest app's tab bar, choice sheet and M-PESA steps, server thumbnails, Movies & series, the technician app's 48 px controls, bottom action bar, note and fixed sheets and offline marks, the TV's 24 px text, remote focus ring and title-safe margin, no sideways scrolling from 360 to 1920 px, 44 px touch targets, focus rings, calm motion, nothing cut off, errors on the field they belong to |
 | `npm run test:e2e` | 70 checks over 7 end-to-end journeys, several people each in their own browser (guest report to rating, checkout with a balance, strict turnover, property isolation, permissions, authenticator, recovery and emailed codes, password guessing) |
 | `npm run deps:latest` | bump every dependency to its newest release and reinstall |
 

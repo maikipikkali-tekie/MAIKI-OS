@@ -1,9 +1,10 @@
 // Phase 36: the guest's Order tab. The menu, prices and stock come from Maiki POS through Maiki OS (GET /v1/guest/menu);
 // an order goes to the guest's own stay only and is paid now by M-PESA into the hotel's POS till (never the room bill); Maiki POS sends it to the kitchen or bar once paid.
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Check, ChefHat, Clock, Minus, Plus, ShoppingBag, Smartphone, UtensilsCrossed, X } from "lucide-react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { Check, ChefHat, Clock, Minus, Plus, ShoppingBag, Smartphone, UtensilsCrossed } from "lucide-react";
 import { errText, get, getBlob, isApiError, post } from "../../api/client";
 import { useToast } from "../../components/toast";
+import { BottomSheet } from "../../components/sheet";
 import { AsyncButton, Chip, IconTile, Input, Label, Loading, SectionTitle, Textarea } from "../../components/ui";
 import { useAsync } from "../../hooks";
 import { ago, cx } from "../../lib/format";
@@ -43,42 +44,6 @@ function PaySteps({ at }: { at: 1 | 2 | 3 }) {
           </div>
         );
       })}
-    </div>
-  );
-}
-
-/** The choices for a dish, as a sheet from the bottom of the screen: focus stays inside, Esc or a tap outside closes. */
-function ChoiceSheet({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
-  const box = useRef<HTMLDivElement>(null);
-  const close = useRef(onClose); close.current = onClose; // set up once: a new onClose each render must not move the focus
-  useEffect(() => {
-    const before = document.activeElement as HTMLElement | null;
-    const focusables = () => [...(box.current?.querySelectorAll<HTMLElement>("button, input, [tabindex]:not([tabindex='-1'])") || [])];
-    focusables()[0]?.focus();
-    const key = (e: KeyboardEvent) => {
-      if (e.key === "Escape") { e.preventDefault(); close.current(); }
-      if (e.key === "Tab") {
-        const f = focusables(); if (!f.length) return;
-        const i = f.indexOf(document.activeElement as HTMLElement);
-        if (e.shiftKey && i <= 0) { e.preventDefault(); f[f.length - 1].focus(); }
-        else if (!e.shiftKey && i === f.length - 1) { e.preventDefault(); f[0].focus(); }
-      }
-    };
-    document.addEventListener("keydown", key);
-    const overflow = document.body.style.overflow; document.body.style.overflow = "hidden";
-    return () => { document.removeEventListener("keydown", key); document.body.style.overflow = overflow; before?.focus?.(); };
-  }, []);
-  return (
-    <div className="choice-backdrop fixed inset-0 z-[60] flex items-end justify-center bg-black/55" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div ref={box} id="o-pick" role="dialog" aria-modal="true" aria-labelledby="o-pick-title"
-        className="sheet choice-sheet max-h-[85dvh] w-full max-w-[520px] overflow-y-auto rounded-t-3xl border border-b-0 border-line bg-panel p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-[var(--shadow-pop)]">
-        <div className="mx-auto mb-3 h-1.5 w-10 rounded-full bg-edge/20" aria-hidden />
-        <div className="flex items-start justify-between gap-3">
-          <h3 id="o-pick-title" className="font-display text-xl font-bold">{title}</h3>
-          <button type="button" onClick={onClose} className="-mt-1 -mr-1 grid size-12 shrink-0 place-items-center rounded-full hover:bg-edge/[0.06]" aria-label={t("Close")}><X className="size-5" /></button>
-        </div>
-        {children}
-      </div>
     </div>
   );
 }
@@ -172,7 +137,7 @@ export function OrderTab({ onExpired }: { onExpired: () => void }) {
         {cats.map((c) => <button key={c} type="button" className="inline-flex min-h-11 items-center" onClick={() => setCat(c)} aria-pressed={cat === c}><Chip className={cx(cat === c && "border-gold text-gold")}>{c}</Chip></button>)}
       </div>
       {picking && (
-        <ChoiceSheet title={picking.name} onClose={closePick}>
+        <BottomSheet id="o-pick" className="choice-sheet" title={picking.name} onClose={closePick}>
           <p className="text-[14px] text-mute">{kes(picking.price)}</p>
           {picking.choices.map((c) => (
             <div key={c.id} className="mt-4" data-choice={c.id} data-missing={nudge && missing?.id === c.id ? "" : undefined}>
@@ -190,7 +155,7 @@ export function OrderTab({ onExpired }: { onExpired: () => void }) {
             <button type="button" className="min-h-12 flex-1 cursor-pointer rounded-full border border-line text-[15px]" onClick={closePick}>{t("Cancel")}</button>
             <button type="button" className={cx("min-h-12 flex-[2] cursor-pointer rounded-full bg-gold text-[15px] font-semibold text-ink", missing && "bg-gold/55")} onClick={() => missing ? setNudge(true) : add(picking, picked)}>{t("Add to my order")}</button>
           </div>
-        </ChoiceSheet>
+        </BottomSheet>
       )}
       {basket.length > 0 && (<div id="o-basket">
         <Sheet className="border-gold/40">

@@ -35,7 +35,7 @@ export function TvMenu({ tab, onTab, guide, films, channelId, canSwitch, onDeman
   const rows = guide?.channels || [];
   const [row, setRow] = useState(() => Math.max(0, rows.findIndex((c) => c.id === channelId)));
   const [cell, setCell] = useState(0);
-  const COLS = 5;
+  const COLS = 4; // four films a row: big enough to read from the bed
   const list = films || [];
   useEffect(() => { if (rows.length && row >= rows.length) setRow(rows.length - 1); }, [rows.length, row]);
   useEffect(() => { const i = rows.findIndex((c) => c.id === channelId); if (i >= 0) setRow(i); }, [guide === null]); // eslint-disable-line react-hooks/exhaustive-deps

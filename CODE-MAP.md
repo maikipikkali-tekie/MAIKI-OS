@@ -100,7 +100,7 @@ is caught by **Security › Verify integrity**.
 
 ## Every file
 
-Made by `node scripts/codemap.js` from the note at the top of each file (492 files). Migrations are numbered and run in order; each has a SQLite and a PostgreSQL twin.
+Made by `node scripts/codemap.js` from the note at the top of each file (493 files). Migrations are numbered and run in order; each has a SQLite and a PostgreSQL twin.
 
 ### .claude/skills
 
@@ -229,6 +229,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (492 fil
 | [photo.tsx](client/src/components/photo.tsx) | Photos on tickets, sent like WhatsApp: tap the camera, take or pick a picture, see it, add a caption, send. |
 | [push.tsx](client/src/components/push.tsx) | "Allow phone alerts": one button that shows where this device stands and turns alerts on or off. |
 | [qr.tsx](client/src/components/qr.tsx) | A QR code drawn in the browser as SVG. The text (an authenticator key) never leaves the page. |
+| [sheet.tsx](client/src/components/sheet.tsx) | A sheet that slides up from the bottom of the screen, where a thumb reaches: |
 | [stepup.tsx](client/src/components/stepup.tsx) | "Confirm it's you" dialog. The server asks for it (428 step_up_required) before the most dangerous admin actions when the password has not been checked in the last few minutes. |
 | [theme.tsx](client/src/components/theme.tsx) | Light / dark appearance. "Auto" (the default) follows the device's setting and changes with it, for example when a phone switches to dark mode at sunset. |
 | [toast.tsx](client/src/components/toast.tsx) | Short messages at the corner of the screen ("Saved", or what went wrong), with an Undo button where an action can be undone. |

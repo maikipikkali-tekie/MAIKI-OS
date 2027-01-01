@@ -77,11 +77,11 @@ function Pairing({ onPaired }: { onPaired: (key: string) => void }) {
     <div className="tv-root grid place-items-center text-center">
       {/* the column grows with the screen like the text does, so a 4K screen looks like a 1080p one, only sharper */}
       <div className="w-full max-w-[72vw] px-[3vw]">
-        <div className="text-[2vw] font-semibold tracking-[0.3em] text-white/60">MAIKI TV</div>
-        <h1 className="mt-6 text-[3.2vw] font-semibold text-white">Pair this screen</h1>
+        <div className="tv-kicker text-[2vw] font-bold text-[var(--tv-gold)]">Maiki TV</div>
+        <h1 className="tv-title mt-4 text-[3.6vw] font-bold text-white">Pair this screen</h1>
         <p className="mt-3 text-[1.6vw] text-white/70">In the Maiki portal open <b className="text-white">Media › Screens › Pair a screen</b> and type this code:</p>
         <div className="tv-code mt-8 font-mono text-[9vw] font-bold tracking-[0.12em] text-white" data-code={code || ""}>{code ? `${code.slice(0, 3)} ${code.slice(3)}` : "··· ···"}</div>
-        <p className="mt-6 text-[1.2vw] text-white/50">{err ? "Cannot reach the Maiki server. Retrying…" : "The code changes every 10 minutes. This screen remembers its pairing."}</p>
+        <p className="mt-6 text-[1.4vw] text-white/65">{err ? "Cannot reach the Maiki server. Retrying…" : "The code changes every 10 minutes. This screen remembers its pairing."}</p>
       </div>
     </div>
   );
@@ -354,27 +354,27 @@ function Player({ screenKey, onUnpaired }: { screenKey: string; onUnpaired: () =
       )}
       {film && showFilmBar && (
         <div className="tv-banner tv-film-bar" data-paused={filmPaused ? "1" : ""}>
-          <div className="text-[1.1vw] uppercase tracking-widest text-white/60">{filmPaused ? "Paused" : "On demand"}{metaLine(film.item, false) ? ` · ${metaLine(film.item, false)}` : ""}</div>
-          <div className="text-[2.4vw] font-semibold">{film.item.title}</div>
+          <div className="tv-kicker text-[1.35vw] font-semibold text-white/75">{filmPaused ? "Paused" : "On demand"}{metaLine(film.item, false) ? ` · ${metaLine(film.item, false)}` : ""}</div>
+          <div className="tv-title text-[2.6vw] font-bold">{film.item.title}</div>
           <div className="tv-progress"><span style={{ width: `${film.item.durationSec ? Math.min(100, (filmPos / film.item.durationSec) * 100) : 0}%` }} /></div>
-          <div className="mt-1 flex justify-between text-[1.1vw] text-white/70"><span>{Math.floor(filmPos / 60)} min{film.item.durationSec ? ` of ${Math.round(film.item.durationSec / 60)}` : ""}</span><span>OK {filmPaused ? "play" : "pause"} · ◀ ▶ 30 s · Back to TV</span></div>
+          <div className="mt-1 flex justify-between gap-[2vw] text-[1.3vw] text-white/75"><span>{Math.floor(filmPos / 60)} min{film.item.durationSec ? ` of ${Math.round(film.item.durationSec / 60)}` : ""}</span><span>OK {filmPaused ? "play" : "pause"} · ◀ ▶ 30 s · Back to TV</span></div>
         </div>
       )}
       {!film && streaming && <HlsVideo url={liveNow!.url!} muted={!sound} className="tv-video" label={`${ch ? ch.name : "Live channel"}, live`} onFail={() => setLive({ channelId: liveNow!.channelId, kind: "off" })} />}
       {!film && cur?.image && media && !streaming && <img className="tv-picture" src={media.url} alt={cur.title} data-entry={cur.mediaId} />}
       {!film && liveNow?.kind === "off" && (
         <div className="tv-card">
-          <div className="text-[1.6vw] tracking-[0.3em] text-white/50">{ch ? `CHANNEL ${ch.number} · LIVE` : "LIVE"}</div>
-          <div className="mt-4 text-[3.4vw] font-semibold text-white">{ch ? ch.name : "Live channel"}</div>
-          <div className="mt-2 text-[1.5vw] text-white/60">This live channel is not available right now.</div>
+          <div className="tv-kicker text-[1.6vw] font-bold text-[var(--tv-gold)]">{ch ? `Channel ${ch.number} · live` : "Live"}</div>
+          <div className="tv-title mt-4 text-[3.6vw] font-bold text-white">{ch ? ch.name : "Live channel"}</div>
+          <div className="mt-2 text-[1.6vw] text-white/70">This live channel is not available right now.</div>
         </div>
       )}
       {!film && !streaming && liveNow?.kind !== "off" && (!cur || failed) && (
         <div className="tv-card">
-          <div className="text-[1.6vw] tracking-[0.3em] text-white/50">{ch ? `CHANNEL ${ch.number}` : "MAIKI TV"}</div>
-          <div className="mt-4 text-[3.4vw] font-semibold text-white">{failed ? failed : ch ? ch.name : state?.property.name || "Maiki TV"}</div>
-          <div className="mt-2 text-[1.5vw] text-white/60">{failed ? "This programme cannot be played right now." : sched ? "Nothing is scheduled right now." : "Tuning…"}</div>
-          {upNext[0] && <div className="mt-6 text-[1.4vw] text-white/70">Next at {hhmm(Date.parse(upNext[0].start))}: {upNext[0].title}</div>}
+          <div className="tv-kicker text-[1.6vw] font-bold text-[var(--tv-gold)]">{ch ? `Channel ${ch.number}` : "Maiki TV"}</div>
+          <div className="tv-title mt-4 text-[3.6vw] font-bold text-white">{failed ? failed : ch ? ch.name : state?.property.name || "Maiki TV"}</div>
+          <div className="mt-2 text-[1.6vw] text-white/70">{failed ? "This programme cannot be played right now." : sched ? "Nothing is scheduled right now." : "Tuning…"}</div>
+          {upNext[0] && <div className="mt-6 text-[1.5vw] text-white/75">Next at {hhmm(Date.parse(upNext[0].start))}: {upNext[0].title}</div>}
         </div>
       )}
 
@@ -388,13 +388,13 @@ function Player({ screenKey, onUnpaired }: { screenKey: string; onUnpaired: () =
       {/* bottom: what is on, then the ticker */}
       {cur && cur.kind !== "ad" && !streaming && !film && (
         <div className={`tv-banner transition-opacity ${showBanner ? "opacity-100" : "opacity-0"}`}>
-          <div className="text-[1.1vw] uppercase tracking-widest text-white/60">Now · {span(Date.parse(cur.start), Date.parse(cur.end))}{left >= 2 ? ` · ${left} min left` : ""}</div>
-          <div className="text-[2.4vw] font-semibold">{cur.title}</div>
-          {info && metaLine({ genre: info.genre, year: info.year, rating: cur.rating }, false) && <div className="tv-meta text-[1.15vw] text-white/70">{metaLine({ genre: info.genre, year: info.year, rating: cur.rating }, false)}</div>}
-          {info?.description && <div className="tv-desc mt-1 text-[1.2vw] text-white/80">{info.description}</div>}
+          <div className="tv-kicker text-[1.35vw] font-semibold text-white/75">Now · {span(Date.parse(cur.start), Date.parse(cur.end))}{left >= 2 ? ` · ${left} min left` : ""}</div>
+          <div className="tv-title text-[2.6vw] font-bold">{cur.title}</div>
+          {info && metaLine({ genre: info.genre, year: info.year, rating: cur.rating }, false) && <div className="tv-meta text-[1.3vw] text-white/75">{metaLine({ genre: info.genre, year: info.year, rating: cur.rating }, false)}</div>}
+          {info?.description && <div className="tv-desc mt-1 text-[1.35vw] text-white/85">{info.description}</div>}
           <div className="tv-progress"><span style={{ width: `${progress * 100}%` }} /></div>
-          {upNext[0] && <div className="mt-1 text-[1.2vw] text-white/70">Next {hhmm(Date.parse(upNext[0].start))}: {upNext[0].title}</div>}
-          <div className="mt-2 text-[1.05vw] text-white/55">{!sound ? "Press OK for sound · " : ""}G guide{onDemand ? " · F films on demand" : ""}</div>
+          {upNext[0] && <div className="mt-1 text-[1.35vw] text-white/75">Next {hhmm(Date.parse(upNext[0].start))}: {upNext[0].title}</div>}
+          <div className="mt-2 text-[1.3vw] text-white/65">{!sound ? "Press OK for sound · " : ""}G guide{onDemand ? " · F films on demand" : ""}</div>
         </div>
       )}
       {state && state.ticker.length > 0 && (
@@ -410,26 +410,26 @@ function Player({ screenKey, onUnpaired }: { screenKey: string; onUnpaired: () =
       {/* room welcome */}
       {welcome && state?.welcome && !ann && (
         <div className="tv-welcome" onClick={(e) => { e.stopPropagation(); setWelcome(false); }}>
-          <div className="text-[1.4vw] tracking-[0.3em] text-white/60">{state.property.name.toUpperCase()}</div>
-          <div className="mt-4 text-[5vw] font-semibold" data-guest={state.welcome.guestName || ""}>{state.welcome.guestName ? `${state.welcome.title.replace(/[!.]+$/, "")}, ${state.welcome.guestName}!` : state.welcome.title}</div>
-          {state.screen.roomNumber && <div className="mt-1 text-[2vw] text-white/80">Room {state.screen.roomNumber}{state.welcome.checkoutAt ? ` · check-out ${checkout(state.welcome.checkoutAt)}` : ""}</div>}
-          {state.welcome.text && <p className="mx-auto mt-4 max-w-[60vw] text-[1.6vw] text-white/80">{state.welcome.text}</p>}
-          {state.welcome.openNow.length > 0 && <div className="tv-open-now mt-4 text-[1.3vw] text-white/70">Open now: {state.welcome.openNow.join(" · ")}</div>}
+          <div className="tv-kicker text-[1.6vw] font-bold text-[var(--tv-gold)]">{state.property.name}</div>
+          <div className="tv-title mt-4 text-[5vw] font-bold" data-guest={state.welcome.guestName || ""}>{state.welcome.guestName ? `${state.welcome.title.replace(/[!.]+$/, "")}, ${state.welcome.guestName}!` : state.welcome.title}</div>
+          {state.screen.roomNumber && <div className="mt-1 text-[2vw] text-white/85">Room {state.screen.roomNumber}{state.welcome.checkoutAt ? ` · check-out ${checkout(state.welcome.checkoutAt)}` : ""}</div>}
+          {state.welcome.text && <p className="mx-auto mt-4 max-w-[60vw] text-[1.6vw] text-white/85">{state.welcome.text}</p>}
+          {state.welcome.openNow.length > 0 && <div className="tv-open-now mt-4 text-[1.4vw] text-white/75">Open now: {state.welcome.openNow.join(" · ")}</div>}
           {state.welcome.wifi && (
             <div className="tv-wifi mt-6 inline-block text-left text-[1.5vw]">
-              <div className="text-white/60">Wi-Fi</div>
+              <div className="text-white/70">Wi-Fi</div>
               <div><b>{state.welcome.wifi.name}</b>{state.welcome.wifi.password && <> · password <b className="font-mono">{state.welcome.wifi.password}</b></>}</div>
             </div>
           )}
-          <div className="mt-6 text-[1.1vw] text-white/50">Press OK to start watching</div>
+          <div className="mt-6 text-[1.4vw] text-white/65">Press OK to start watching</div>
         </div>
       )}
 
       {/* announcement from staff: over everything */}
       {ann && (
         <div className="tv-announce" role="alert" data-announcement={ann.id}>
-          <div className="text-[1.3vw] tracking-[0.3em] text-white/70">{state?.property.name.toUpperCase()} · ANNOUNCEMENT</div>
-          <div className="mt-6 text-[3.6vw] font-semibold leading-tight">{ann.text}</div>
+          <div className="tv-kicker text-[1.6vw] font-bold text-white/80">{state?.property.name} · Announcement</div>
+          <div className="tv-title mt-6 text-[3.8vw] font-bold leading-tight">{ann.text}</div>
         </div>
       )}
     </div>

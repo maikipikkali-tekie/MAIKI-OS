@@ -30,7 +30,7 @@ const SIZE: Record<Size, string> = {
   sm: "min-h-8 px-3 py-1 text-[13px] gap-1.5 rounded-lg",
   md: "min-h-10 px-4 py-2 text-sm gap-2 rounded-[10px] pointer-coarse:min-h-11",
   lg: "min-h-12 px-5 py-2.5 text-[15px] gap-2 rounded-xl",
-  bar: "min-w-0 flex-1 flex-col gap-1 px-1 py-2.5 text-[13px] leading-tight rounded-xl", // phone action bar: icon above label
+  bar: "min-h-14 min-w-0 flex-1 flex-col gap-1 px-1 py-2 text-[13.5px] leading-tight rounded-xl", // phone action bar: icon above label, 56 px
 };
 export const buttonClass = (variant: Variant = "primary", size: Size = "md", extra?: string) =>
   cx(

@@ -62,6 +62,12 @@ const posServer = http.createServer((req, res) => {
 });
 
 const box = (page, sel) => page.locator(sel).first().boundingBox();
+// a film the media server can read the length of (an MP4 with just its header)
+const mp4Box = (type, body) => { const h = Buffer.alloc(8); h.writeUInt32BE(8 + body.length, 0); h.write(type, 4, "latin1"); return Buffer.concat([h, body]); };
+function fakeMp4(seconds) {
+  const mvhd = Buffer.alloc(100); mvhd.writeUInt32BE(1000, 12); mvhd.writeUInt32BE(seconds * 1000, 16);
+  return Buffer.concat([mp4Box("ftyp", Buffer.from("isom\0\0\x02\0isommp41", "latin1")), mp4Box("moov", mp4Box("mvhd", mvhd)), mp4Box("mdat", crypto.randomBytes(4000))]);
+}
 (async () => {
   const kids = [];
   let browser;
@@ -160,6 +166,21 @@ const box = (page, sel) => page.locator(sel).first().boundingBox();
     // ================= the guest Order tab on a phone (390 px)
     const g = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
     await g.goto(BASE + "/guest?r=109"); await g.fill("input[placeholder='XXXX-XXXX']", code); await g.click("button:has-text('Open my room')");
+    await g.waitForSelector(".guest-tabs", { timeout: 20000 });
+    // phase 3: the tab bar along the bottom of a phone, in thumb reach, clear of the phone's own bar
+    const bar = await g.evaluate(() => { const n = document.querySelector(".guest-tabs").getBoundingClientRect(); return { top: Math.round(n.top), bottom: Math.round(n.bottom), h: innerHeight, pos: getComputedStyle(document.querySelector(".guest-tabs")).position, tabs: [...document.querySelectorAll(".guest-tabs button")].map((b) => Math.round(b.getBoundingClientRect().height)) }; });
+    T("on a phone the guest tabs sit along the bottom of the screen", bar.pos === "fixed" && bar.bottom === bar.h, JSON.stringify(bar));
+    T("...and every tab is at least 48 px tall", bar.tabs.length >= 3 && bar.tabs.every((x) => x >= 48), JSON.stringify(bar.tabs));
+    T("the open tab is marked for screen readers", (await g.locator(".guest-tabs button[aria-current=page]").count()) === 1);
+    const guestTargets = await g.evaluate(() => [...document.querySelectorAll(".guest-app button, .guest-app select")].filter((e) => e.getClientRects().length).map((e) => ({ t: (e.getAttribute("aria-label") || e.textContent).trim().slice(0, 24), h: Math.round(e.getBoundingClientRect().height) })).filter((x) => x.h < 48));
+    T("every guest control is at least 48 px tall", guestTargets.length === 0, JSON.stringify(guestTargets));
+    for (const w of [360, 768]) {
+      await g.setViewportSize({ width: w, height: 844 });
+      T(`no sideways scrolling in the guest app at ${w} px`, await g.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    }
+    await g.setViewportSize({ width: 768, height: 900 });
+    T("on a wider screen the tabs become a bar under the header", await g.evaluate(() => getComputedStyle(document.querySelector(".guest-tabs")).position === "static"));
+    await g.setViewportSize({ width: 390, height: 844 });
     await g.locator("button:has-text('Order')").first().click({ timeout: 20000 });
     await g.waitForSelector("[data-item='2']", { timeout: 20000 });
     const chip = await box(g, ".chips button");
@@ -169,12 +190,22 @@ const box = (page, sel) => page.locator(sel).first().boundingBox();
     await g.click("[data-item='2'] button");
     await g.click("[data-item='1'] button");
     await g.waitForSelector("#o-pick");
+    await g.waitForTimeout(400); // the sheet slides up
+    const sheet = await g.evaluate(() => ({ role: document.getElementById("o-pick").getAttribute("role"), bottom: Math.round(document.getElementById("o-pick").getBoundingClientRect().bottom), h: innerHeight }));
+    T("a dish's choices open as a sheet from the bottom (a dialog)", sheet.role === "dialog" && Math.abs(sheet.bottom - sheet.h) <= 1, JSON.stringify(sheet));
+    T("...with the focus inside it", await g.evaluate(() => document.getElementById("o-pick").contains(document.activeElement)));
+    for (let i = 0; i < 8; i++) await g.keyboard.press("Tab");
+    T("...and Tab keeps it there", await g.evaluate(() => document.getElementById("o-pick").contains(document.activeElement)));
+    await g.keyboard.press("Escape");
+    T("Esc closes the sheet", (await g.locator("#o-pick").count()) === 0);
+    await g.click("[data-item='1'] button");
+    await g.waitForSelector("#o-pick");
     const opt = await box(g, "#o-pick [data-choice] button");
     T("choice buttons are at least 44 px tall", opt && opt.height >= 44, JSON.stringify(opt));
     await g.click("#o-pick button:has-text('Add to my order')");
     T("adding before the required choice says what to choose, instead of a greyed-out button", await g.locator("[data-choice-needed]").isVisible() && /choose your side first/i.test(await g.locator("[data-choice-needed]").innerText()));
     T("...and marks that choice", (await g.locator("#o-pick [data-choice][data-missing]").count()) === 1);
-    T("...and adds nothing yet", (await g.locator("#o-basket li").count()) === 1);
+    T("...and adds nothing yet", (await g.locator("#o-basket li").count()) === 1, String(await g.locator("#o-basket li").count()));
     await g.click("#o-pick button:has-text('Rice')");
     T("choosing clears the message", !(await g.locator("[data-choice-needed]").isVisible()));
     await g.click("#o-pick button:has-text('Add to my order')");
@@ -184,6 +215,9 @@ const box = (page, sel) => page.locator(sel).first().boundingBox();
       return [...document.querySelectorAll("#o-basket li")].map((li) => { const p = li.lastElementChild.getBoundingClientRect(); return { right: Math.round(p.right), card: Math.round(card.right), screen: innerWidth, text: li.lastElementChild.textContent }; });
     });
     T("every basket price stays inside its card on a 390 px phone, long names included", fit.every((x) => x.right <= x.card && x.right <= x.screen && /KES/.test(x.text)), JSON.stringify(fit));
+    const basketBar = await g.evaluate(() => { const b = document.querySelector("[data-basket-bar]").getBoundingClientRect(), n = document.querySelector(".guest-tabs").getBoundingClientRect(); return { bottom: Math.round(b.bottom), tabsTop: Math.round(n.top), h: Math.round(b.height) }; });
+    T("the basket bar stays in view, just above the tabs, never under them", basketBar.bottom <= basketBar.tabsTop && basketBar.tabsTop - basketBar.bottom <= 24 && basketBar.h >= 48, JSON.stringify(basketBar));
+    T("paying shows three M-PESA steps, the first one current", (await g.locator("#o-basket [data-mpesa-steps='1'] [role=listitem]").count()) === 3 && /M-PESA number/.test(await g.locator("#o-basket [data-mpesa-steps] [role=listitem][aria-current=step]").innerText()));
     const less = await box(g, "#o-basket [aria-label='One less']");
     T("the basket's − and + buttons are at least 44 px", less && less.width >= 44 && less.height >= 44, JSON.stringify(less));
     T("no sideways scrolling on the Order tab", await g.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.body.scrollWidth <= innerWidth + 1));
@@ -223,7 +257,52 @@ const box = (page, sel) => page.locator(sel).first().boundingBox();
     const bars = await p.locator(".media-converter [role=progressbar]").evaluateAll((els) => els.map((e) => e.getAttribute("aria-label")));
     T("both progress bars are named for screen readers", bars.length === 2 && bars[0] === "Films ready" && /^Converting Sinners \(2025\)$/.test(bars[1]), JSON.stringify(bars));
     T("no sideways scrolling with the converter card on a phone", await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+
+    // ================= thumbnails from the media server, and Movies & series
+    const LIB = path.join(STORE_DIR, "library", "prop_kilimani");
+    fs.mkdirSync(LIB, { recursive: true });
+    const film = fakeMp4(5400), name = "Lake Film (2020).mp4";
+    fs.writeFileSync(path.join(LIB, name), film);
+    fs.appendFileSync(path.join(CV, "checked"), `${film.length}\tprop_kilimani/${name}\n`);
+    // a real 16x16 JPEG, made by the browser, as the converter would have made the thumbnail
+    const jpeg = Buffer.from((await p.evaluate(() => { const c = document.createElement("canvas"); c.width = c.height = 16; const x = c.getContext("2d"); x.fillStyle = "#2a8"; x.fillRect(0, 0, 16, 16); return c.toDataURL("image/jpeg", 0.8); })).split(",")[1], "base64");
+    fs.mkdirSync(path.join(STORE_DIR, "library", ".thumbs", "prop_kilimani"), { recursive: true });
+    fs.writeFileSync(path.join(STORE_DIR, "library", ".thumbs", "prop_kilimani", name + ".jpg"), jpeg);
+    const scan = await call("POST", P + "/media/scan", null, admin);
+    T("(setup) a film on the media server is scanned into the library", scan.s === 200 && scan.j.added >= 1, JSON.stringify(scan.j).slice(0, 160));
+    const lakeItem = ((await call("GET", P + "/media/library", null, admin)).j.items || []).find((i) => /Lake Film/.test(i.title)) || {};
+    const th = lakeItem.thumbUrl ? await call("GET", lakeItem.thumbUrl) : { s: 0 };
+    T("(setup) its thumbnail link works through the app", th.s === 200, `${th.s} ${JSON.stringify(lakeItem).slice(0, 300)}`);
+    await p.setViewportSize({ width: 1280, height: 900 });
+    await p.reload(); await p.waitForSelector(".nav", { timeout: 20000 });
+    await p.locator("button:has-text('Library'), [role=tab]:has-text('Library')").first().click({ timeout: 20000 });
+    await p.waitForSelector("img.cine-thumb", { timeout: 20000 });
+    T("library cards show the media server's picture, not one cut out in the browser", await p.evaluate(() => { const i = document.querySelector("img.cine-thumb"); return !!i && i.complete && i.naturalWidth === 16 && /\/v1\/media\/thumb\//.test(i.src); }));
+    T("Movies & series is not in the menu while it is switched off", (await p.locator(".nav a:has-text('Movies & series')").count()) === 0);
+    const on = await call("POST", P + "/media/settings", { guestWatch: true, staffWatch: true }, admin);
+    T("(setup) Movies & series switched on for guests and staff", on.s === 200, JSON.stringify(on.j).slice(0, 120));
+    await p.reload(); await p.waitForSelector(".nav", { timeout: 20000 });
+    await p.click(".nav a:has-text('Movies & series')", { timeout: 20000 });
+    await p.waitForSelector(".watch-card", { timeout: 20000 });
+    T("staff find Movies & series in the menu, with the film and its picture", (await p.locator(".watch-card:has-text('Lake Film')").count()) === 1 && (await p.locator(".watch-card img.cine-thumb").count()) >= 1);
     await p.close();
+
+    const gw = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    await gw.goto(BASE + "/guest?r=109"); await gw.fill("input[placeholder='XXXX-XXXX']", code); await gw.click("button:has-text('Open my room')");
+    await gw.locator(".guest-tabs button:has-text('Watch')").click({ timeout: 20000 });
+    await gw.waitForSelector(".watch-card", { timeout: 20000 });
+    T("guests get a Watch tab with the film", (await gw.locator(".watch-card:has-text('Lake Film')").count()) === 1);
+    const card = await box(gw, ".watch-card");
+    T("...a card big enough to tap", card && card.height >= 48 && card.width >= 120, JSON.stringify(card));
+    await gw.click(".watch-card");
+    await gw.waitForSelector(".watch-player video", { timeout: 20000 });
+    const vid = await gw.evaluate(() => { const v = document.querySelector(".watch-player video"); return { controls: v.controls, list: v.getAttribute("controlslist"), pip: v.disablePictureInPicture, src: v.getAttribute("src") }; });
+    T("the film plays on the phone, with no download button", vid.controls && /nodownload/.test(vid.list) && vid.pip && /^\/v1\/media\/file\//.test(vid.src), JSON.stringify(vid));
+    T("the player holds the focus", await gw.evaluate(() => document.querySelector(".watch-player").contains(document.activeElement)));
+    await gw.keyboard.press("Escape");
+    T("Esc closes the player", (await gw.locator(".watch-player").count()) === 0);
+    T("no sideways scrolling on the Watch tab", await gw.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await gw.close();
   } catch (e) {
     T("the design checks ran to the end", false, e.stack);
   } finally {

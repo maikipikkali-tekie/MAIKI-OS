@@ -66,6 +66,7 @@ services:
   # Makes the films in the library play in browsers and on TVs, with sound (convert.sh): MKV, DTS/Dolby sound, x265
   # and an index at the end become MP4 with H.264 and AAC. One film at a time at the lowest priority; no network needed.
   # KEEP_ORIGINALS=no in .env deletes each original once its MP4 is checked (default: kept in library/.originals).
+  # It also makes one small picture of every ready film and uploaded video (library/.thumbs, uploads/.thumbs).
   converter:
     image: bluenviron/mediamtx:1.23.0-ffmpeg
     restart: always
@@ -77,5 +78,6 @@ services:
       MAIKI_DISK_RESERVE_MB: ${MAIKI_DISK_RESERVE_MB:-2048}
     volumes:
       - /srv/maiki/library:/srv/maiki/library
+      - /srv/maiki/uploads:/srv/maiki/uploads   # only for thumbnails of uploaded videos (uploads/.thumbs)
       - ./convert.sh:/convert.sh:ro
     entrypoint: ["sh", "/convert.sh"]

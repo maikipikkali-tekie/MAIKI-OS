@@ -115,7 +115,7 @@ function OnAir({ d, reload, onTab }: { d: MediaOverview; reload: () => void; onT
   const videos = items.filter((i) => i.kind === "video");
   const ads = items.filter((i) => i.kind === "advert");
   const pics = items.filter((i) => i.kind === "image");
-  const art = (i: MediaItem, at = 8) => <Artwork url={i.playable && !i.missing ? i.url : null} image={isImage(i)} title={i.title} at={Math.min(at, Math.max(1, (i.durationSec || 20) / 3))} />;
+  const art = (i: MediaItem, at = 8) => <Artwork url={i.playable && !i.missing ? i.url : null} thumb={i.thumbUrl} image={isImage(i)} title={i.title} at={Math.min(at, Math.max(1, (i.durationSec || 20) / 3))} />;
   const note = (i: MediaItem) => (i.needs ? NEEDS[i.needs] : [i.year, i.genre, len(i.durationSec)].filter(Boolean).join(" · "));
   const episodesOf = (i: MediaItem) => series.find((s) => s.eps.some((e) => e.id === i.id))?.eps;
 
@@ -138,7 +138,7 @@ function OnAir({ d, reload, onTab }: { d: MediaOverview; reload: () => void; onT
             const i = c.now ? byId.get(c.now.mediaId) : undefined;
             return (
               <CineCard key={c.id} className="media-channel" data-channel={c.id} title={c.now ? c.now.title : c.name}
-                art={<Artwork url={i?.url} image={c.now?.image} title={c.now?.title || c.name} at={Math.min(8, Math.max(1, (i?.durationSec || 20) / 3))} />}
+                art={<Artwork url={i?.url} thumb={i?.thumbUrl} image={c.now?.image} title={c.now?.title || c.name} at={Math.min(8, Math.max(1, (i?.durationSec || 20) / 3))} />}
                 badge={c.now ? <><span className="cine-dot" />CH {c.number}{c.now.kind === "ad" ? " · ad" : ""}</> : <>CH {c.number} · off air</>}
                 progress={c.now ? progressOf(c.now, now) : undefined}
                 meta={c.now ? `${c.name} · ends ${clock(c.now.end)}` : `${c.name} · add something to its playlist`}
@@ -208,7 +208,7 @@ function Billboard({ c, item, d, now, live, onPick, onHold, stopped, onStop, onT
     <section className="cine-billboard media-billboard" data-channel={c.id} onMouseEnter={() => onHold(true)} onMouseLeave={() => onHold(false)} onFocus={() => onHold(true)} onBlur={() => onHold(false)}>
       <div className="cine-billboard-art" key={e.mediaId + e.start}>
         {isVideo ? <video ref={v} className="cine-art" src={item!.url} poster={poster.src || undefined} muted playsInline autoPlay={!reducedMotion()} onLoadedMetadata={seek} aria-label={`${e.title}, playing on channel ${c.number}`} />
-          : <Artwork url={item?.url} image={e.image} title={e.title} />}
+          : <Artwork url={item?.url} thumb={item?.thumbUrl} image={e.image} title={e.title} />}
       </div>
       <div className="cine-vignette" />
       <div className="cine-billboard-body">
@@ -267,7 +267,7 @@ function ItemSheet({ item, d, episodes, onPick, onClose, onTab, reload }: { item
           <div className="mb-1 font-semibold">Episodes</div>
           {episodes.map((e) => (
             <div key={e.id} className="cine-ep" role="button" tabIndex={0} aria-current={e.id === item.id} onClick={() => onPick(e)} onKeyDown={(k) => { if (k.key === "Enter") onPick(e); }}>
-              <div className="glance-thumb"><Artwork url={e.url} title={e.title} at={20} /></div>
+              <div className="glance-thumb"><Artwork url={e.url} thumb={e.thumbUrl} title={e.title} at={20} /></div>
               <div className="min-w-0 flex-1"><div className="truncate text-sm font-semibold">{e.season != null ? `S${e.season} · E${e.episode} ` : ""}{e.title}</div><div className="text-xs text-mute">{len(e.durationSec)}</div></div>
             </div>
           ))}
@@ -512,7 +512,7 @@ function ChannelEditor({ ch, d, items, onClose, onSaved }: { ch: TvChannel | nul
             {list.map((p, i) => { const it = byId.get(p.mediaId); return (
               <li key={`${p.mediaId}-${i}`} className="flex flex-wrap items-center gap-2 px-3 py-2 text-sm">
                 <span className="w-5 text-right text-xs tabular-nums text-mute">{i + 1}</span>
-                <div className="glance-thumb !w-14"><Artwork url={it?.playable ? it.url : null} image={!!it && isImage(it)} title={it ? it.title : "?"} at={8} /></div>
+                <div className="glance-thumb !w-14"><Artwork url={it?.playable ? it.url : null} thumb={it?.thumbUrl} image={!!it && isImage(it)} title={it ? it.title : "?"} at={8} /></div>
                 <span className="min-w-0 flex-1 basis-28 truncate">{it ? titleOf(it) : "Removed item"}{it?.needs && <span className="ml-2 text-xs text-amber">{NEEDS[it.needs]}</span>}</span>
                 {it && isImage(it) ? (
                   <Select aria-label="Seconds on screen" className="!w-24" value={String(p.secs || "")} onChange={(e) => setList(list.map((x, k) => (k === i ? { ...x, secs: e.target.value ? Number(e.target.value) : null } : x)))}>
@@ -681,7 +681,9 @@ function Library({ d, reload }: { d: MediaOverview; reload: () => void }) {
           <div className="media-library divide-y divide-edge/10">
             {lib.data.items.map((i) => (
               <div key={i.id} className="flex flex-wrap items-center gap-3 py-2 text-sm" data-item={i.id}>
-                {isImage(i) ? <ImageIcon className="size-4 text-mute" /> : <Film className="size-4 text-mute" />}
+                {/* the media server's picture when it has made one; otherwise an icon (no still cut from each video here) */}
+                {i.thumbUrl ? <span className="media-thumb aspect-video w-20 shrink-0 overflow-hidden rounded-md bg-field"><Artwork url={null} thumb={i.thumbUrl} title={i.title} /></span>
+                  : isImage(i) ? <ImageIcon className="size-4 text-mute" /> : <Film className="size-4 text-mute" />}
                 <div className="min-w-0 flex-1"><div className="truncate font-medium">{i.kind === "episode" && i.series ? `${i.series} · S${String(i.season ?? 0).padStart(2, "0")}E${String(i.episode ?? 0).padStart(2, "0")} · ` : ""}{i.title}{i.year ? ` (${i.year})` : ""}</div>
                   <div className="truncate text-xs text-mute">{KIND[i.kind]} · {isImage(i) ? "picture" : len(i.durationSec)} · {size(i.sizeBytes)} · {i.source === "folder" ? i.file : "uploaded"}</div></div>
                 {i.needs && <Chip className="text-amber">{NEEDS[i.needs]}</Chip>}
@@ -1081,7 +1083,7 @@ function TvSettings({ d, reload }: { d: MediaOverview; reload: () => void }) {
   const { pid } = usePortal();
   const toast = useToast();
   const s = d.settings;
-  const start = useMemo(() => ({ folder: s.folder, adEveryMin: s.adEveryMin, adsPerBreak: s.adsPerBreak, welcomeTitle: s.welcomeTitle, welcomeText: s.welcomeText, wifiOnTv: s.wifiOnTv, greetByName: s.greetByName, onDemand: !!s.onDemand, onDemandRating: (s.onDemandRating || "16") as AgeRating }), [s]);
+  const start = useMemo(() => ({ folder: s.folder, adEveryMin: s.adEveryMin, adsPerBreak: s.adsPerBreak, welcomeTitle: s.welcomeTitle, welcomeText: s.welcomeText, wifiOnTv: s.wifiOnTv, greetByName: s.greetByName, onDemand: !!s.onDemand, onDemandRating: (s.onDemandRating || "16") as AgeRating, guestWatch: !!s.guestWatch, staffWatch: !!s.staffWatch }), [s]);
   const [f, setF] = useState(start);
   const dirty = JSON.stringify(f) !== JSON.stringify(start);
   const save = async () => { try { await post(`/v1/properties/${pid}/media/settings`, f); toast("Saved"); reload(); } catch (e) { toast(errText(e), true); } };
@@ -1105,9 +1107,13 @@ function TvSettings({ d, reload }: { d: MediaOverview; reload: () => void }) {
       </EditSection>
       <EditSection title="Films on demand" hint="Guests pick a film or an episode on the room TV (or from their phone) and it starts from the beginning, just for them. Pause and resume work, and each stay starts fresh. Only offer titles you are licensed to show this way.">
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" className="media-on-demand" checked={f.onDemand} onChange={(e) => setF({ ...f, onDemand: e.target.checked })} />Offer films and episodes on demand on room TVs</label>
-        <div className="max-w-xs"><Label>Up to the age rating</Label><Select value={f.onDemandRating} disabled={!f.onDemand} onChange={(e) => setF({ ...f, onDemandRating: e.target.value as AgeRating })} className="media-on-demand-rating">
+        <div className="max-w-xs"><Label>Up to the age rating</Label><Select value={f.onDemandRating} disabled={!f.onDemand && !f.guestWatch && !f.staffWatch} onChange={(e) => setF({ ...f, onDemandRating: e.target.value as AgeRating })} className="media-on-demand-rating">
           <option value="all">Everyone only</option><option value="pg">PG</option><option value="16">16+</option><option value="18">18+ (adults)</option></Select></div>
         <p className="text-xs text-mute">Room TVs that let the guest change the channel get the menu. A title can be kept off the list in its details in the Library.</p>
+      </EditSection>
+      <EditSection title="Movies & series on phones and laptops" hint="The same titles (marked On demand, up to the age rating above) to watch on the person's own phone, tablet or laptop, with no download button. Only offer titles you are licensed to show this way.">
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" className="media-guest-watch" checked={f.guestWatch} onChange={(e) => setF({ ...f, guestWatch: e.target.checked })} />Guests can watch films and series in the guest app (a Watch tab)</label>
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" className="media-staff-watch" checked={f.staffWatch} onChange={(e) => setF({ ...f, staffWatch: e.target.checked })} />Staff can watch films and series in the portal (Movies & series in the menu)</label>
       </EditSection>
       <SaveBar dirty={dirty} onSave={save} onReset={() => setF(start)} />
     </Card>

@@ -176,6 +176,20 @@ shares the box with another property.
 - **A film that fails** is listed in `library/.convert/failed`. It is not tried again until its size changes.
 - **Subtitle tracks** are not carried over. They stay in the original.
 
+### Thumbnails
+
+The converter also makes one small picture (a 480 px JPEG) of every ready film and every video uploaded in the
+portal, about a tenth of the way in (the most typical of 60 frames there, so not a black frame between scenes):
+
+- `library/.thumbs/<same path>.jpg` for films, `uploads/.thumbs/<property>/<file>.jpg` for uploads;
+- made again only when the film is newer than its picture; films already on the box get theirs on the next pass;
+- sent by the store only through a signed link of its own (`/thumb/...`): a thumbnail link never plays the film,
+  and a film's play link never opens its picture. Only a real JPEG up to 2 MB is ever sent.
+
+The portal (Library, On air, the guide), Movies & series, the guest app and the room TVs' film menu show these
+pictures at once. Where a film has none yet, the portal falls back to a still cut from the video in the browser.
+The `.thumbs` folders are hidden from the library list, like `.originals`.
+
 ```bash
 cd ~/maiki-os/deploy/media-box
 docker compose logs -f converter            # what it is doing

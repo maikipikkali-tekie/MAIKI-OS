@@ -364,6 +364,15 @@ function checkSignature(itemId, e, s) {
   return want.length === got.length && crypto.timingSafeEqual(want, got);
 }
 
+/** A film's thumbnail link (the still its media server makes once), for videos kept on a media server. Signed apart from
+ *  play links ("thumb:" + id), so a thumbnail link never plays the film. null where there is none to ask for. */
+function thumbUrl(it, ttlMs = DAY) {
+  if (!it || it.stored_on !== "store" || !String(it.mime || "").startsWith("video/") || !Number(it.playable) || Number(it.missing)) return null;
+  const exp = Math.ceil((Date.now() + ttlMs) / 3600000) * 3600000;
+  return `/v1/media/thumb/${it.id}?e=${exp}&s=${sigOf(`thumb:${it.id}`, exp)}`;
+}
+const checkThumbSignature = (itemId, e, s) => checkSignature(`thumb:${itemId}`, e, s);
+
 // ------------------------------------------------------------------ the running order of a day
 const localDay = (ms) => new Date(ms + TZ_MS).toISOString().slice(0, 10);
 const dayStart = (ymd) => Date.parse(ymd + "T00:00:00Z") - TZ_MS;
@@ -522,6 +531,11 @@ const RATING_ORDER = ["all", "pg", "16", "18"];
 /** Films and episodes a room TV may offer on demand: switched on, playable, up to the property's age rating. */
 function onDemandList(ctx, screen) {
   if (!screen || screen.place !== "room" || !Number(ctx.settings.on_demand)) return [];
+  return titlesOnDemand(ctx);
+}
+/** Films and episodes marked "On demand" that play, within the property's on-demand age limit: films first, then series
+ *  by name, season and episode. The room TVs' on-demand list and "Movies & series" (phones and laptops) both use it. */
+function titlesOnDemand(ctx) {
   const top = RATING_ORDER.indexOf(ctx.settings.on_demand_rating || "16");
   return [...ctx.items.values()]
     .filter((it) => (it.kind === "film" || it.kind === "episode") && Number(it.on_demand ?? 1) && isSchedulable(it) && Number(it.duration_s) > 0 && RATING_ORDER.indexOf(it.rating) <= top)
@@ -646,8 +660,8 @@ async function seedIfEmpty(pid) {
 module.exports = {
   parseIds,
   mediaRoot, propertyFolder, validFolder, filePath, durationOf, sniff, guess, settings, ensureSettings, scan, startUpload, uploadOf, appendChunk, finishUpload, cancelUpload, sweepTmp, maxUploadBytes, quotaBytes, pendingBytes, CHUNK_MAX,
-  signedUrl, checkSignature, context, buildDay, scheduleFor, onNow, localDay, dayStart, lengthMs, isSchedulable, isImage,
-  slotClash, slotShadowedBy, slotSpan, daysText, clock, onDemandList, RATING_ORDER,
+  signedUrl, checkSignature, thumbUrl, checkThumbSignature, context, buildDay, scheduleFor, onNow, localDay, dayStart, lengthMs, isSchedulable, isImage,
+  slotClash, slotShadowedBy, slotSpan, daysText, clock, onDemandList, titlesOnDemand, RATING_ORDER,
   startPairing, pollPairing, findPairing, pairs, newScreenKey, screenByKey, messagesFor, channelsFor, markRoomTv, tick, seedIfEmpty, iso,
   PLAYABLE, DEMO_CHANNELS,
 };

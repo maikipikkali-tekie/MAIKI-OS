@@ -130,7 +130,7 @@ export function TvMenu({ tab, onTab, guide, films, channelId, canSwitch, onDeman
               const at = resumeOf(f.id);
               return (
                 <button key={f.id} data-cell={i} data-film={f.id} className={`tv-film ${i === cell ? "focus" : ""}`} onMouseEnter={() => setCell(i)} onClick={() => onFilm(f)}>
-                  <div className="tv-film-art" style={tint(f.series || f.title)}><span>{titleOf(f)}</span>{f.rating !== "all" && <i>{RATING[f.rating]}</i>}</div>
+                  <div className="tv-film-art" style={tint(f.series || f.title)}>{f.thumbUrl && <img className="tv-film-thumb" src={f.thumbUrl} alt="" loading="lazy" decoding="async" onError={(e) => { e.currentTarget.hidden = true; }} />}<span>{titleOf(f)}</span>{f.rating !== "all" && <i>{RATING[f.rating]}</i>}</div>
                   <div className="tv-film-title">{f.kind === "episode" ? f.title : titleOf(f)}</div>
                   <div className="tv-film-meta">{at > 60 ? `Resume at ${Math.floor(at / 60)} min` : metaLine(f, true)}</div>
                   {at > 60 && f.durationSec ? <div className="tv-gd-bar"><span style={{ width: `${Math.min(100, (at / f.durationSec) * 100)}%` }} /></div> : null}

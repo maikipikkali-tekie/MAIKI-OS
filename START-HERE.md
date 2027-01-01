@@ -58,12 +58,13 @@ The terminal prints the links and a guest room code.
 | Integrations | As **Platform Admin**: **Integrations → Add an app**. Connect **Weather** (latitude and longitude) or **Exchange rates** and see them on **Connected apps**; a **Booking channel calendar** (an Airbnb or Booking.com .ics address and the room number) brings in that room's bookings and raises a double booking with a Maiki stay at once. **API keys** let an accounting app, dashboard or Google Calendar read rooms, bookings, tickets or invoices (never guest names); **Webhooks** post new tickets, check-ins and double bookings to Slack, Teams, Google Chat, Discord or Zapier. See [docs/integrations.md](docs/integrations.md). |
 | Servers | As **Platform Admin**: **Admin**, under **Backups**. One line per server with its state in words: this one (disk, memory, up time), the database, and each property's media server, camera relay and network box. **Check now** checks the media servers again; they are also checked every 5 minutes. |
 | Maiki POS link | As an admin: **Admin → Maiki POS link**. Give the Maiki POS address and press **Make the link**: the link ID, property ID and secret are shown once, to type into Maiki POS → Settings → Connections. Check-out then asks Maiki POS what is owed, and guests get an **Order** tab on their room page. See [docs/maiki-pos-link.md](docs/maiki-pos-link.md). |
+| Movies & series | As **Platform Admin**: **TV & media → TV settings → Movies & series on phones and laptops**. Switch it on for guests (a **Watch** tab in the guest app) and for staff (**Movies & series** in the menu), each on its own. The titles are the ones marked **On demand**, up to the on-demand age rating. Movies and Series (seasons and episodes) with pictures (made once on the media server by its converter: see `docs/media-server.md` › Thumbnails), a search, and a full-screen player with no download button; where you stopped is kept on that device. |
 | Media server | As **Platform Admin**: **TV & media → TV settings → Media server**. A second box (on this PC a second Hyper-V VM) keeps the films, uploads and camera recordings, so a full media disk can never stop sign-ins. Give its Tailscale address and password, press **Test** (it shows the free space) and **Save**; new uploads then go there and play from there. See [docs/media-server.md](docs/media-server.md). |
 | Routine jobs | **Prices & setup → Routine maintenance** (Platform Admin): "Service the pool pump every 30 days". A ticket is raised by itself when it's due. |
 | Kiswahili | **SW** at the top of the technician app and the guest page, or **My account → Language**: the technician app, the Cleaning page and the guest page switch to Swahili (a first translation: please have a native speaker check it). |
 | Phone alerts | **My account → Allow phone alerts** (or the card under the technician's jobs): new jobs and messages arrive on the phone even when Maiki is closed. Needs HTTPS or localhost; on iPhone, add Maiki to the Home Screen first. |
 | http://localhost:5173/tech | Click **Joel (Technician)**. Open a job: one-tap updates (**On my way**, **Arrived**, **Waiting for parts**…), **Send a photo** (camera or gallery, preview and caption, like WhatsApp), **Put room under maintenance** / **End maintenance**, add a note, mark it fixed. Works with no signal: it sends when the signal returns. |
-| http://localhost:5173/guest?r=204 | Type the room code from the terminal, see the room as a guest, report a problem (add a photo with the camera button), then find it in the staff queue. |
+| http://localhost:5173/guest?r=204 | Type the room code from the terminal, see the room as a guest, report a problem (add a photo with the camera button), then find it in the staff queue. On a phone the tabs sit along the bottom, in thumb reach; every control is at least 48 px tall. **Order** (where Maiki POS is linked): a dish's choices open as a sheet from the bottom, the basket bar stays above the tabs, and paying by M-PESA shows its three steps (number, PIN on your phone, paid). |
 | **Brian (Front Desk)** | See what front desk can and can't do. |
 | **Grace (Housekeeping)** | Rooms only: mark rooms clean when they are ready. |
 
@@ -109,7 +110,7 @@ maiki-os/
 | Command | What it does |
 |---|---|
 | `npm run dev:reset` | wipe the local data and start fresh |
-| `npm test` | 2524 automated API checks |
+| `npm test` | 2557 automated API checks |
 | `npm run build` | build the web apps into `client/dist` |
 | `npm start` | build, then run like a real server: everything on http://localhost:4000 |
 | `npm run browsers`, then `npm run test:ui` | browser checks (installs Chromium once) |

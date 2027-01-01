@@ -1,9 +1,10 @@
 // The guest's page on their own phone. No account: reception gives a code for the stay.
 // Shows only their own room, the facilities meant for guests, and lets them report problems.
-import { useCallback, useState, type FormEvent, type ReactNode } from "react";
-import { AirVent, Bath, BedDouble, Check, ChevronDown, ChevronUp, CircleCheck, CircleDot, Clock, Compass, ConciergeBell, Copy, DoorOpen, GlassWater, Hourglass, KeyRound, LifeBuoy, Lightbulb, LogOut, MapPin, Pause, Play, Square, MessageCircle, MessageCircleQuestion, Send, ShowerHead, Sparkles, Star, Tag, Tv, UtensilsCrossed, Volume2, VolumeX, Wifi, Wrench } from "lucide-react";
+import { useCallback, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { AirVent, Bath, BedDouble, Check, Clapperboard, ChevronDown, ChevronUp, CircleCheck, CircleDot, Clock, Compass, ConciergeBell, Copy, DoorOpen, GlassWater, Hourglass, KeyRound, LifeBuoy, Lightbulb, LogOut, MapPin, Pause, Play, Square, MessageCircle, MessageCircleQuestion, Send, ShowerHead, Sparkles, Star, Tag, Tv, UtensilsCrossed, Volume2, VolumeX, Wifi, Wrench } from "lucide-react";
 import { errText, get, getToken, isApiError, post, setToken } from "../../api/client";
-import type { Facility, GuestCategory, GuestRequestKind, GuestRoomDetail, GuestStatus, GuestStay, GuestTicket, GuestTv } from "../../api/types";
+import type { Facility, GuestCategory, GuestRequestKind, GuestRoomDetail, GuestStatus, GuestStay, GuestTicket, GuestTv, WatchList } from "../../api/types";
+import { Watch } from "../../components/watch";
 import { useToast } from "../../components/toast";
 import { AsyncButton, Brand, Button, Chip, FactGrid, IconTile, Input, Label, Loading, OpenBadge, SectionTitle, Textarea, hoursText, type TileTone } from "../../components/ui";
 import { ThemeButton } from "../../components/theme";
@@ -23,7 +24,7 @@ const KEY = "maiki.guest";
 const DESK_KIND: Record<string, string> = { extension: "Later checkout", transfer: "Room change", visitor: "Expected visitor" };
 const DESK_STATUS: Record<string, string> = { pending: "Waiting for reception", inside: "Visitor is in", handled: "Done", declined: "Declined", left: "Visitor has left" };
 interface GuestSession { pid: string; room: string }
-type Tab = "room" | "order" | "info" | "help";
+type Tab = "room" | "order" | "watch" | "info" | "help";
 
 // Tap what's wrong: each tile files the right kind of ticket with a ready-made title (typing is optional).
 interface Problem { key: string; cat: GuestCategory; label: string; title: string; Icon: typeof Wifi; tone: TileTone }
@@ -45,7 +46,7 @@ const GSTATUS: Record<GuestStatus, [string, string, typeof Wifi, TileTone]> = {
   closed: ["Closed", "text-mute", Check, "mute"],
   cancelled: ["Cancelled", "text-mute", Hourglass, "mute"],
 };
-const TAB_ICON = { room: BedDouble, order: UtensilsCrossed, info: Compass, help: LifeBuoy } as const;
+const TAB_ICON = { room: BedDouble, order: UtensilsCrossed, watch: Clapperboard, info: Compass, help: LifeBuoy } as const;
 
 export function GuestApp() {
   const [session, setSession] = useState<GuestSession | null>(() => (getToken() ? loadJson<GuestSession | null>(KEY, null) : null));
@@ -57,37 +58,44 @@ export function GuestApp() {
   useKeepAlive(!!session);
   // The Order tab shows only where the property links Maiki POS and offers room orders (Phase 36)
   const ordering = useAsync(async () => session ? (await get<{ available: boolean }>("/v1/guest/menu").catch(() => ({ available: false }))).available : false, [session]);
-  const tabs = ([["room", t("My room")], ["order", t("Order")], ["info", t("Around the property")], ["help", t("Help")]] as const).filter(([k]) => k !== "order" || ordering.data);
+  // The Watch tab shows only where the property lets guests watch its films and series on their phone (TV settings)
+  const watch = useAsync(async () => session ? await get<WatchList>("/v1/guest/media/watch").catch(() => null) : null, [session]);
+  const tabs = ([["room", t("My room")], ["order", t("Order")], ["watch", t("Watch")], ["info", t("Around the property")], ["help", t("Help")]] as const)
+    .filter(([k]) => (k !== "order" || ordering.data) && (k !== "watch" || watch.data));
 
   if (!session) return <div className="fx"><Underwater bubbles={6} rays /><div className="fixed top-3 right-3 z-40 flex items-center gap-1"><LangButton account={false} /><ThemeButton /></div><Entry onOpen={(s) => { saveJson(KEY, s); setSession(s); }} /></div>;
 
   return (
     <div className="fx">
     <Underwater bubbles={6} rays />
-    <div className="relative z-10 min-h-screen pt-10">
+    <div className="guest-app relative z-10 min-h-screen pt-10">
       <SurfaceWaves height={40} />
       <header className="glass-strong sticky top-10 z-20 flex items-center justify-between gap-3 border-b px-4 py-3">
         <b className="text-[17px] whitespace-nowrap">{t("Your stay")}</b>
         <span className="inline-flex items-center gap-1.5 text-[13px] whitespace-nowrap text-mute"><ClockLine seconds={false} className="mr-1.5 hidden text-fg/80 min-[430px]:inline" /><IconTile icon={DoorOpen} tone="gold" size="sm" />{t("Room {n}", { n: session.room })}<LangButton account={false} className="ml-1" /><ThemeButton className="ml-1.5 size-8" /></span>
       </header>
-      <div key={lang} className="wrap mx-auto max-w-[520px] px-4 pt-3 pb-24">
-        <div className={cx("tabs my-2 grid gap-1 rounded-full border border-edge/10 bg-abyss/40 p-1", tabs.length === 4 ? "grid-cols-4" : "grid-cols-3")}>
-          {tabs.map(([k, label]) => (
-            <button
-              key={k}
-              onClick={() => setTab(k)}
-              className={cx("inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-full px-2 py-2 text-[13px] leading-tight transition", tab === k ? "on bg-gold font-semibold text-ink" : "text-fg")}
-            >
-              <IconTile icon={TAB_ICON[k]} tone={tab === k ? "current" : "aqua"} size="sm" className="hidden min-[440px]:inline-grid" />{label}
-            </button>
-          ))}
-        </div>
+      <div key={lang} className={cx("wrap mx-auto px-4 pt-3 pb-[calc(var(--guest-tabbar)+2rem)]", tab === "watch" ? "max-w-[1100px]" : "max-w-[560px]")}>
+        {/* Phones: a tab bar along the bottom, in thumb reach. Wider screens: a segmented control under the header. */}
+        <nav aria-label={t("Your stay")} className="tabs guest-tabs fixed inset-x-0 bottom-0 z-40 grid border-t border-line bg-panel/95 px-1 pt-1 pb-[max(0.25rem,env(safe-area-inset-bottom))] backdrop-blur-md sm:static sm:z-auto sm:mx-auto sm:my-3 sm:max-w-[560px] sm:rounded-full sm:border sm:bg-field sm:p-1 sm:backdrop-blur-none"
+          style={{ gridTemplateColumns: `repeat(${tabs.length}, minmax(0, 1fr))` }}>
+          {tabs.map(([k, label]) => {
+            const Icon = TAB_ICON[k];
+            return (
+              <button key={k} onClick={() => { setTab(k); window.scrollTo({ top: 0 }); }} aria-current={tab === k ? "page" : undefined}
+                className={cx("guest-tab flex min-h-14 min-w-0 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-[11.5px] leading-tight transition-colors sm:min-h-12 sm:flex-row sm:gap-1.5 sm:rounded-full sm:px-3 sm:text-[14px]",
+                  tab === k ? "on font-semibold text-gold sm:bg-gold sm:text-ink" : "text-mute hover:text-fg")}>
+                <Icon className="size-[22px] shrink-0 sm:size-4" aria-hidden /><span className="line-clamp-2 text-center">{label}</span>
+              </button>
+            );
+          })}
+        </nav>
         {tab === "room" && <RoomTab s={session} onExpired={end} />}
         {tab === "order" && ordering.data && <OrderTab onExpired={end} />}
+        {tab === "watch" && watch.data && <div className="mt-3"><h2 className="mb-3 font-display text-2xl font-bold">{t("Movies & series")}</h2><Watch titles={watch.data.titles} rating={watch.data.rating} /></div>}
         {tab === "info" && <AroundTab s={session} onExpired={end} />}
         {tab === "help" && <HelpTab onExpired={end} />}
         <p className="mt-8 text-center text-sm">
-          <a href="#" className="inline-flex items-center gap-1.5 text-mute" onClick={(e) => { e.preventDefault(); end(); }}>
+          <a href="#" className="inline-flex min-h-12 items-center gap-1.5 px-3 text-mute" onClick={(e) => { e.preventDefault(); end(); }}>
             <LogOut className="size-3.5" />{t("Close my session")}
           </a>
         </p>
@@ -103,6 +111,7 @@ function Entry({ onOpen }: { onOpen: (s: GuestSession) => void }) {
   const [code, setCode] = useState("");
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
+  const codeRef = useRef<HTMLInputElement>(null);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -115,21 +124,24 @@ function Entry({ onOpen }: { onOpen: (s: GuestSession) => void }) {
       onOpen({ pid, room: room.trim() });
     } catch (x) {
       setMsg(isApiError(x) && x.status === 429 ? t("Too many tries. Please ask reception.") : t("That code didn't work. Please check it, or ask reception."));
+      codeRef.current?.focus();
     } finally { setBusy(false); }
   };
 
   return (
-    <div className="wrap rise relative z-10 mx-auto max-w-[440px] px-4 pt-36 pb-10">
+    <div className="wrap rise guest-app relative z-10 mx-auto max-w-[440px] px-4 pt-32 pb-10">
       <SurfaceWaves height={96} />
-      <form onSubmit={submit} className="sheet glass-strong rounded-3xl border p-7 shadow-[0_30px_80px_-30px_rgb(0_0_0/0.8)]">
+      <form onSubmit={submit} className="sheet glass-strong rounded-3xl border p-6 sm:p-7">
         <div className="flex items-center justify-between gap-3"><Brand label={t("Welcome")} className="text-lg" /><IconTile icon={KeyRound} tone="gold" size="lg" pulse /></div>
-        <p className="mt-2 text-sm text-mute">{t("Enter your room number and the code reception gave you.")}</p>
+        <h1 className="mt-5 font-display text-[1.75rem] leading-tight font-bold">{t("Open your room")}</h1>
+        <p className="mt-1 text-[15px] text-mute">{t("Enter your room number and the code reception gave you.")}</p>
         <Label htmlFor="g-room">{t("Room number")}</Label>
-        <Input id="g-room" inputMode="numeric" placeholder={t("e.g. 204")} required autoComplete="off" value={room} onChange={(e) => setRoom(e.target.value)} />
+        <Input id="g-room" inputMode="numeric" placeholder={t("e.g. 204")} required autoComplete="off" className="min-h-12 text-lg" value={room} onChange={(e) => setRoom(e.target.value)} />
         <Label htmlFor="g-code">{t("Room code")}</Label>
-        <Input id="g-code" placeholder="XXXX-XXXX" autoCapitalize="characters" required autoComplete="off" className="font-mono tracking-widest" value={code} onChange={(e) => setCode(e.target.value)} />
+        <Input id="g-code" ref={codeRef} placeholder="XXXX-XXXX" autoCapitalize="characters" required autoComplete="off" className="min-h-14 text-center font-mono text-2xl tracking-[0.2em]" value={code}
+          aria-invalid={msg ? true : undefined} aria-describedby={msg ? "g-code-err" : undefined} onChange={(e) => { setCode(e.target.value); if (msg) setMsg(""); }} />
+        {msg && <div id="g-code-err" className="err mt-2 text-[14px] text-red-soft" role="alert">{msg}</div>}
         <Button type="submit" size="lg" className="mt-5 w-full" disabled={busy}>{t("Open my room")}</Button>
-        {msg && <div className="err mt-3 text-[13px] text-red-soft" role="alert">{msg}</div>}
       </form>
     </div>
   );
@@ -219,7 +231,8 @@ function TvRemote() {
         </div>
         <ul className="tv-films space-y-1.5">
           {r.data.films.map((m) => (
-            <li key={m.id} className="flex items-center gap-2 rounded-lg border border-line px-3 py-2">
+            <li key={m.id} className="flex items-center gap-3 rounded-xl border border-line p-2">
+              {m.thumbUrl && <img src={m.thumbUrl} alt="" loading="lazy" decoding="async" className="aspect-video w-20 shrink-0 rounded-lg bg-field object-cover" onError={(e) => { e.currentTarget.hidden = true; }} />}
               <span className="min-w-0 flex-1"><span className="block truncate font-medium">{m.title}</span>
                 <span className="block truncate text-xs text-mute">{[m.kind === "episode" && m.series ? `${m.series}${m.season ? ` S${m.season}` : ""}${m.episode ? `E${m.episode}` : ""}` : "", m.genre, m.year, m.durationSec ? `${Math.round(m.durationSec / 60)} min` : ""].filter(Boolean).join(" · ")}</span></span>
               <Button variant="ghost" data-film={m.id} aria-pressed={on === m.id} className={cx("tv-film-play shrink-0 py-2", on === m.id && "ring-1 ring-gold")} aria-label={`${t("Play on the TV")}: ${m.title}`} onClick={() => send({ kind: "film", mediaId: m.id }, m.id)}><Play className="size-4" /></Button>

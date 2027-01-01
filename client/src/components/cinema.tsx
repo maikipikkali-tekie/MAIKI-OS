@@ -73,10 +73,14 @@ export function useStill(url: string | null | undefined, at: number) {
   return { src, failed };
 }
 
-/** The picture of a film, show, advert or channel: a still of the video at `at` seconds, the image, or a colour field. */
-export function Artwork({ url, image, title, at = 8, className }: { url?: string | null; image?: boolean; title: string; at?: number; className?: string }) {
+/** The picture of a film, show, advert or channel: the thumbnail its media server made (`thumb`), else a still of the
+ *  video at `at` seconds cut out here, the image itself, or a colour field. */
+export function Artwork({ url, thumb, image, title, at = 8, className }: { url?: string | null; thumb?: string | null; image?: boolean; title: string; at?: number; className?: string }) {
   const [bad, setBad] = useState(false);
-  const still = useStill(!image && !bad ? url : null, at);
+  const [thumbBad, setThumbBad] = useState(false);
+  const useThumb = !!thumb && !thumbBad && !image;
+  const still = useStill(!image && !bad && !useThumb ? url : null, at);
+  if (useThumb) return <img className={cx("cine-art cine-thumb", className)} src={thumb!} alt="" loading="lazy" decoding="async" onError={() => setThumbBad(true)} />;
   if (!url || bad || still.failed) return <div className={cx("cine-art cine-art-tint", className)} style={tint(title)} aria-hidden><span>{title}</span></div>;
   if (image) return <img className={cx("cine-art", className)} src={url} alt="" loading="lazy" onError={() => setBad(true)} />;
   return still.src ? <img className={cx("cine-art cine-fadein", className)} src={still.src} alt="" /> : <div className={cx("cine-art cine-art-tint cine-loading", className)} style={tint(title)} aria-hidden />;

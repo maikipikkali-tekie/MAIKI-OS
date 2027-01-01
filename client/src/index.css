@@ -487,6 +487,11 @@ html[data-motion="off"] .flow-line, html[data-motion="off"] .flow-dots { animati
 .tv-film-art { position: relative; aspect-ratio: 16 / 9; border-radius: .9vw; display: flex; align-items: flex-end; padding: .8vw; font-size: 1.25vw; font-weight: 700; line-height: 1.15;
   border: .15vw solid transparent; box-shadow: 0 1vw 2vw -1vw rgba(0, 0, 0, .8); overflow: hidden; }
 .tv-film-art i { position: absolute; top: .6vw; right: .6vw; background: rgba(0, 0, 0, .55); }
+/* the media server's picture of the film, under the title (which gets a shade so it stays readable) */
+.tv-film-thumb { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
+.tv-film-thumb:not([hidden]) ~ span { position: relative; text-shadow: 0 1px 3px rgb(0 0 0 / .8); }
+.tv-film-art:has(.tv-film-thumb:not([hidden]))::after { content: ""; position: absolute; inset: 0; border-radius: inherit; background: linear-gradient(to top, rgb(0 0 0 / .65), transparent 55%); }
+.tv-film-art > span, .tv-film-art > i { z-index: 1; }
 .tv-film.focus { transform: scale(1.05); }
 .tv-film.focus .tv-film-art { border-color: var(--tv-gold); }
 .tv-film-title { margin-top: .5vw; font-size: 1.1vw; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -849,3 +854,19 @@ html[data-motion="off"] .fx .btn:hover::before { translate: -130% 0; transition:
     input[type="checkbox"], input[type="radio"] { width: 20px; height: 20px; }
   }
 }
+
+/* ---- the guest app (phase 3): phone first ----
+   The tab bar sits along the bottom on phones (thumb reach) and becomes a segmented control on wider screens; the
+   basket bar and the page's end keep clear of it through --guest-tabbar. Every control is at least 48 px tall, and
+   the cards' titles use the display face. Unlayered on purpose: it wins over the utilities inside the guest app only. */
+.guest-app { --guest-tabbar: calc(3.75rem + max(0.25rem, env(safe-area-inset-bottom))); }
+@media (min-width: 640px) { .guest-app { --guest-tabbar: env(safe-area-inset-bottom, 0px); } }
+.guest-app :is(button, select, [role="button"], input:not([type="checkbox"], [type="radio"], [type="range"])) { min-height: 48px; }
+.guest-app .sheet:not(.choice-sheet) h3 { font-family: var(--font-display); font-size: 1.0625rem; font-weight: 700; color: var(--color-fg); letter-spacing: -0.01em; }
+.guest-app .sheet { padding: 1.125rem; }
+.choice-sheet { animation: sheet-up .24s var(--ease-out) both; }
+.choice-backdrop { animation: fade-in .2s ease-out both; }
+@keyframes sheet-up { from { transform: translateY(24px); opacity: .4; } }
+@keyframes fade-in { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .choice-sheet, .choice-backdrop { animation: none; } }
+html[data-motion="off"] .choice-sheet, html[data-motion="off"] .choice-backdrop { animation: none; }

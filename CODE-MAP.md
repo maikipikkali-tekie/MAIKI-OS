@@ -100,7 +100,7 @@ is caught by **Security › Verify integrity**.
 
 ## Every file
 
-Made by `node scripts/codemap.js` from the note at the top of each file (488 files). Migrations are numbered and run in order; each has a SQLite and a PostgreSQL twin.
+Made by `node scripts/codemap.js` from the note at the top of each file (492 files). Migrations are numbered and run in order; each has a SQLite and a PostgreSQL twin.
 
 ### .claude/skills
 
@@ -205,6 +205,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (488 fil
 | [TicketPage.tsx](client/src/apps/portal/TicketPage.tsx) | One ticket: what was reported, photos, the conversation, and the work on it (assign, send a technician, change priority or status, escalate, reopen). |
 | [TicketsDrawer.tsx](client/src/apps/portal/TicketsDrawer.tsx) | Admin › Tickets: every raised ticket and where it stands, in a drawer (full-screen sheet on phones). |
 | [VisionPage.tsx](client/src/apps/portal/VisionPage.tsx) | Maiki Vision: the property's CCTV. A wall of live cameras (1, 4 or 9 at a time, by zone), one camera large with its recent events and a snapshot button, everything the cameras saw (people, vehicles, p |
+| [WatchPage.tsx](client/src/apps/portal/WatchPage.tsx) | Movies & series for staff: the property's on-demand films and series, watched in the portal. |
 | [context.ts](client/src/apps/portal/context.ts) | What every portal page shares: the signed-in person, the property picked, what they may do, and the teams. |
 | [roomStates.tsx](client/src/apps/portal/roomStates.tsx) | One visual language for room states, used by the Rooms board, its legend and filters, the room panel and the technician app. |
 | [TechApp.tsx](client/src/apps/tech/TechApp.tsx) | Maiki Jobs: the technician's phone view. Big buttons, one job at a time, and it keeps working when the signal drops (see outbox.ts). |
@@ -233,6 +234,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (488 fil
 | [toast.tsx](client/src/components/toast.tsx) | Short messages at the corner of the screen ("Saved", or what went wrong), with an Undo button where an action can be undone. |
 | [ui.tsx](client/src/components/ui.tsx) | Shared building blocks for all three apps. |
 | [underwater.tsx](client/src/components/underwater.tsx) | The "submerged" look: a moving water surface across the top of the screen and, behind every page, light and particles that make the content feel like it sits underwater. |
+| [watch.tsx](client/src/components/watch.tsx) | Movies & series: the property's on-demand films and series, watched on this phone, tablet or laptop. |
 | [hls-light.d.ts](client/src/hls-light.d.ts) | hls.js ships its light build (live and recorded video, no subtitles or DRM) without its own type file: |
 | [index.ts](client/src/hooks/index.ts) | Shared React hooks: the page address, loading data (and reloading it on live updates or when the tab comes back), the clock, and settings remembered in this browser. |
 | [index.ts](client/src/i18n/index.ts) | English and Swahili. Screens write English and wrap it: |
@@ -413,6 +415,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (488 fil
 | [058_pos_link.{sqlite,postgres}.sql](server/db/migrations/058_pos_link.sqlite.sql) | Phase 36: the signed link with Maiki POS, one per property. |
 | [059_integrations.{sqlite,postgres}.sql](server/db/migrations/059_integrations.sqlite.sql) | Integrations: Maiki fetches information from other apps (weather, exchange rates, booking-channel calendars, any app with a JSON address) and other apps read from Maiki (API keys with scopes, calendar |
 | [060_media_store.{sqlite,postgres}.sql](server/db/migrations/060_media_store.sqlite.sql) | The media server: a second box on the property's network that keeps the films, uploads and camera recordings, so a full media disk can never stop the app or the database. |
+| [061_media_watch.{sqlite,postgres}.sql](server/db/migrations/061_media_watch.sqlite.sql) | Films and series to watch on a phone or laptop ("Movies & series"): |
 | [pgmini.js](server/db/pgmini.js) | Minimal PostgreSQL wire-protocol client (protocol v3) so the Postgres path can be exercised with ZERO npm dependencies. |
 | [property.js](server/db/property.js) | Rooms and facilities: what a room is (type, size, beds, amenities), what is installed in it (TV, Wi-Fi access point, smart lock and their health), and what the property offers (restaurant, pool, gym,  |
 | [readiness.js](server/db/readiness.js) | How ready each property's rooms are right now (units, occupied, blocked, cleaning nobody has taken, and rooms not ready for a guest arriving within 2 hours), in one query for all properties or one. |

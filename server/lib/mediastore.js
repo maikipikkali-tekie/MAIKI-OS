@@ -143,6 +143,10 @@ function placeOf(item, folder) {
 }
 /** A signed play link (path and query) for one file on the store. */
 const playPath = (t, place, ttlMs = 6 * 3600000) => sign.playLink(t.secret, `${place.area}/${place.owner}/${place.file}`, ttlMs);
+/** A signed thumbnail link for one file's picture (made on the media server by its converter). */
+const thumbPath = (t, place, ttlMs = 600000) => sign.thumbLink(t.secret, `${place.area}/${place.owner}/${place.file}`, ttlMs);
+/** Fetch one file's thumbnail: resolves { status, headers, stream } (200) or { status } (404 while none is made yet). */
+const openThumb = (t, place) => call(t, "GET", thumbPath(t, place), { signed: false, stream: true, timeout: 15000 });
 /** Open one file for streaming, passing the viewer's Range on. Resolves { status, headers, stream } or { status }. */
 async function openFile(t, place, range, method = "GET") {
   const r = await call(t, method, playPath(t, place, 600000), { signed: false, stream: true, timeout: 20000, headers: range ? { Range: range } : {} });
@@ -167,4 +171,4 @@ async function noteDown(pid, e) {
   } catch (err) { console.error("[media-store] alert:", err.message); }
 }
 
-module.exports = { DEFAULT_PORT, resolve, row, target, save, remove, shape, call, info, startUpload, appendPiece, finishUpload, cancelUpload, deleteFile, list, convertStatus, stat, placeOf, playPath, openFile, noteDown, unreachable };
+module.exports = { DEFAULT_PORT, resolve, row, target, save, remove, shape, call, info, startUpload, appendPiece, finishUpload, cancelUpload, deleteFile, list, convertStatus, stat, placeOf, playPath, openFile, thumbPath, openThumb, noteDown, unreachable };

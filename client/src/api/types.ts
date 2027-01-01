@@ -441,6 +441,12 @@ export interface GuestRequest {
   doneBy?: string | null;
 }
 /** The TVs in the guest's own room that take commands from the guest's phone. */
+/** A film or episode in Movies & series (guests' Watch tab, staff's portal page): ready to play on this device. */
+export interface WatchTitle {
+  id: string; kind: "film" | "episode"; title: string; url: string; thumbUrl?: string; description: string; genre: string; year: number | null; rating: AgeRating;
+  durationSec: number | null; series: string; season: number | null; episode: number | null;
+}
+export interface WatchList { titles: WatchTitle[]; rating: AgeRating; serverTime: string }
 export interface GuestTv { screens: { id: string; name: string; online: boolean; nowPlaying: string }[]; channels: { id: string; number: number; name: string; live: boolean }[]; films?: TvFilm[] }
 export interface GuestStay {
   departureAt:string|null;
@@ -640,6 +646,8 @@ export interface MediaItem {
   id: string; source: "folder" | "upload"; kind: MediaKind; title: string; series: string; season: number | null; episode: number | null; year: number | null;
   genre: string; rating: AgeRating; description: string; file: string | null; mime: string; sizeBytes: number; durationSec: number | null;
   playable: boolean; missing: boolean; needs: "convert" | "missing" | "length" | null; addedAt: string; url?: string;
+  /** A small picture made once on the media server (videos kept there). 404 until its converter has made it. */
+  thumbUrl?: string;
   /** Guests may pick it from the room TV's on-demand menu (films and episodes, when the property offers it). */
   onDemand: boolean;
   /** Where the file is kept: the app server, or the property's media server. */
@@ -667,7 +675,9 @@ export interface RoomTv {
   screens: { id: string; name: string; online: boolean; channelId: string | null; channelName: string | null; nowPlaying: string }[];
 }
 export interface MediaOverview {
-  settings: { folder: string; folderPath: string; adEveryMin: number; adsPerBreak: number; welcomeTitle: string; welcomeText: string; wifiOnTv: boolean; greetByName: boolean; lastScanAt: string | null; lastScanNote: string; maxUploadMb: number; onDemand: boolean; onDemandRating: AgeRating };
+  settings: { folder: string; folderPath: string; adEveryMin: number; adsPerBreak: number; welcomeTitle: string; welcomeText: string; wifiOnTv: boolean; greetByName: boolean; lastScanAt: string | null; lastScanNote: string; maxUploadMb: number; onDemand: boolean; onDemandRating: AgeRating;
+    /** Movies & series on phones and laptops: for the property's guests, and for its staff. */
+    guestWatch?: boolean; staffWatch?: boolean };
   channels: TvChannel[]; screens: TvScreen[]; screensOnline: number; roomTvs: RoomTv[]; roomTvsTotal: number; roomTvsConnected: number; library: Record<MediaKind, { count: number; needsAttention: number }>;
   messages: TvMessage[]; campaignsRunning: number; adPlaysToday: number; can: { manage: boolean; setup: boolean };
 }
@@ -697,7 +707,7 @@ export interface TvInfo { description: string; genre: string; year: number | nul
 export interface TvSchedule { channel: { id: string; number: number; name: string; kind: "tv" | "signage" }; entries: TvEntry[]; media: Record<string, { url: string; mime: string } & Partial<TvInfo>>; serverTime: string }
 export type TvGuideEntry = TvEntry & TvInfo;
 export interface TvGuideFeed { channels: { id: string; number: number; name: string; kind: "tv" | "signage"; live: boolean; description: string; now: TvGuideEntry | null; next: TvGuideEntry | null; later: TvGuideEntry[] }[]; serverTime: string }
-export interface TvFilm extends TvInfo { id: string; kind: "film" | "episode"; title: string; url?: string }
+export interface TvFilm extends TvInfo { id: string; kind: "film" | "episode"; title: string; url?: string; thumbUrl?: string }
 
 // ------------------------------------------------------------------ Maiki Vision (CCTV)
 export type CameraZone = "entrance" | "reception" | "lobby" | "corridor" | "stairs" | "lift" | "parking" | "gate" | "perimeter" | "pool" | "restaurant" | "bar" | "gym" | "kitchen" | "store" | "back_office" | "server_room" | "other";

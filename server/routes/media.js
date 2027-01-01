@@ -4,7 +4,8 @@
 // channels, programmes, adverts, messages and to change a screen's channel; "media.setup" (plus a fresh sign-in) to
 // pair and remove screens and choose the media folder. Every change is audited.
 // Screens (the /tv player): an X-Maiki-Screen key from pairing, scoped to their own property and to the TV endpoints.
-// Files: GET /v1/media/file/:id with a signed, expiring link (a <video> cannot send a header).
+// Files: GET /v1/media/file/:id with a signed, expiring link (a <video> cannot send a header); thumbnails the same at
+// GET /v1/media/thumb/:id (made on the media server; a thumbnail link never plays the film).
 const fs = require("fs");
 const scope = require("../lib/scope");
 const db = require("../db/connection");
@@ -67,6 +68,7 @@ function shapeItem(r, withUrl = false) {
     sizeBytes: Number(r.size_bytes) || 0, durationSec: r.duration_s == null ? null : Number(r.duration_s), playable: !!Number(r.playable), missing: !!Number(r.missing),
     needs: !Number(r.playable) ? "convert" : Number(r.missing) ? "missing" : !M.isImage(r) && !(Number(r.duration_s) > 0) ? "length" : null,
     onDemand: !!Number(r.on_demand ?? 1), addedAt: M.iso(r.added_at), storedOn: r.stored_on === "store" ? "store" : "local", ...(withUrl && Number(r.playable) && !Number(r.missing) ? { url: M.signedUrl(r.id, 2 * 3600000) } : {}),
+    ...(withUrl && M.thumbUrl(r) ? { thumbUrl: M.thumbUrl(r) } : {}),
   };
 }
 const shapeEntry = (e) => ({ start: new Date(e.start).toISOString(), end: new Date(e.end).toISOString(), mediaId: e.mediaId, title: e.title, kind: e.kind, itemKind: e.itemKind, image: e.image, fixed: !!e.fixed, campaignId: e.campaignId || null, rating: e.rating });
@@ -116,6 +118,7 @@ async function overview(req, res, { propertyId: pid }) {
       folder: s.folder || "", folderPath: perms.can(auth, "media.setup") ? await folderPathOf(pid, s.folder) : "", adEveryMin: Number(s.ad_every_min), adsPerBreak: Number(s.ads_per_break),
       welcomeTitle: s.welcome_title || "", welcomeText: s.welcome_text || "", wifiOnTv: !!Number(s.wifi_on_tv), greetByName: s.greet_by_name === undefined ? true : !!Number(s.greet_by_name), lastScanAt: s.last_scan_at, lastScanNote: s.last_scan_note || "",
       maxUploadMb: Math.round(M.maxUploadBytes() / 1048576), onDemand: !!Number(s.on_demand), onDemandRating: s.on_demand_rating || "16",
+      guestWatch: !!Number(s.guest_watch), staffWatch: !!Number(s.staff_watch),
     },
     channels: ctx.channels.map((c) => shapeChannel(c, ctx)),
     screens: shaped,
@@ -355,6 +358,40 @@ async function file(req, res, { id }) {
     s.on("error", () => { res.destroy(); resolve(); });
     res.on("close", () => { s.destroy(); resolve(); });
     s.pipe(res);
+  });
+}
+
+// GET|HEAD /v1/media/thumb/:id?e=&s=   signed link to a film's thumbnail, made on its media server (404 until it is made)
+async function thumb(req, res, { id }) {
+  const q = qs(req);
+  if (!/^med_[0-9a-f]{12}$/.test(id) || !M.checkThumbSignature(id, q.get("e"), q.get("s"))) throw new HttpError(403, "forbidden", "this link is not valid or has expired");
+  const it = await tenant.system(() => db.get("SELECT * FROM media_items WHERE id = ? AND removed_at IS NULL", [id]));
+  if (!it || !M.thumbUrl(it)) throw new HttpError(404, "not_found");
+  let r;
+  try {
+    const t = await tenant.system(() => MS.target(it.property_id));
+    if (!t) throw new HttpError(404, "not_found");
+    const s = it.source === "folder" ? await tenant.system(() => M.settings(it.property_id)) : null;
+    r = await MS.openThumb(t, MS.placeOf(it, s && M.validFolder(s.folder) ? s.folder : it.property_id));
+  } catch (e) {
+    if (e instanceof HttpError) throw e;
+    await tenant.system(() => MS.noteDown(it.property_id, e)).catch(() => {});
+    throw storeError(e);
+  }
+  if (!r.stream) { res.setHeader("Cache-Control", "private, max-age=300"); throw new HttpError(404, "not_found", "no thumbnail yet"); }
+  const len = Number(r.headers["content-length"]);
+  if (String(r.headers["content-type"]) !== "image/jpeg" || !(len > 0 && len <= 2 * 1024 * 1024)) { r.req.destroy(); throw new HttpError(404, "not_found"); }
+  res.statusCode = 200;
+  res.setHeader("Content-Type", "image/jpeg");
+  res.setHeader("Content-Length", String(len));
+  res.setHeader("Cache-Control", "private, max-age=86400");
+  res.setHeader("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
+  if (req.method === "HEAD") { r.stream.resume(); return res.end(); }
+  await new Promise((resolve) => {
+    r.stream.on("error", () => { res.destroy(); resolve(); });
+    res.on("close", () => { r.req.destroy(); resolve(); });
+    r.stream.on("end", resolve);
+    r.stream.pipe(res);
   });
 }
 
@@ -791,7 +828,8 @@ async function removeScreen(req, res, { id }) {
   publish(s.property_id);
   json(res, 200, { ok: true });
 }
-// POST /v1/properties/:propertyId/media/settings   { folder, adEveryMin, adsPerBreak, welcomeTitle, welcomeText, wifiOnTv, greetByName, onDemand, onDemandRating }
+// POST /v1/properties/:propertyId/media/settings   { folder, adEveryMin, adsPerBreak, welcomeTitle, welcomeText, wifiOnTv, greetByName, onDemand, onDemandRating,
+//                                                    guestWatch, staffWatch }
 async function saveSettings(req, res, { propertyId: pid }, b) {
   const auth = allowed(req, res, pid, "media.setup"); if (!auth) return;
   await M.ensureSettings(pid);
@@ -806,6 +844,8 @@ async function saveSettings(req, res, { propertyId: pid }, b) {
   if (b.greetByName !== undefined) await db.run("UPDATE media_settings SET greet_by_name = ? WHERE property_id = ?", [b.greetByName ? 1 : 0, pid]);
   if (b.onDemand !== undefined) await db.run("UPDATE media_settings SET on_demand = ? WHERE property_id = ?", [b.onDemand ? 1 : 0, pid]);
   if (b.onDemandRating !== undefined) await db.run("UPDATE media_settings SET on_demand_rating = ? WHERE property_id = ?", [V.oneOf(b.onDemandRating, RATINGS, { field: "onDemandRating" }), pid]);
+  if (b.guestWatch !== undefined) await db.run("UPDATE media_settings SET guest_watch = ? WHERE property_id = ?", [b.guestWatch ? 1 : 0, pid]);
+  if (b.staffWatch !== undefined) await db.run("UPDATE media_settings SET staff_watch = ? WHERE property_id = ?", [b.staffWatch ? 1 : 0, pid]);
   await repo.audit(auth.sub, "media.settings_changed", { propertyId: pid, folder, changed: Object.keys(b) });
   publish(pid);
   json(res, 200, { ok: true, folderPath: await folderPathOf(pid, folder) });
@@ -961,6 +1001,28 @@ async function guestTv(req, res) {
     channels: channels.map((c) => ({ id: c.id, number: Number(c.number), name: c.name, live: !!c.live_path })),
   });
 }
+// ------------------------------------------------------------------ Movies & series: watch on a phone or laptop
+// The titles marked "On demand" (within the on-demand age limit), each with a play link and its thumbnail. The property
+// switches it on for guests and for staff apart (TV settings); off, the list is 404 and the apps hide the menu.
+const WATCH_MAX = 1000;
+async function watchOut(res, pid, flag) {
+  const ctx = await M.context(pid);
+  if (!Number(ctx.settings[flag])) throw new HttpError(404, "not_found");
+  const titles = M.titlesOnDemand(ctx).slice(0, WATCH_MAX).map((it) => filmOut(it, true));
+  json(res, 200, { titles, rating: ctx.settings.on_demand_rating || "16", serverTime: nowIso() });
+}
+// GET /v1/guest/media/watch   for the guest's own property (the Watch tab)
+async function guestWatch(req, res) {
+  const a = guestOf(req, res); if (!a) return;
+  return watchOut(res, a.propertyId, "guest_watch");
+}
+// GET /v1/properties/:propertyId/media/watch   for the property's staff (Movies & series in the portal)
+async function staffWatch(req, res, { propertyId: pid }) {
+  const auth = requireAuth(req, res); if (!auth) return;
+  if (auth.role === "guest" || !scope.canReach(auth, pid)) throw new HttpError(404, "not_found");
+  return watchOut(res, pid, "staff_watch");
+}
+
 // POST /v1/guest/media/tv   { kind: channel|next|prev|volume|mute|film|pause|resume|stop, channelId?, mediaId?, volume? (0-100), screenId? }
 async function guestTvCommand(req, res, _p, b) {
   const a = guestOf(req, res); if (!a) return;
@@ -1004,7 +1066,7 @@ async function tvSchedule(req, res, { id }) {
   // (what already finished is dropped first, so 400 short clips still reach well past now)
   const entries = M.scheduleFor(ctx, ch, now - 3600000, now + 12 * 3600000).filter((e) => e.end > now - 60000).slice(0, 400);
   const urls = {};
-  for (const e of entries) if (!urls[e.mediaId]) { const it = ctx.items.get(e.mediaId); urls[e.mediaId] = { url: M.signedUrl(e.mediaId, 36 * 3600000), mime: it.mime, ...infoOf(it) }; }
+  for (const e of entries) if (!urls[e.mediaId]) { const it = ctx.items.get(e.mediaId); urls[e.mediaId] = { url: M.signedUrl(e.mediaId, 36 * 3600000), mime: it.mime, ...(M.thumbUrl(it) ? { thumbUrl: M.thumbUrl(it, 36 * 3600000) } : {}), ...infoOf(it) }; }
   json(res, 200, { channel: { id: ch.id, number: Number(ch.number), name: ch.name, kind: ch.kind }, entries: entries.map(shapeEntry), media: urls, serverTime: new Date(now).toISOString() });
 }
 /** What a guest sees about a title on the TV: one line of description, genre, year, length, rating. */
@@ -1027,7 +1089,7 @@ async function tvGuide(req, res) {
   json(res, 200, { channels, serverTime: new Date(now).toISOString() });
 }
 /** A title as the on-demand menu lists it (on the TV, with a playable link). */
-const filmOut = (it, withUrl) => ({ id: it.id, kind: it.kind, title: it.title, ...infoOf(it), ...(withUrl ? { url: M.signedUrl(it.id, 8 * 3600000) } : {}) });
+const filmOut = (it, withUrl) => ({ id: it.id, kind: it.kind, title: it.title, ...infoOf(it), ...(withUrl ? { url: M.signedUrl(it.id, 8 * 3600000) } : {}), ...(M.thumbUrl(it) ? { thumbUrl: M.thumbUrl(it) } : {}) });
 // GET /v1/tv/films   films on demand for this room TV (404 when the property has not switched them on)
 async function tvFilms(req, res) {
   const s = await screenAuth(req);
@@ -1056,8 +1118,8 @@ async function tvPlays(req, res, _p, b) {
 }
 
 module.exports = {
-  overview, library, scanFolder, uploadStart, uploadChunk, uploadFinish, uploadCancel, updateItem, removeItem, file, createChannel, updateChannel, removeChannel, setPlaylist, guide, addSlot, removeSlot,
+  overview, library, scanFolder, uploadStart, uploadChunk, uploadFinish, uploadCancel, updateItem, removeItem, file, thumb, createChannel, updateChannel, removeChannel, setPlaylist, guide, addSlot, removeSlot,
   campaigns, createCampaign, updateCampaign, removeCampaign, createMessage, endMessage, listScreens, pairScreen, updateScreen, tuneScreens, removeScreen, saveSettings,
-  tvPair, tvPairPoll, tvState, tvSchedule, tvGuide, tvFilms, tvPlays, tvLive, tvLiveFile, tvCommands, guestTv, guestTvCommand, pushCommand, PLACES,
+  tvPair, tvPairPoll, tvState, tvSchedule, tvGuide, tvFilms, tvPlays, tvLive, tvLiveFile, tvCommands, guestTv, guestTvCommand, guestWatch, staffWatch, pushCommand, PLACES,
   storeGet, storeSave, storeTest, convertGet,
 };

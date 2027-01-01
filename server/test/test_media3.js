@@ -170,6 +170,35 @@ process.on("exit", () => { for (const k of kids) try { k.kill("SIGKILL"); } catc
   await call("POST", `${K}/media/settings`, { onDemand: false }, sup);
   T("switching it off again stops the phone starting films", (await call("POST", "/v1/guest/media/tv", { kind: "film", mediaId: city.id }, G)).s === 400 && !((await call("GET", "/v1/guest/media/tv", null, G)).j.films || []).length);
 
+  // ================= Movies & series: watch on a phone or laptop
+  const ov2 = (await call("GET", `${K}/media`, null, mgr)).j;
+  T("Movies & series is off for guests and staff until switched on", ov2.settings.guestWatch === false && ov2.settings.staffWatch === false);
+  T("...so the guest's list and the staff list are 404", (await call("GET", "/v1/guest/media/watch", null, G)).s === 404 && (await call("GET", `${K}/media/watch`, null, front)).s === 404);
+  T("the front desk cannot switch it (TV settings need media setup)", (await call("POST", `${K}/media/settings`, { guestWatch: true }, front)).s === 403);
+  r = await call("POST", `${K}/media/settings`, { guestWatch: true }, sup);
+  T("switched on for guests", r.s === 200 && (await call("GET", `${K}/media`, null, mgr)).j.settings.guestWatch === true);
+  r = await call("GET", "/v1/guest/media/watch", null, G);
+  const wids = (r.j.titles || []).map((f) => f.id);
+  T("the guest lists the on-demand films and episodes, each with a play link", r.s === 200 && wids.includes(city.id) && wids.includes(ep1.id) && r.j.titles.every((f) => /^\/v1\/media\/file\//.test(f.url)), JSON.stringify(r.j).slice(0, 200));
+  T("...not titles kept off on-demand, nor adverts", !wids.includes(sav.id) && r.j.titles.every((f) => f.kind === "film" || f.kind === "episode"));
+  T("...and the episode carries its series, season and number", r.j.titles.some((f) => f.id === ep1.id && f.series && f.season != null && f.episode != null));
+  const gp = await call("GET", r.j.titles.find((f) => f.id === city.id).url, null, null, { Range: "bytes=0-99" });
+  T("...and the film plays on the guest's phone", gp.s === 206 || gp.s === 200, String(gp.s));
+  T("the room TVs' own switch does not decide it (films on demand on TVs is off)", r.s === 200);
+  T("staff still get 404 while only guests are switched on", (await call("GET", `${K}/media/watch`, null, front)).s === 404);
+  await call("POST", `${K}/media/settings`, { staffWatch: true }, sup);
+  r = await call("GET", `${K}/media/watch`, null, front);
+  T("switched on for staff: the front desk lists the same titles", r.s === 200 && (r.j.titles || []).some((f) => f.id === city.id));
+  T("a guest cannot use the staff list", (await call("GET", `${K}/media/watch`, null, G)).s === 404);
+  T("staff cannot list another property's titles", (await call("GET", "/v1/properties/prop_other/media/watch", null, front)).s === 404);
+  T("signed out, no list", (await call("GET", "/v1/guest/media/watch")).s === 401 && (await call("GET", `${K}/media/watch`)).s === 401);
+  await call("POST", `${K}/media/settings`, { onDemandRating: "16" }, sup);
+  T("the age limit applies here too (the 18+ film is held back)", !((await call("GET", "/v1/guest/media/watch", null, G)).j.titles || []).some((f) => f.id === city.id));
+  await call("POST", `${K}/media/settings`, { guestWatch: false, staffWatch: false }, sup);
+  T("switched off again: both 404", (await call("GET", "/v1/guest/media/watch", null, G)).s === 404 && (await call("GET", `${K}/media/watch`, null, front)).s === 404);
+  r = await call("GET", "/v1/audit-log?action=media.settings_changed&limit=10", null, sup);
+  T("the switches are audited", (r.j.entries || []).some((e) => (e.details?.changed || []).includes("guestWatch")));
+
   // ================= the server's disk
   port = FULL_PORT;
   const fullEnv = TD.fresh("test_media3-full");

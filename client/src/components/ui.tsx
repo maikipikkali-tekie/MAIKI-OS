@@ -1,6 +1,6 @@
 // Shared building blocks for all three apps. Everything a person typed is rendered as React text
 // (never as HTML), so hostile text in a ticket can never run.
-import { useState, type ButtonHTMLAttributes, type PointerEvent as ReactPointerEvent, type ComponentType, type SVGProps, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes, type HTMLAttributes } from "react";
+import { useState, type ButtonHTMLAttributes, type PointerEvent as ReactPointerEvent, type ComponentType, type SVGProps, type InputHTMLAttributes, type Ref, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes, type HTMLAttributes } from "react";
 import {
   AlarmClockOff, Archive, ArrowRight, ArrowUpRight, Camera, CheckCheck, ChevronDown, Flag, LoaderCircle, Lock, MessageSquare, Plus, RefreshCw, RotateCcw, Timer, TriangleAlert, Truck, Undo2, UserCheck,
 } from "lucide-react";
@@ -171,7 +171,7 @@ export function Label({ htmlFor, children, className }: { htmlFor?: string; chil
   return <label htmlFor={htmlFor} className={cx("mt-3 mb-1.5 block text-[12.5px] font-medium text-mute", className)}>{children}</label>;
 }
 
-export function Input({ className, ...rest }: InputHTMLAttributes<HTMLInputElement>) {
+export function Input({ className, ...rest }: InputHTMLAttributes<HTMLInputElement> & { ref?: Ref<HTMLInputElement> }) {
   return <input className={cx(fieldClass, className)} {...rest} />;
 }
 

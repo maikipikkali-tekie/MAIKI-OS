@@ -8,7 +8,7 @@
 //             <MAIKI_STORE_DIR>/tmp/                     uploads under way
 //   trust     every call is signed with the store password (lib/storesign.js: time, nonce, body hash, no replays).
 //             Playback is a signed, expiring link to one file (a TV's <video> cannot send a header). /health says only
-//             "ok". The password comes from MAIKI_STORE_PASSWORD_FILE (or MAIKI_STORE_PASSWORD) and is never logged.
+//             "ok". Thumbnails: /thumb/..., signed the same way with a key of their own. The password comes from MAIKI_STORE_PASSWORD_FILE (or MAIKI_STORE_PASSWORD) and is never logged.
 //   safety    every path stays inside its folder (no "..", no hidden files, links never followed); uploads must fit and
 //             still leave MAIKI_DISK_RESERVE_MB (default 2048) free; pieces at most 8 MB; bodies and lists are capped.
 "use strict";
@@ -253,12 +253,33 @@ async function play(req, res, url) {
   });
 }
 
+// ------------------------------------------------------------------ thumbnails (made by the converter, convert.sh)
+/** Where a file's thumbnail is: <area>/.thumbs/<owner>/<file path>.jpg (hidden: lists skip names starting with "."). */
+function thumbOf(area, owner, rel) {
+  fileOf(area, owner, rel); // the same rules as the file itself: known area, owner and a clean path
+  return inside(dirOf(area, ".thumbs", owner), `${rel}.jpg`);
+}
+function thumb(req, res, url) {
+  const parts = url.pathname.split("/").slice(2).map((p) => { try { return decodeURIComponent(p); } catch { return "\0"; } });
+  const [area, owner, ...rest] = parts;
+  const rel = rest.join("/");
+  if (!area || !owner || !rel || !sign.thumbOk(SECRET, `${area}/${owner}/${rel}`, url.searchParams.get("e"), url.searchParams.get("s"))) refuse(403, "forbidden", "this link is not valid or has expired");
+  const file = thumbOf(area, owner, rel);
+  let st; try { st = fs.lstatSync(file); } catch { refuse(404, "not_found", "no thumbnail yet"); }
+  if (!st.isFile() || st.size > 2 * 1024 * 1024) refuse(404, "not_found", "no thumbnail yet");
+  const body = fs.readFileSync(file);
+  if (body[0] !== 0xff || body[1] !== 0xd8) refuse(404, "not_found", "no thumbnail yet"); // only a JPEG is ever sent
+  res.writeHead(200, { "Content-Type": "image/jpeg", "Content-Length": String(body.length), "Cache-Control": "private, max-age=86400", "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'", "X-Content-Type-Options": "nosniff" });
+  res.end(req.method === "HEAD" ? undefined : body);
+}
+
 // ------------------------------------------------------------------ the routes
 async function handle(req, res) {
   const url = new URL(req.url, "http://store");
   const p = url.pathname;
   if (p === "/health" && req.method === "GET") return send(res, 200, { ok: true });
   if (p.startsWith("/play/") && (req.method === "GET" || req.method === "HEAD")) return play(req, res, url);
+  if (p.startsWith("/thumb/") && (req.method === "GET" || req.method === "HEAD")) return thumb(req, res, url);
   if (req.method === "GET" && p === "/v1/info") {
     await signed(req, 0);
     const u = diskUse() || {};

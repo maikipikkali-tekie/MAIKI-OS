@@ -6,6 +6,7 @@
 //              off, a body that does not match its hash, and any signature it has already seen (no replays).
 //   playback   a TV's <video> cannot send headers, so films are fetched with an expiring link:
 //              /play/<area>/<owner>/<file>?e=<expiry ms>&s=<signature>, signed with a key derived from the password.
+//              /thumb/<area>/<owner>/<file>?e=&s= the same for a film's thumbnail, with a key of its own.
 //              A link names one file, and only until it expires.
 const crypto = require("crypto");
 
@@ -52,4 +53,19 @@ function playOk(secret, rel, e, s, now = Date.now()) {
   return same(String(s || ""), playSig(secret, rel, exp));
 }
 
-module.exports = { WINDOW_MS, sha256, headers, check, playLink, playOk };
+// Thumbnails (the still the media server makes of each film) have their own key: a thumbnail link never opens the film,
+// and a film's play link never opens its thumbnail.
+const thumbKey = (secret) => crypto.createHmac("sha256", String(secret)).update("maiki-media-thumb").digest();
+const thumbSig = (secret, rel, exp) => crypto.createHmac("sha256", thumbKey(secret)).update(`${rel}.${exp}`).digest("base64url").slice(0, 32);
+/** A thumbnail link's path and query for one file's picture: rel is "<area>/<owner>/<file path>" of the film itself. */
+function thumbLink(secret, rel, ttlMs) {
+  const exp = Math.ceil((Date.now() + ttlMs) / 60000) * 60000;
+  return `/thumb/${rel.split("/").map(encodeURIComponent).join("/")}?e=${exp}&s=${thumbSig(secret, rel, exp)}`;
+}
+function thumbOk(secret, rel, e, s, now = Date.now()) {
+  const exp = Number(e);
+  if (!Number.isFinite(exp) || exp < now || exp > now + 3 * 86400000) return false;
+  return same(String(s || ""), thumbSig(secret, rel, exp));
+}
+
+module.exports = { WINDOW_MS, sha256, headers, check, playLink, playOk, thumbLink, thumbOk };

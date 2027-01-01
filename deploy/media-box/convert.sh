@@ -28,18 +28,25 @@
 # and not tried again until its size changes. What it is doing, with the percentage and the time taken, is in
 # library/.convert/status.json, which the portal shows (TV & media > Library).
 #
+# 3. Thumbnails. Every ready film, and every video uploaded in the portal, gets one small picture (480 px JPEG), taken
+#    about a tenth of the way in: library/.thumbs/<same path>.jpg and uploads/.thumbs/<property>/<file>.jpg. The
+#    media server sends them (signed links), so the portal, the guest app and the TVs show pictures at once instead of
+#    each browser cutting its own out of the video.
+#
 # By hand: docker compose run --rm converter once   (one pass, then stops)
 #          docker logs -f media-box-converter-1       (what it is doing)
 set -u
 LIB=${LIBRARY_DIR:-/srv/maiki/library}
 ORIG="$LIB/.originals"     # hidden: the store and the app skip names starting with "."
 QUAR="$LIB/.quarantine"
+THUMBS="$LIB/.thumbs"      # one picture a film, made here (see thumbs below)
+UPLOADS=${UPLOADS_DIR:-/srv/maiki/uploads}
 STATE="$LIB/.convert"
 EVERY_MIN=${CONVERT_EVERY_MIN:-10}
 RESERVE_MB=${MAIKI_DISK_RESERVE_MB:-2048}
 KEEP=${KEEP_ORIGINALS:-yes}
 MARK=maiki-ready
-mkdir -p "$STATE" "$ORIG" "$QUAR"
+mkdir -p "$STATE" "$ORIG" "$QUAR" "$THUMBS"
 touch "$STATE/failed" "$STATE/checked" "$STATE/flagged" "$STATE/history" "$STATE/files"
 TAB=$(printf '\t')
 
@@ -220,14 +227,44 @@ check_new() {
   done
 }
 
+# thumb_one <film> <picture>: one small still (480 px wide, JPEG) of a ready film, taken about a tenth of the way in
+# (the "thumbnail" filter picks the most typical of 60 frames there, so it is not a black frame between scenes). Made
+# again only when the film is newer than its picture. A film that gives no picture keeps none: the portal falls back.
+thumb_one() {
+  f=$1; t=$2
+  [ -s "$t" ] && [ "$t" -nt "$f" ] && return 0
+  len=$(secs "$f"); len=${len:-0}; at=$(( len / 10 ))
+  [ "$at" -lt 5 ] && at=5; [ "$len" -gt 0 ] && [ "$at" -ge "$len" ] && at=$(( len / 2 ))
+  mkdir -p "$(dirname "$t")" || return 1
+  if nice -n 19 ffmpeg -nostdin -hide_banner -loglevel error -y -ss "$at" -i "$f" -map 0:V:0 -an -sn -dn \
+       -vf "thumbnail=60,scale=480:-2" -frames:v 1 -q:v 5 -c:v mjpeg -f mjpeg "$t.part" 2>/dev/null && [ -s "$t.part" ]; then
+    mv -f "$t.part" "$t"
+  else rm -f "$t.part"; return 1; fi
+}
+# thumbs: a picture for every ready film (library/.thumbs/<same path>.jpg) and every uploaded video
+# (uploads/.thumbs/<property>/<file>.jpg); the media server sends them to the portal, the guest app and the TVs
+thumbs() {
+  grep "^ready$TAB" "$STATE/files" | cut -f2- | while IFS= read -r r; do [ -f "$LIB/$r" ] && thumb_one "$LIB/$r" "$THUMBS/$r.jpg"; done
+  [ -d "$UPLOADS" ] || return 0
+  find "$UPLOADS" -mindepth 2 -maxdepth 2 -path "$UPLOADS/.*" -prune -o -type f \( -name '*.mp4' -o -name '*.webm' -o -name '*.mov' -o -name '*.m4v' \) -print 2>/dev/null |
+    while IFS= read -r f; do thumb_one "$f" "$UPLOADS/.thumbs/${f#"$UPLOADS"/}.jpg"; done
+}
+
 pass() {
   PASS_AT=$(now); STATE_NOW=checking
   find "$LIB" -mindepth 1 -name '.*' -prune -o -type f -mmin +2 -print > "$STATE/list" 2>/dev/null
   : > "$STATE/files"
   while IFS= read -r f; do check "$f" && list_file "$f"; done < "$STATE/list"
   STATE_NOW=working; write_status
+  thumbs
   grep "^waiting$TAB" "$STATE/files" | cut -f2- > "$STATE/todo"
-  while IFS= read -r r; do [ -f "$LIB/$r" ] && convert_one "$LIB/$r"; check_new; write_status; done < "$STATE/todo"
+  while IFS= read -r r; do
+    [ -f "$LIB/$r" ] && convert_one "$LIB/$r"
+    # the new MP4 gets its picture straight away, not at the end of a long pass
+    d="$LIB/${r%.*}.mp4"; [ -f "$d" ] && [ "$(mark "$d")" = "$MARK" ] && thumb_one "$d" "$THUMBS/$(rel_of "$d").jpg"
+    check_new; write_status
+  done < "$STATE/todo"
+  thumbs
   STATE_NOW=idle; write_status
 }
 

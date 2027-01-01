@@ -4,7 +4,7 @@ import { lazy, Suspense } from "react";
 // Maiki OS staff portal: overview, support, rooms, network, facilities, settings, admin.
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
-  BedDouble, BrushCleaning, Building2, Command, KeySquare, LayoutDashboard, LifeBuoy, LogOut, MoreHorizontal, Network, ScrollText, Search, ShieldCheck, Tags, UserCog, X, ChartColumn, Zap, Tv, Cctv, Plug,
+  BedDouble, BrushCleaning, Building2, Command, KeySquare, LayoutDashboard, LifeBuoy, LogOut, MoreHorizontal, Network, ScrollText, Search, ShieldCheck, Tags, UserCog, X, ChartColumn, Zap, Tv, Cctv, Plug, Clapperboard,
 } from "lucide-react";
 import { get, setToken } from "../../api/client";
 import type { Facility, Me, Permission, PropertiesList, PropertySummary, SignInResult } from "../../api/types";
@@ -26,6 +26,7 @@ import { LiveAlerts } from "../../components/livealerts";
 const ReportsPage = lazy(() => import("./ReportsPage").then(m => ({default:m.ReportsPage})));
 const EnergyPage = lazy(() => import("./EnergyPage").then(m => ({default:m.EnergyPage})));
 const MediaPage = lazy(() => import("./MediaPage").then(m => ({default:m.MediaPage})));
+const WatchPage = lazy(() => import("./WatchPage").then(m => ({default:m.WatchPage})));
 const VisionPage = lazy(() => import("./VisionPage").then(m => ({default:m.VisionPage})));
 const IntegrationsPage = lazy(() => import("./IntegrationsPage").then(m => ({default:m.IntegrationsPage})));
 import { StatusCard } from "./StatusCard";
@@ -142,6 +143,16 @@ function Portal({ me, isSupport, pid, properties, setPid, reloadProperties, fac,
   }), [me, setMe, isSupport, fac, setFac, pid, properties, setPid, reloadProperties, openChangePassword]);
 
   useEffect(() => { setMore(false); }, [hash]);
+  // Movies & series shows in the menu only where the property has switched it on for staff (TV settings); asked again
+  // on leaving TV & media, where the switch is.
+  const [watchOn, setWatchOn] = useState(false);
+  const onMedia = hash.startsWith("#/media");
+  useEffect(() => {
+    if (!pid) { setWatchOn(false); return; }
+    let alive = true;
+    get(`/v1/properties/${pid}/media/watch`).then(() => alive && setWatchOn(true), () => alive && setWatchOn(false));
+    return () => { alive = false; };
+  }, [pid, onMedia]);
 
   const [path, query] = hash.split("?");
   const can = ctx.can;
@@ -164,6 +175,7 @@ function Portal({ me, isSupport, pid, properties, setPid, reloadProperties, fac,
     { href: "#/vision", label: "Vision", icon: <Cctv className="size-[18px]" /> },
     { href: "#/reports", label: "Reports", icon: <ChartColumn className="size-[18px]" /> },
     { href: "#/integrations", label: "Integrations", icon: <Plug className="size-[18px]" /> },
+    ...(watchOn ? [{ href: "#/watch", label: "Movies & series", icon: <Clapperboard className="size-[18px]" /> }] : []),
   ].filter((n) => n.href === "#/cleaning" ? canClean : (() => { const p = pageNeeds(n.href); return !p || can(p); })());
   const account: NavItem[] = [
     { href: "#/settings", label: "My account", icon: <UserCog className="size-[18px]" /> },
@@ -301,7 +313,7 @@ function PropertySwitch({ className }: { className?: string }) {
 // (The phone tab bar and Jump to… keep the flat order, so the four most used pages stay on the tab bar.)
 const NAV_GROUPS = [
   { title: "Operations", hrefs: ["#/overview", "#/support", "#/rooms", "#/cleaning", "#/facilities"] },
-  { title: "Property systems", hrefs: ["#/network", "#/energy", "#/media", "#/vision"] },
+  { title: "Property systems", hrefs: ["#/network", "#/energy", "#/media", "#/vision", "#/watch"] },
   { title: "Insight", hrefs: ["#/reports", "#/integrations"] },
 ];
 
@@ -368,6 +380,7 @@ function route(path: string, q: URLSearchParams): ReactNode {
   if (path === "#/reports") return <ReportsPage />;
   if (path === "#/energy") return <EnergyPage />;
   if (path === "#/media") return <MediaPage />;
+  if (path === "#/watch") return <WatchPage />;
   if (path === "#/vision") return <VisionPage />;
   if (path === "#/integrations") return <IntegrationsPage />;
   return <p>Page not found.</p>;

@@ -132,6 +132,22 @@ const filesUnder = (dir) => { const out = []; const walk = (d) => { let e = []; 
   T("even a signed link cannot leave its folder", r.s >= 400 && !r.b.toString().includes("not for anyone"), String(r.s));
   r = await signedReq("GET", "/v1/files/stat?area=library&owner=Films&file=..%2F..%2Fsecret.txt");
   T("file checks cannot leave their folder either", r.s === 400);
+  // thumbnails (made by the converter): library/.thumbs/<folder>/<file>.jpg, their own signed links
+  const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(800, 7), Buffer.from([0xff, 0xd9])]);
+  const thumbLink = sign.thumbLink(PASSWORD, "library/Films/Lake Film (2020).mp4", 60000);
+  T("a film with no thumbnail yet: 404", (await req(STORE, "GET", thumbLink)).s === 404);
+  fs.mkdirSync(path.join(STORE_DIR, "library", ".thumbs", "Films"), { recursive: true });
+  fs.writeFileSync(path.join(STORE_DIR, "library", ".thumbs", "Films", "Lake Film (2020).mp4.jpg"), JPEG);
+  r = await req(STORE, "GET", thumbLink);
+  T("a signed thumbnail link sends the picture (a JPEG, cached, nosniff)", r.s === 200 && r.b.equals(JPEG) && r.h["content-type"] === "image/jpeg" && /max-age/.test(r.h["cache-control"]) && r.h["x-content-type-options"] === "nosniff");
+  T("a film's play link does not open its thumbnail", (await req(STORE, "GET", link.replace("/play/", "/thumb/"))).s === 403);
+  T("a thumbnail link does not play the film", (await req(STORE, "GET", thumbLink.replace("/thumb/", "/play/"))).s === 403);
+  T("a changed or expired thumbnail link is refused", (await req(STORE, "GET", tamper(thumbLink))).s === 403 && (await req(STORE, "GET", sign.thumbLink(PASSWORD, "library/Films/Lake Film (2020).mp4", -120000))).s === 403);
+  r = await req(STORE, "GET", sign.thumbLink(PASSWORD, "library/Films/../../secret.txt", 60000));
+  T("even a signed thumbnail link cannot leave its folder", r.s >= 400 && !r.b.toString().includes("not for anyone"), String(r.s));
+  fs.writeFileSync(path.join(STORE_DIR, "library", ".thumbs", "Films", "Odd.mp4.jpg"), "<html>not a picture</html>");
+  T("a thumbnail file that is not a JPEG is never sent", (await req(STORE, "GET", sign.thumbLink(PASSWORD, "library/Films/Odd.mp4", 60000))).s === 404);
+  T("the thumbnails folder never shows in the library list", !JSON.stringify((await signedReq("GET", "/v1/list?folder=Films")).j).includes(".thumbs"));
   r = await signedReq("POST", "/v1/files/delete", { pid: "..", file: "secret.txt" });
   T("deletes cannot name a file outside the uploads", r.s >= 400 && fs.existsSync(path.join(STORE_DIR, "secret.txt")));
   r = await signedReq("POST", "/v1/uploads", { pid: "prop_kilimani", id: "med_00000000000f", size: 1000 }, PASSWORD, FULL);
@@ -196,6 +212,16 @@ const filesUnder = (dir) => { const out = []; const walk = (d) => { let e = []; 
   r = await call("GET", big.url);
   T("...and whole", r.s === 200 && sha(r.b) === sha(BIG) && r.h["content-type"] === "video/mp4");
   T("a changed link still does not play", (await call("GET", tamper(big.url))).s === 403);
+  T("a video on the media server comes with a thumbnail link", typeof big.thumbUrl === "string" && big.thumbUrl.startsWith(`/v1/media/thumb/${big.id}?`), String(big.thumbUrl));
+  T("...which is 404 until the converter has made the picture", (await call("GET", big.thumbUrl)).s === 404);
+  fs.mkdirSync(path.join(STORE_DIR, "uploads", ".thumbs", "prop_kilimani"), { recursive: true });
+  fs.writeFileSync(path.join(STORE_DIR, "uploads", ".thumbs", "prop_kilimani", `${big.id}.mp4.jpg`), JPEG);
+  r = await call("GET", big.thumbUrl);
+  T("...then the app passes the picture on (a JPEG, cached)", r.s === 200 && r.b.equals(JPEG) && r.h["content-type"] === "image/jpeg" && /max-age=86400/.test(r.h["cache-control"]), `${r.s} ${r.h["content-type"]}`);
+  T("a thumbnail link does not play the film through the app", (await call("GET", big.thumbUrl.replace("/thumb/", "/file/"))).s === 403);
+  T("a play link does not open the thumbnail", (await call("GET", big.url.replace("/file/", "/thumb/"))).s === 403);
+  T("a changed thumbnail link is refused", (await call("GET", tamper(big.thumbUrl))).s === 403);
+  T("a video kept on the app server has no thumbnail link (the browser makes its own)", !localA.thumbUrl);
   r = await upload(mgr, "Notes.mp4", Buffer.from("<html>not a video</html>".padEnd(400, " ")));
   await sleep(200); // the store is told to drop it without waiting
   T("a file that is not a video or picture is refused before the store keeps it", r.chunk && r.chunk.s === 415 && filesUnder(path.join(STORE_DIR, "tmp")).length === 0, `${r.chunk && r.chunk.s} ${filesUnder(path.join(STORE_DIR, "tmp")).length}`);
@@ -242,6 +268,8 @@ const filesUnder = (dir) => { const out = []; const walk = (d) => { let e = []; 
   T("its film is listed with its length, kept on the media server", film && film.durationSec === 600 && film.storedOn === "store" && film.kind === "film", JSON.stringify(film));
   r = await call("GET", film.url, null, null, { Range: "bytes=0-99" });
   T("...and plays through the app", r.s === 206 && r.b.equals(FILM.subarray(0, 100)));
+  r = await call("GET", film.thumbUrl || "/none");
+  T("...and its thumbnail comes from the library's thumbnails folder", r.s === 200 && r.b.equals(JPEG), `${r.s} ${film.thumbUrl}`);
 
   // ================= the film converter: only files it has checked are listed; its progress, per property
   {

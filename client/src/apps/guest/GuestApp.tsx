@@ -1,10 +1,12 @@
 // The guest's page on their own phone. No account: reception gives a code for the stay.
 // Shows only their own room, the facilities meant for guests, and lets them report problems.
 import { useCallback, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { AirVent, Bath, BedDouble, Check, Clapperboard, ChevronDown, ChevronUp, CircleCheck, CircleDot, Clock, Compass, ConciergeBell, Copy, DoorOpen, GlassWater, Hourglass, KeyRound, LifeBuoy, Lightbulb, LogOut, MapPin, Pause, Play, Square, MessageCircle, MessageCircleQuestion, Send, ShowerHead, Sparkles, Star, Tag, Tv, UtensilsCrossed, Volume2, VolumeX, Wifi, Wrench } from "lucide-react";
+import { AirVent, Cast, Bath, BedDouble, Check, Clapperboard, ChevronDown, ChevronUp, CircleCheck, CircleDot, Clock, Compass, ConciergeBell, Copy, DoorOpen, GlassWater, Hourglass, KeyRound, LifeBuoy, Lightbulb, LogOut, MapPin, Pause, Play, Square, MessageCircle, MessageCircleQuestion, Send, ShowerHead, Sparkles, Star, Tag, Tv, UtensilsCrossed, Volume2, VolumeX, Wifi, Wrench } from "lucide-react";
 import { errText, get, getToken, isApiError, post, setToken } from "../../api/client";
-import type { Facility, GuestCategory, GuestRequestKind, GuestRoomDetail, GuestStatus, GuestStay, GuestTicket, GuestTv, WatchList } from "../../api/types";
+import type { CastInfo, Facility, GuestCategory, GuestRequestKind, GuestRoomDetail, GuestStatus, GuestStay, GuestTicket, GuestTv, WatchList } from "../../api/types";
 import { Watch } from "../../components/watch";
+import { CAST_APPS, wifiQrText } from "../../components/cast";
+import { QrCode } from "../../components/qr";
 import { useToast, useToastClearance } from "../../components/toast";
 import { AsyncButton, Brand, Button, Chip, FactGrid, IconTile, Input, Label, Loading, OpenBadge, SectionTitle, Textarea, hoursText, type TileTone } from "../../components/ui";
 import { ThemeButton } from "../../components/theme";
@@ -195,13 +197,17 @@ function TvRemote() {
   const r = useAsync(() => get<GuestTv>("/v1/guest/media/tv").catch(() => null), []);
   const [vol, setVol] = useState(60);
   const [on, setOn] = useState<string | null>(null);
-  if (!r.data || !r.data.screens.length) return null;
+  if (!r.data) return null;
+  const cast = r.data.cast || null;
+  if (!r.data.screens.length) return cast ? <CastCard cast={cast} /> : null;
   const tvOn = r.data.screens.some((x) => x.online);
   const send = async (body: Record<string, unknown>, what?: string) => {
     try { await post("/v1/guest/media/tv", body); if (what) setOn(what); toast(tvOn ? t("Sent to your TV") : t("Your TV seems to be off. Turn it on, then try again."), !tvOn); }
     catch (e) { toast(errText(e), true); }
   };
   return (
+    <>
+    {cast && <CastCard cast={cast} />}
     <Sheet className="tv-remote space-y-3">
       <SectionTitle className="flex items-center gap-2"><IconTile icon={Tv} tone="violet" size="sm" />{t("Your TV")}</SectionTitle>
       <p className="text-sm text-mute">{t("Use your phone as the TV remote.")}</p>
@@ -242,6 +248,43 @@ function TvRemote() {
           ))}
         </ul>
       </>}
+    </Sheet>
+    </>
+  );
+}
+
+/**
+ * "Watch your own apps": cast from the guest's own phone to the room TV. The Wi-Fi key is the room's own for this
+ * stay (only this room's TV shows in the Cast list) and stops working at check-out.
+ */
+function CastCard({ cast }: { cast: CastInfo }) {
+  const toast = useToast();
+  const [copied, setCopied] = useState(false);
+  const [qr, setQr] = useState(false);
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(cast.wifi.password); setCopied(true); window.setTimeout(() => setCopied(false), 2000); } catch { toast(t("Couldn't copy. Please type it in."), true); }
+  };
+  const step = (n: number) => <span aria-hidden="true" className="cast-step-n grid size-7 shrink-0 place-items-center rounded-full bg-gold/15 text-sm font-bold text-gold">{n}</span>;
+  return (
+    <Sheet className="cast-card space-y-3" data-cast={cast.name}>
+      <SectionTitle className="flex items-center gap-2"><IconTile icon={Cast} tone="violet" size="sm" />{t("Watch your own apps")}</SectionTitle>
+      <p className="text-sm text-mute">{t("Play {apps} from your phone on the room TV, with your own account.", { apps: CAST_APPS })}</p>
+      <ol className="cast-steps space-y-3">
+        <li className="flex gap-3">{step(1)}
+          <div className="min-w-0 flex-1">
+            <p>{t("Join your room's Wi-Fi")}: <b className="cast-ssid break-words">{cast.wifi.name}</b></p>
+            <div className="mt-2 flex items-center justify-between gap-2 rounded-xl border border-edge/10 bg-abyss/40 px-3 py-2">
+              <div className="min-w-0"><div className="text-xs text-mute">{t("Password")}</div><div className="cast-key truncate font-mono text-base tracking-wide">{cast.wifi.password}</div></div>
+              <Button size="sm" variant="ghost" className="cast-copy min-h-12 min-w-12" onClick={copy}>{copied ? <><Check className="size-4" />{t("Copied")}</> : <><Copy className="size-4" />{t("Copy")}</>}</Button>
+            </div>
+          </div>
+        </li>
+        <li className="flex gap-3">{step(2)}<p className="min-w-0 flex-1">{t("Open Netflix, YouTube or another app and sign in with your own account.")}</p></li>
+        <li className="flex gap-3">{step(3)}<p className="min-w-0 flex-1">{t("Tap the Cast icon and choose {tv}.", { tv: cast.name })}</p></li>
+      </ol>
+      <p className="text-xs text-mute">{t("This Wi-Fi key is only for your room and stops working when you check out. When you're done, tap Cast, then Stop casting.")}</p>
+      <Button size="sm" variant="ghost" className="cast-qr-toggle min-h-12" aria-expanded={qr} onClick={() => setQr(!qr)}>{qr ? t("Hide the code") : t("Show a code for another phone")}</Button>
+      {qr && <div className="cast-qr-box"><QrCode text={wifiQrText(cast.wifi.name, cast.wifi.password)} label={t("Code to join your room's Wi-Fi")} className="cast-qr mx-auto block size-48 rounded-lg" /></div>}
     </Sheet>
   );
 }
@@ -291,8 +334,8 @@ function StayCards({ onExpired }: { onExpired: () => void }) {
           <div className="flex items-center gap-3">
             <IconTile icon={Wifi} tone="aqua" size="md" />
             <div className="min-w-0">
-              <div className="text-xs text-mute">{t("Wi-Fi network")}</div>
-              <div className="wifi-name truncate text-lg font-bold">{wifi.name}</div>
+              <div className="text-xs text-mute">{wifi.perRoom ? t("Your room's Wi-Fi") : t("Wi-Fi network")}</div>
+              <div className="wifi-name truncate text-lg font-bold">{wifi.name || t("Wi-Fi")}</div>
             </div>
           </div>
           {wifi.password ? (
@@ -300,7 +343,7 @@ function StayCards({ onExpired }: { onExpired: () => void }) {
               <div className="min-w-0"><div className="text-xs text-mute">{t("Password")}</div><div className="wifi-pass truncate font-mono text-base tracking-wide">{wifi.password}</div></div>
               <Button size="sm" variant="ghost" onClick={copy}>{copied ? <><Check className="size-4" />{t("Copied")}</> : <><Copy className="size-4" />{t("Copy")}</>}</Button>
             </div>
-          ) : <p className="mt-2 text-sm text-mute">{t("No password needed.")}</p>}
+          ) : wifi.perRoom ? <p className="wifi-ask mt-2 text-sm text-mute">{t("Ask reception for the Wi-Fi.")}</p> : <p className="mt-2 text-sm text-mute">{t("No password needed.")}</p>}
         </Sheet>
       )}
       <Sheet className="ask-housekeeping">

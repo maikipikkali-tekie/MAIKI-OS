@@ -21,6 +21,7 @@ Personal details never leave through any of these: no guest names, phone numbers
 | **Booking channel calendar** | The channel, the room number and the channel's calendar (.ics) export address | That room's bookings from the channel. A booking that overlaps a Maiki stay in the same room is raised at once to admins, managers and front desk as **Double booking**. |
 | **Team calendar** | A Google, Outlook or Apple calendar's secret iCal address | Events such as conferences and functions |
 | **Any app with a JSON address** | The address, a token if it needs one, and the values to keep (a label and a path such as `data.price`) | Those values, on the page, updated on a schedule |
+| **UniFi room Wi-Fi keys** | The UniFi console's address on the property network, its API key, the site, the guest Wi-Fi's ID and each room's network ID | A Wi-Fi key per room, new for every stay, so guests can cast their own apps to their own room's TV. This is the only one that connects to the property's own network (private addresses only). See [guest-casting.md](guest-casting.md). |
 
 To find a channel's calendar address:
 - **Airbnb**: the listing → Availability → Connect calendars → Export calendar.

@@ -9,7 +9,7 @@ import { CalendarDays, CloudSun, Copy, KeyRound, Link2, Play, Plug, Plus, Trash2
 import { errText, get, post } from "../../api/client";
 import type { ApiKeyRow, CatalogueEntry, Integration, IntegrationKind, IntegrationRun, IntegrationsOverview, WebhookFormat, WebhookRow } from "../../api/types";
 import { useToast } from "../../components/toast";
-import { AsyncButton, Button, Card, Empty, Freshness, Input, Label, LoadError, Loading, PageHeader, SectionTitle, Select, StatusPill } from "../../components/ui";
+import { AsyncButton, Button, Card, Empty, Freshness, Input, Label, LoadError, Loading, PageHeader, SectionTitle, Select, StatusPill, Textarea } from "../../components/ui";
 import { useAsync, useNow } from "../../hooks";
 import { cx } from "../../lib/format";
 import { usePortal } from "./context";
@@ -18,7 +18,7 @@ type Tab = "connected" | "add" | "keys" | "hooks";
 const when = (iso: string) => new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Africa/Nairobi" });
 const dayText = (ymd: string) => new Date(ymd + "T12:00:00Z").toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
 const ago = (iso: string | null, now: number) => { if (!iso) return "never"; const s = Math.max(0, (now - Date.parse(iso)) / 1000); return s < 60 ? "just now" : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 86400 ? `${Math.floor(s / 3600)} h ago` : when(iso); };
-const KIND_LABEL: Record<IntegrationKind, string> = { weather: "Weather", fx: "Exchange rates", ical: "Calendar (.ics)", json: "JSON app" };
+const KIND_LABEL: Record<IntegrationKind, string> = { weather: "Weather", fx: "Exchange rates", ical: "Calendar (.ics)", json: "JSON app", unifi_ppsk: "Room Wi-Fi keys" };
 const FORMAT_LABEL: Record<WebhookFormat, string> = { maiki: "Any app (signed JSON)", slack: "Slack", teams: "Microsoft Teams", google_chat: "Google Chat", discord: "Discord" };
 const CHANNELS: [string, string][] = [["booking", "Booking.com"], ["airbnb", "Airbnb"], ["expedia", "Expedia"], ["vrbo", "Vrbo"], ["other", "Another channel"], ["calendar", "Team calendar (no room)"]];
 
@@ -124,7 +124,7 @@ function IntegrationCard({ i, canManage, reload, now }: { i: Integration; canMan
   const [runs, setRuns] = useState<IntegrationRun[] | null>(null);
   const [confirm, setConfirm] = useState(false);
   const cfg = i.config as Record<string, string>;
-  const detail = i.kind === "ical" ? (cfg.roomNumber ? `Room ${cfg.roomNumber} · ${CHANNELS.find((c) => c[0] === cfg.channel)?.[1] || "channel"}` : "Calendar") : i.kind === "fx" ? `${cfg.base} against ${(i.config.symbols as string[] || []).join(", ")}` : i.kind === "weather" ? `${cfg.latitude}, ${cfg.longitude}` : `${(i.config.fields as unknown[] || []).length} values`;
+  const detail = i.kind === "unifi_ppsk" ? `${(i.config.rooms as unknown[] || []).length} rooms · site ${cfg.site}${i.latest?.ssid ? ` · ${i.latest.ssid}` : ""}` : i.kind === "ical" ? (cfg.roomNumber ? `Room ${cfg.roomNumber} · ${CHANNELS.find((c) => c[0] === cfg.channel)?.[1] || "channel"}` : "Calendar") : i.kind === "fx" ? `${cfg.base} against ${(i.config.symbols as string[] || []).join(", ")}` : i.kind === "weather" ? `${cfg.latitude}, ${cfg.longitude}` : `${(i.config.fields as unknown[] || []).length} values`;
   return (
     <Card className="intg-item p-4" data-id={i.id} data-kind={i.kind} data-status={i.enabled ? i.status : "off"}>
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -151,9 +151,9 @@ function IntegrationCard({ i, canManage, reload, now }: { i: Integration; canMan
       </div>
       {confirm && (
         <div className="mt-3 rounded-xl border border-amber/35 bg-amber/[0.07] p-3.5">
-          <p className="text-[13.5px]">Remove {i.name}? Its saved address, history{i.kind === "ical" ? " and the bookings it brought in" : ""} are deleted.</p>
+          <p className="text-[13.5px]">Remove {i.name}? Its saved address, history{i.kind === "ical" ? " and the bookings it brought in" : ""}{i.kind === "unifi_ppsk" ? " and the room keys (taken off the controller first)" : ""} are deleted.</p>
           <div className="mt-3 flex gap-2">
-            <AsyncButton className="intg-remove-confirm" onClick={async () => { try { await post(`/v1/integrations/${i.id}/remove`); await reload(); toast(`${i.name} removed`); } catch (x) { toast(errText(x), true); } }}>Yes, remove</AsyncButton>
+            <AsyncButton className="intg-remove-confirm" onClick={async () => { try { const r = await post<{ keysLeft?: boolean }>(`/v1/integrations/${i.id}/remove`); await reload(); toast(r.keysLeft ? `${i.name} removed. The controller could not be reached: remove Maiki's room keys there by hand.` : `${i.name} removed`, !!r.keysLeft); } catch (x) { toast(errText(x), true); } }}>Yes, remove</AsyncButton>
             <Button variant="ghost" onClick={() => setConfirm(false)}>Keep it</Button>
           </div>
         </div>
@@ -161,7 +161,7 @@ function IntegrationCard({ i, canManage, reload, now }: { i: Integration; canMan
       {runs && (
         <ul className="intg-runs mt-3 grid gap-1 text-[13px]">
           {runs.length === 0 && <li className="text-mute">No runs yet.</li>}
-          {runs.map((r) => <li key={r.id} className="flex flex-wrap gap-x-3"><span className={r.ok ? "text-green" : "text-red"}>{r.ok ? "OK" : "Failed"}</span><span className="text-mute">{when(r.startedAt)} · {r.ms} ms · {r.via === "schedule" ? "on schedule" : r.via === "manual" ? "update now" : "first try"}</span><span>{r.note}</span></li>)}
+          {runs.map((r) => <li key={r.id} className="flex flex-wrap gap-x-3"><span className={r.ok ? "text-green" : "text-red"}>{r.ok ? "OK" : "Failed"}</span><span className="text-mute">{when(r.startedAt)} · {r.ms} ms · {r.via === "schedule" ? "on schedule" : r.via === "manual" ? "update now" : r.via === "stay" ? "after a check-in or check-out" : "first try"}</span><span>{r.note}</span></li>)}
         </ul>
       )}
     </Card>
@@ -210,6 +210,7 @@ function AddForm({ entry, reload, cancel, done }: { entry: CatalogueEntry; reloa
   const [channel, setChannel] = useState(entry.preset?.channel || "booking"); const [room, setRoom] = useState("");
   const [url, setUrl] = useState(""); const [token, setToken] = useState("");
   const [fields, setFields] = useState<{ label: string; path: string }[]>([{ label: "", path: "" }]);
+  const [site, setSite] = useState("default"); const [wlanId, setWlanId] = useState(""); const [roomMap, setRoomMap] = useState(""); const [cert, setCert] = useState("");
   const [error, setError] = useState("");
   const submit = async () => {
     setError("");
@@ -217,9 +218,10 @@ function AddForm({ entry, reload, cancel, done }: { entry: CatalogueEntry; reloa
       kind === "weather" ? { latitude: Number(lat), longitude: Number(lon), place }
       : kind === "fx" ? { base: base.trim().toUpperCase(), symbols: symbols.split(/[,\s]+/).filter(Boolean) }
       : kind === "ical" ? { channel, roomNumber: channel === "calendar" ? "" : room.trim() }
+      : kind === "unifi_ppsk" ? { site: site.trim(), wlanId: wlanId.trim(), rooms: roomMap, certSha256: cert.trim() }
       : { fields: fields.filter((f) => f.label || f.path) };
     try {
-      const r = await post<{ integration: Integration; firstRun: { ok: boolean; note: string } }>(`/v1/properties/${pid}/integrations`, { kind, name, config, ...(kind === "ical" || kind === "json" ? { url } : {}), ...(kind === "json" && token ? { token } : {}) });
+      const r = await post<{ integration: Integration; firstRun: { ok: boolean; note: string } }>(`/v1/properties/${pid}/integrations`, { kind, name, config, ...(kind === "ical" || kind === "json" || kind === "unifi_ppsk" ? { url } : {}), ...((kind === "json" || kind === "unifi_ppsk") && token ? { token } : {}) });
       await reload();
       toast(r.firstRun.ok ? `${r.integration.name} connected: ${r.firstRun.note}` : `${r.integration.name} saved, but the first try failed: ${r.firstRun.note}`, !r.firstRun.ok);
       done();
@@ -249,6 +251,17 @@ function AddForm({ entry, reload, cancel, done }: { entry: CatalogueEntry; reloa
           </div>
           {row("Calendar address (.ics)", <Input className="intg-url" type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://…/calendar.ics" autoComplete="off" />,
             channel === "airbnb" ? "Airbnb: Listing → Availability → Connect calendars → Export calendar." : channel === "booking" ? "Booking.com extranet: Rates & availability → Sync calendars → Export." : channel === "calendar" ? "Google Calendar: Settings → the calendar → Secret address in iCal format." : "The channel's export (iCal) link. It is saved sealed and never shown again.")}
+        </>}
+        {kind === "unifi_ppsk" && <>
+          {row("Controller address", <Input className="intg-url" type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://192.168.1.1" autoComplete="off" />, "The UniFi console on the property's own network (Dream Machine, Cloud Gateway or Cloud Key). Saved sealed and never shown again.")}
+          {row("API key", <Input className="intg-token" type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off" />, "Made on the console under Settings → Control Plane → Integrations. Saved sealed.")}
+          <div className="grid gap-3 sm:grid-cols-[160px_1fr]">
+            {row("Site", <Input className="intg-site" value={site} onChange={(e) => setSite(e.target.value)} maxLength={40} />, "Usually default.")}
+            {row("Guest Wi-Fi network ID", <Input className="intg-wlan" value={wlanId} onChange={(e) => setWlanId(e.target.value)} placeholder="64f0c2a1b2c3d4e5f6a7b8c9" maxLength={24} autoComplete="off" />, "The guest Wi-Fi with private pre-shared keys switched on.")}
+          </div>
+          {row("Rooms and their networks", <Textarea className="intg-rooms font-mono" rows={5} value={roomMap} onChange={(e) => setRoomMap(e.target.value)} placeholder={"204 = 64f0c2a1b2c3d4e5f6a7b8d0\n205 = 64f0c2a1b2c3d4e5f6a7b8d1"} />, "One room a line: the room number, then the ID of that room's own network (VLAN), the one its TV is on.")}
+          {row("Certificate fingerprint (optional)", <Input className="intg-cert font-mono" value={cert} onChange={(e) => setCert(e.target.value)} placeholder="SHA-256, 64 letters and digits" autoComplete="off" />, "When given, Maiki talks only to the console with this certificate.")}
+          <p className="text-[12.5px] text-mute">Maiki makes a key when a guest checks in and removes it at check-out, every 5 minutes and straight after each stay change. Keys you added on the console yourself are left alone. See the guide “Guests cast their own apps”.</p>
         </>}
         {kind === "json" && <>
           {row("Address", <Input className="intg-url" type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://api.example.com/v1/status" autoComplete="off" />, "Must answer in JSON. Saved sealed and never shown again.")}

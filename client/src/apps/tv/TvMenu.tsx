@@ -1,10 +1,14 @@
 // The TV's menu, opened with the remote: the programme guide for every channel (what is on now, how long is left,
-// what comes next, and a description), and films on demand on room TVs that offer them.
-// Remote: ▲ ▼ ◀ ▶ move, OK watches the channel or starts the film, G opens the guide, F the films, Back closes.
+// what comes next, and a description), films on demand on room TVs that offer them, and "Your apps": how to cast
+// Netflix or YouTube from the guest's own phone, with a code that joins the room's own Wi-Fi.
+// Remote: ▲ ▼ ◀ ▶ move, OK watches the channel or starts the film, G opens the guide, F the films, C your apps,
+// Back closes.
 import { useEffect, useRef, useState } from "react";
-import type { AgeRating, TvFilm, TvGuideEntry, TvGuideFeed } from "../../api/types";
+import type { AgeRating, CastInfo, TvFilm, TvGuideEntry, TvGuideFeed } from "../../api/types";
+import { CAST_APPS, wifiQrText } from "../../components/cast";
+import { QrCode } from "../../components/qr";
 
-export type MenuTab = "guide" | "films";
+export type MenuTab = "guide" | "films" | "cast";
 const pad = (n: number) => String(n).padStart(2, "0");
 export const hhmm = (ms: number) => { const d = new Date(ms + 3 * 3600000); return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`; };
 export const RATING: Record<AgeRating, string> = { all: "All ages", pg: "PG", "16": "16+", "18": "18+" };
@@ -28,8 +32,8 @@ export const tint = (s: string) => {
 const titleOf = (f: { kind: string; title: string; series: string; season: number | null; episode: number | null }) =>
   f.kind === "episode" && f.series ? `${f.series}${f.season != null && f.episode != null ? ` · S${pad(f.season)}E${pad(f.episode)}` : ""}` : f.title;
 
-export function TvMenu({ tab, onTab, guide, films, channelId, canSwitch, onDemand, t, onTune, onFilm, onClose, resumeOf }: {
-  tab: MenuTab; onTab: (t: MenuTab) => void; guide: TvGuideFeed | null; films: TvFilm[] | null; channelId: string | null; canSwitch: boolean; onDemand: boolean; t: number;
+export function TvMenu({ tab, onTab, guide, films, channelId, canSwitch, onDemand, cast, t, onTune, onFilm, onClose, resumeOf }: {
+  tab: MenuTab; onTab: (t: MenuTab) => void; guide: TvGuideFeed | null; films: TvFilm[] | null; channelId: string | null; canSwitch: boolean; onDemand: boolean; cast: CastInfo | null; t: number;
   onTune: (id: string) => void; onFilm: (f: TvFilm) => void; onClose: () => void; resumeOf: (id: string) => number;
 }) {
   const rows = guide?.channels || [];
@@ -54,14 +58,21 @@ export function TvMenu({ tab, onTab, guide, films, channelId, canSwitch, onDeman
       if (k === "Escape" || k === "Backspace" || k === "BrowserBack" || k === "GoBack") { stop(); onClose(); return; }
       if (k === "g" || k === "G" || k === "Guide" || k === "Info") { stop(); onTab("guide"); return; }
       if ((k === "f" || k === "F") && onDemand) { stop(); onTab("films"); return; }
+      if ((k === "c" || k === "C") && cast) { stop(); onTab("cast"); return; }
+      if (s.tab === "cast") {
+        if (k === "ArrowLeft") { stop(); onTab(onDemand ? "films" : "guide"); }
+        else if (k === "Enter" || k === " ") { stop(); onClose(); }
+        else if (k.startsWith("Arrow")) stop();
+        return;
+      }
       if (s.tab === "guide") {
         if (k === "ArrowDown" || k === "ChannelDown" || k === "PageDown") { stop(); setRow((r) => Math.min(s.rows.length - 1, r + 1)); }
         else if (k === "ArrowUp" || k === "ChannelUp" || k === "PageUp") { stop(); setRow((r) => Math.max(0, r - 1)); }
-        else if (k === "ArrowRight" && onDemand) { stop(); onTab("films"); }
+        else if (k === "ArrowRight" && (onDemand || cast)) { stop(); onTab(onDemand ? "films" : "cast"); }
         else if (k === "Enter" || k === " ") { stop(); const c = s.rows[s.row]; if (c && canSwitch) onTune(c.id); else onClose(); }
       } else {
         const n = s.list.length;
-        if (k === "ArrowRight") { stop(); setCell((c) => Math.min(n - 1, c + 1)); }
+        if (k === "ArrowRight") { stop(); if (cast && (s.cell % COLS === COLS - 1 || s.cell >= n - 1)) onTab("cast"); else setCell((c) => Math.min(n - 1, c + 1)); }
         else if (k === "ArrowLeft") { stop(); if (s.cell % COLS === 0) onTab("guide"); else setCell((c) => Math.max(0, c - 1)); }
         else if (k === "ArrowDown") { stop(); setCell((c) => Math.min(n - 1, c + COLS)); }
         else if (k === "ArrowUp") { stop(); setCell((c) => (c - COLS >= 0 ? c - COLS : c)); }
@@ -70,16 +81,17 @@ export function TvMenu({ tab, onTab, guide, films, channelId, canSwitch, onDeman
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [onClose, onTab, onTune, onFilm, canSwitch, onDemand]);
+  }, [onClose, onTab, onTune, onFilm, canSwitch, onDemand, cast]);
 
   const focus = rows[row];
   const film = list[cell];
   return (
-    <div className="tv-menu" role="dialog" aria-label={tab === "guide" ? "Programme guide" : "Films on demand"} data-tab={tab} onClick={(e) => e.stopPropagation()}>
+    <div className="tv-menu" role="dialog" aria-label={tab === "guide" ? "Programme guide" : tab === "films" ? "Films on demand" : "Watch your own apps"} data-tab={tab} onClick={(e) => e.stopPropagation()}>
       <div className="tv-menu-top">
         <div className="tv-menu-tabs" role="tablist">
           <button role="tab" aria-selected={tab === "guide"} className="tv-menu-tab" data-menu-tab="guide" onClick={() => onTab("guide")}>TV guide</button>
           {onDemand && <button role="tab" aria-selected={tab === "films"} className="tv-menu-tab" data-menu-tab="films" onClick={() => onTab("films")}>Films on demand</button>}
+          {cast && <button role="tab" aria-selected={tab === "cast"} className="tv-menu-tab" data-menu-tab="cast" onClick={() => onTab("cast")}>Your apps</button>}
         </div>
         <div className="tv-menu-clock">{hhmm(t)}</div>
       </div>
@@ -146,9 +158,29 @@ export function TvMenu({ tab, onTab, guide, films, channelId, canSwitch, onDeman
         </div>
       )}
 
+      {tab === "cast" && cast && (
+        <div className="tv-cast" data-cast={cast.name}>
+          <div className="tv-cast-code">
+            <QrCode text={wifiQrText(cast.wifi.name, cast.wifi.password)} label="Code to join this room's Wi-Fi" className="tv-cast-qr" />
+            <div className="tv-cast-under">Point your phone's camera here to join</div>
+          </div>
+          <div className="tv-cast-text">
+            <h2 className="tv-gd-h">Watch your own apps</h2>
+            <p className="tv-cast-lead">Play {CAST_APPS} from your phone on this TV, with your own account.</p>
+            <ol className="tv-cast-steps">
+              <li><b>1</b><span>Join this room's Wi-Fi: scan the code, or choose <b>{cast.wifi.name}</b> and type <b className="tv-cast-key">{cast.wifi.password}</b></span></li>
+              <li><b>2</b><span>Open Netflix, YouTube or another app on your phone and sign in</span></li>
+              <li><b>3</b><span>Tap the Cast icon and choose <b className="tv-cast-name">{cast.name}</b></span></li>
+            </ol>
+            <p className="tv-cast-note">The key works only in this room and stops at check-out.</p>
+          </div>
+        </div>
+      )}
+
       <div className="tv-menu-hint">{tab === "guide"
-        ? `▲ ▼ choose${canSwitch ? " · OK watch" : ""}${onDemand ? " · ▶ films" : ""} · Back close`
-        : "◀ ▶ ▲ ▼ choose · OK play · ◀ guide · Back close"}</div>
+        ? `▲ ▼ choose${canSwitch ? " · OK watch" : ""}${onDemand ? " · ▶ films" : cast ? " · ▶ your apps" : ""} · Back close`
+        : tab === "films" ? `◀ ▶ ▲ ▼ choose · OK play · ◀ guide${cast ? " · ▶ your apps" : ""} · Back close`
+        : `◀ ${onDemand ? "films" : "guide"} · OK or Back close`}</div>
     </div>
   );
 }

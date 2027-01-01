@@ -295,6 +295,9 @@ function Player({ screenKey, onUnpaired }: { screenKey: string; onUnpaired: () =
   const liveNow = live && live.channelId === channelId ? live : null;
 
   const onDemandRef = useRef(false); onDemandRef.current = onDemand;
+  const cast = state?.cast || null;
+  const castRef = useRef(false); castRef.current = !!cast;
+  useEffect(() => { if (menu === "cast" && !cast) setMenu(null); }, [menu, cast]); // the stay ended: the key is gone
   const filmRef = useRef(false); filmRef.current = !!film;
   const filmPausedRef = useRef(false); filmPausedRef.current = filmPaused;
   useEffect(() => {
@@ -309,6 +312,7 @@ function Player({ screenKey, onUnpaired }: { screenKey: string; onUnpaired: () =
       if (menuOpen.current) return; // the menu has the keys
       if (k === "g" || k === "G" || k === "Info" || k === "Guide" || k === "ContextMenu") { setMenu("guide"); setWelcome(false); return; }
       if ((k === "f" || k === "F") && onDemandRef.current) { setMenu("films"); setWelcome(false); return; }
+      if ((k === "c" || k === "C") && castRef.current) { setMenu("cast"); setWelcome(false); return; }
       if (filmRef.current) {
         if (k === "Enter" || k === " " || k === "MediaPlayPause") { pauseFilm(!filmPausedRef.current); e.preventDefault(); }
         else if (k === "ArrowLeft" || k === "MediaRewind") { seekFilm(-30); e.preventDefault(); }
@@ -403,7 +407,7 @@ function Player({ screenKey, onUnpaired }: { screenKey: string; onUnpaired: () =
 
       {/* the menu: the guide for every channel, and films on demand */}
       {menu && (
-        <TvMenu tab={menu} onTab={(x) => setMenu(x === "films" && !onDemand ? "guide" : x)} guide={guideFeed} films={films} channelId={channelId} canSwitch={!!state?.canSwitch} onDemand={onDemand} t={t}
+        <TvMenu tab={menu} onTab={(x) => setMenu((x === "films" && !onDemand) || (x === "cast" && !cast) ? "guide" : x)} guide={guideFeed} films={films} channelId={channelId} canSwitch={!!state?.canSwitch} onDemand={onDemand} cast={cast} t={t}
           onTune={tune} onFilm={startFilm} onClose={() => setMenu(null)} resumeOf={(id) => readResume(stayMark.current ?? null)[id] || 0} />
       )}
 
@@ -418,9 +422,10 @@ function Player({ screenKey, onUnpaired }: { screenKey: string; onUnpaired: () =
           {state.welcome.wifi && (
             <div className="tv-wifi mt-6 inline-block text-left text-[1.5vw]">
               <div className="text-white/70">Wi-Fi</div>
-              <div><b>{state.welcome.wifi.name}</b>{state.welcome.wifi.password && <> · password <b className="font-mono">{state.welcome.wifi.password}</b></>}</div>
+              <div><b>{state.welcome.wifi.name}</b>{state.welcome.wifi.password ? <> · password <b className="font-mono">{state.welcome.wifi.password}</b></> : state.welcome.wifi.perRoom ? <> · ask reception for the key</> : null}</div>
             </div>
           )}
+          {cast && <div className="tv-cast-hint mt-4 text-[1.4vw] text-white/80">Watch Netflix or YouTube from your phone: open the menu, then <b>Your apps</b></div>}
           <div className="mt-6 text-[1.4vw] text-white/65">Press OK to start watching</div>
         </div>
       )}

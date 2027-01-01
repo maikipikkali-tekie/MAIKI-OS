@@ -8,6 +8,9 @@
 //             Maiki stay in the same room is raised at once (inbox, audit, webhooks).
 //   json      Any other app, today's and future ones: a JSON address (and a token if it needs one), with the
 //             fields to keep.
+//   unifi_ppsk  The property's own Wi-Fi controller (UniFi): a Wi-Fi key per room, new for every stay, so guests can
+//             cast their own apps to their room's TV and to nobody else's (lib/roomwifi.js). The controller is on the
+//             property's network, so this one takes private addresses only (the opposite of the others).
 // The other direction (other apps reading from Maiki and hearing from it) is in lib/apikeys.js and lib/webhooks.js.
 //
 // Rules: addresses and tokens are sealed with the master key and never sent back to the portal; every call goes
@@ -32,6 +35,7 @@ const CATALOGUE = [
   { kind: "fx", category: "Outside data", label: "Exchange rates", about: "Today's exchange rates for your currency, refreshed through the day. Free, no account needed." },
   { kind: "ical", category: "Booking channels", label: "Booking channel calendar", about: "Bring in a room's bookings from Booking.com, Airbnb, Expedia, Vrbo or any channel that gives an iCal (.ics) address. Double bookings with Maiki stays are raised at once." },
   { kind: "ical", category: "Calendar and team chat", label: "Team calendar", about: "Show events from a Google, Outlook or Apple calendar (its secret iCal address), such as conferences and functions.", preset: { channel: "calendar" } },
+  { kind: "unifi_ppsk", category: "Wi-Fi and TV", label: "UniFi room Wi-Fi keys", about: "A Wi-Fi key for each room, new for every stay, made at check-in and removed at check-out. Each key joins the room's own network with its TV, so guests cast Netflix or YouTube from their phone to their own room's TV only." },
   { kind: "json", category: "Any other app", label: "Any app with a JSON address", about: "Fetch chosen numbers or text from any app or service that answers in JSON: a booking engine, a POS, a sensor hub, a partner's system, or one that comes out next year." },
   { connect: "webhook", category: "Calendar and team chat", label: "Slack, Microsoft Teams, Google Chat, Discord", about: "Post tickets, check-ins, guest requests and alerts into a team channel. Add an incoming-webhook address under Webhooks." },
   { connect: "calendar", category: "Calendar and team chat", label: "Google Calendar, Outlook, Apple Calendar", about: "Subscribe to the property's bookings calendar (no guest names) with a calendar key. Booking channels can import the same feed to block rooms." },
@@ -169,6 +173,12 @@ const DRIVERS = {
       return { items: found, note: `${found} of ${cfg.fields.length} values`, data: { values } };
     },
   },
+  unifi_ppsk: {
+    secret: "url+token", tokenRequired: "API key", onlyOne: true,
+    resolve: (url) => require("./roomwifi").resolveController(url),
+    check: (cfg, pid) => require("./roomwifi").checkConfig(cfg, pid),
+    run: ({ cfg, secret, pid }) => require("./roomwifi").sync(pid, cfg, secret),
+  },
 };
 const KINDS = Object.keys(DRIVERS);
 
@@ -245,7 +255,8 @@ async function checkInput(kind, pid, body, { creating }) {
         if (t.length > 2000 || /[\r\n]/.test(t)) throw bad("token must be one line of at most 2000 characters");
         secretObj.token = t;
       }
-      await out.resolve(secretObj.url).catch((e) => { throw bad(e.message); });
+      if (d.tokenRequired && !secretObj.token) throw bad(`the ${d.tokenRequired} is required with the address`);
+      await (d.resolve || out.resolve)(secretObj.url).catch((e) => { throw bad(e.message); });
     }
   }
   return { cfg, secretObj };
@@ -256,7 +267,7 @@ const everyOf = (v, fallback) => {
   if (!Number.isInteger(n) || n < 5 || n > 1440) throw bad("everyMin must be a whole number of minutes from 5 to 1440");
   return n;
 };
-const DEFAULT_EVERY = { weather: 60, fx: 360, ical: 30, json: 30 };
+const DEFAULT_EVERY = { weather: 60, fx: 360, ical: 30, json: 30, unifi_ppsk: 5 };
 
 async function create(pid, body, by) {
   const kind = String(body.kind || "");
@@ -264,6 +275,7 @@ async function create(pid, body, by) {
   if (!name) throw bad("name is required");
   const count = await db.get("SELECT COUNT(*) AS n FROM integrations WHERE property_id = ?", [pid]);
   if (Number(count.n) >= LIMIT_PER_PROPERTY) throw new HttpError(409, "too_many", `a property can have at most ${LIMIT_PER_PROPERTY} integrations`);
+  if (DRIVERS[kind] && DRIVERS[kind].onlyOne && (await db.get("SELECT 1 AS x FROM integrations WHERE property_id = ? AND kind = ?", [pid, kind]))) throw new HttpError(409, "already_connected", "this property already has one: change or remove it first");
   const { cfg, secretObj } = await checkInput(kind, pid, body, { creating: true });
   const at = nowIso(), id = newId("intg");
   await db.run(`INSERT INTO integrations (id, property_id, kind, name, config, secret_sealed, enabled, every_min, created_at, created_by, updated_at)
@@ -290,7 +302,16 @@ async function update(row, body) {
   await db.run(`UPDATE integrations SET ${sets.join(", ")} WHERE id = ?`, [...args, row.id]);
   return db.get("SELECT * FROM integrations WHERE id = ?", [row.id]);
 }
+/**
+ * Before removing: room Wi-Fi keys come off the controller while it can still be reached (best effort, outside the
+ * database transaction). Returns false when the controller could not be reached, so the portal can say so.
+ */
+async function beforeRemove(row) {
+  if (row.kind !== "unifi_ppsk") return true;
+  try { await require("./roomwifi").sync(row.property_id, { ...JSON.parse(row.config || "{}"), rooms: [] }, JSON.parse(secrets.open(row.secret_sealed))); return true; } catch { return false; }
+}
 async function remove(row) {
+  if (row.kind === "unifi_ppsk") await db.run("DELETE FROM room_wifi_keys WHERE property_id = ?", [row.property_id]);
   for (const t of ["integration_runs", "integration_data", "channel_bookings"]) await db.run(`DELETE FROM ${t} WHERE integration_id = ?`, [row.id]);
   await db.run("DELETE FROM integrations WHERE id = ?", [row.id]);
 }
@@ -370,4 +391,4 @@ function shape(row, data) {
   };
 }
 
-module.exports = { CATALOGUE, KINDS, DRIVERS, parseIcal, pick, create, update, remove, runOne, tick, shape, dueAfterMs };
+module.exports = { CATALOGUE, KINDS, DRIVERS, parseIcal, pick, create, update, beforeRemove, remove, runOne, tick, shape, dueAfterMs };

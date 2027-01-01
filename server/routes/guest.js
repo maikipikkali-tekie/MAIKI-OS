@@ -199,7 +199,8 @@ async function stay(req, res) {
     departureAt:(await stays.active(a.scope.roomId))?.departure_at ?? null,
     desk:await db.all("SELECT kind,status FROM desk_requests WHERE property_id=? AND stay_id=? ORDER BY CASE WHEN status IN ('pending','inside') THEN 0 ELSE 1 END,created_at DESC LIMIT 10",[a.propertyId,a.scope.stayId]),
     propertyName: p ? p.name : null, roomNumber: a.scope.roomId.split("_").pop(),
-    wifi: p && p.wifi_name ? { name: p.wifi_name, password: p.wifi_password || null } : null,
+    // with room Wi-Fi keys (lib/roomwifi.js) the guest gets their own room's key, or none yet ("Ask reception")
+    wifi: (await require("../lib/roomwifi").forRoom(a.propertyId, a.scope.roomId, a.scope.stayId)) || (p && p.wifi_name ? { name: p.wifi_name, password: p.wifi_password || null } : null),
     requests: reqs.map(shapeRequest), requestKinds: Object.entries(REQUEST_KINDS).map(([kind, label]) => ({ kind, label })),
   });
 }

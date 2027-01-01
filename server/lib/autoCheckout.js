@@ -22,6 +22,7 @@ async function sweep() {
         actor: { sub: "system", role: "system" },
         scheduledDeparture: stay.departure_at, body: { stayId: stay.id }
       }));
+      require("./roomwifi").kick(stay.property_id); // the departed guest's Wi-Fi key comes off the controller now
     } catch (error) {
       // Concurrent extensions, payments and manual departures are reconciled next pass.
       if (error.status !== 409) console.error("[checkout]", stay.id, error);

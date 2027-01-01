@@ -11,6 +11,8 @@ const perms = require("../lib/permissions");
 const { HttpError } = require("../lib/errors");
 const V = require("../lib/validate");
 const undo = require("../lib/undo");
+const roomwifi = require("../lib/roomwifi");
+const stepup = require("../lib/stepup");
 
 // Routine changes a person may take back for a short while (check-out is not here: it ends the guest's room code).
 const UNDOABLE_ROOM = new Set(["start_cleaning", "mark_clean", "needs_cleaning", "service_done"]);
@@ -50,7 +52,7 @@ async function roomDetail(req, res, params) {
   const invoices = finance && current ? await db.all("SELECT id, description, amount, received, status FROM invoices WHERE stay_id=? AND property_id=? ORDER BY created_at DESC", [current.id, params.propertyId]) : undefined;
   const history = desk ? await db.all("SELECT id, status, checked_in_at, checked_out_at, arrival_at, departure_at FROM room_stays WHERE room_id=? AND status IN ('departed','cancelled','no_show') ORDER BY COALESCE(checked_out_at,arrival_at,created_at) DESC LIMIT 12", [d.room.id]) : undefined;
   json(res, 200, {
-    cleaningPolicy, invoices, history, ...(desk ? { stays } : {}),
+    cleaningPolicy, invoices, history, ...(desk ? { stays, wifiKey: await roomwifi.stateOf(params.propertyId, d.room.id) } : {}),
     room: { ...base, sharedRoom:d.room.shared_room, sharedBlock:!!Number(d.room.shared_block), assignedName:await nameOf(d.room.cleaning_assignee),
       inspectionPending: !!Number(d.room.inspection_pending), revision: Number(d.room.revision), status: d.room.status, ...stateOf(d.room), checkoutAt: d.room.checkout_at,
       cleaningBy: d.room.cleaning_started_at ? await nameOf(d.room.cleaning_started_by) : null, lastCleanedBy: await nameOf(d.room.last_cleaned_by) },
@@ -67,6 +69,8 @@ async function roomAction(req, res, params, body) {
   let token = null;
   const room = await pd.applyRoomAction({ propertyId: params.propertyId, number: params.number, action, body, actor: auth,
     onChanged: (before, after) => { if (UNDOABLE_ROOM.has(action)) token = undo.remember({ userId: auth.sub, table: "rooms", id: after.id, before, after, label: `Room ${params.number}`, audit: { action: `room.${action}`, roomId: after.id } }); } });
+  // A new or ended stay: the room's Wi-Fi key follows it (lib/roomwifi.js; nothing happens without room keys set up).
+  if (["check_in", "check_out", "transfer"].includes(action)) require("../lib/roomwifi").kick(params.propertyId);
   // A guest is due today (Nairobi date) or within the next 12 hours, so an arrival just after midnight counts too.
   const due = room.arrivalAt ? Date.parse(room.arrivalAt) : NaN;
   const nairobiDay = (ms) => Math.floor((ms + 10800000) / 86400000);
@@ -78,6 +82,33 @@ async function roomAction(req, res, params, body) {
     await require("../lib/inbox").add(reception, { propertyId: params.propertyId, kind: "room_ready", title: `Room ${params.number} is clean and ready for ${today ? "today's" : "tonight's"} arrival`, link: `#/rooms/${params.number}`, dedupeKey: `ready:${room.id}:${room.arrivalAt}` });
   }
   json(res, 200, { room, ...(token ? { undo: token, undoMs: undo.UNDO_MS } : {}) });
+}
+
+// ---- the room's own Wi-Fi key (lib/roomwifi.js), for reception
+async function deskRoom(req, res, params) {
+  const auth = requireAuth(req, res); if (!auth) return null;
+  if (!perms.can(auth, "rooms.front_office")) throw new HttpError(403, "forbidden", "your role cannot see room Wi-Fi keys");
+  if (!sameProperty(auth, params.propertyId)) throw new HttpError(403, "forbidden", "different property");
+  const room = await db.get("SELECT id, number FROM rooms WHERE property_id = ? AND number = ?", [params.propertyId, String(params.number)]);
+  if (!room) throw new HttpError(404, "not_found");
+  return { auth, room };
+}
+// GET /v1/properties/:propertyId/rooms/:number/wifi-key   the key itself: only after confirming it's you, and audited
+async function wifiKey(req, res, params) {
+  const a = await deskRoom(req, res, params); if (!a) return;
+  stepup.requireFresh(a.auth);
+  const k = await roomwifi.keyOf(params.propertyId, a.room.id);
+  if (!k || !k.key) throw new HttpError(404, "not_found", "this room has no Wi-Fi key now (keys are made when a guest checks in)");
+  await repo.audit(a.auth.sub, "roomwifi.key_viewed", { propertyId: params.propertyId, roomId: a.room.id, number: a.room.number });
+  json(res, 200, { key: k.key, state: k.state, wifiKey: await roomwifi.stateOf(params.propertyId, a.room.id) });
+}
+// POST /v1/properties/:propertyId/rooms/:number/wifi-key/renew   a new key for the guest in the room; the old one stops
+async function renewWifiKey(req, res, params) {
+  const a = await deskRoom(req, res, params); if (!a) return;
+  stepup.requireFresh(a.auth);
+  await roomwifi.renew(params.propertyId, a.room.id, a.auth.sub);
+  await repo.audit(a.auth.sub, "roomwifi.key_renewed", { propertyId: params.propertyId, roomId: a.room.id, number: a.room.number });
+  json(res, 200, { wifiKey: await roomwifi.stateOf(params.propertyId, a.room.id) });
 }
 
 async function db_recent(roomId,finance) {
@@ -165,4 +196,4 @@ async function availability(req,res,{propertyId:pid},body){
   require("../lib/events").publish({type:"room",propertyId:pid,change:"availability"});
   json(res,200,{until});
 }
-module.exports = { availability, cleaningPolicy, roomDetail, roomAction, listFacilities, facilityDetail, setStatus, cleaning, undoChange };
+module.exports = { availability, cleaningPolicy, roomDetail, roomAction, wifiKey, renewWifiKey, listFacilities, facilityDetail, setStatus, cleaning, undoChange };

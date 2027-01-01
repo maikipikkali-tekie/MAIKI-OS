@@ -100,9 +100,10 @@ async function runNow(req, res, { id }) {
 async function removeOne(req, res, { id }) {
   const auth = allowed(req, res, null, "integrations.manage"); if (!auth) return;
   const row = await owned("integrations", id, auth);
+  const cleared = await tenant.system(() => I.beforeRemove(row));
   await db.atomic(() => I.remove(row));
   await repo.audit(auth.sub, "integration.removed", { propertyId: row.property_id, integrationId: row.id, kind: row.kind, name: row.name });
-  json(res, 200, { removed: true });
+  json(res, 200, { removed: true, ...(cleared ? {} : { keysLeft: true }) });
 }
 // GET /v1/integrations/:id/runs
 async function runs(req, res, { id }) {

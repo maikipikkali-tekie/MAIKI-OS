@@ -54,6 +54,11 @@ for every step: *fine*, or what went wrong (cut off, too small, slow, did nothin
 9. **Sound.** *Sound comes on after OK. The guest's phone (the Your TV card) can change the volume.*
 10. **Leave it for 30 minutes.** *It keeps playing in step with the clock; it does not stop, reload or go to sleep.*
     Note it if the TV's own screensaver starts.
+11. **Your apps** (only if casting is on, with room Wi-Fi keys: see [guest-casting.md](guest-casting.md)). Open the
+    menu and move right to **Your apps**, or press **C**. *A QR code and three steps show, with the room's Wi-Fi
+    name, its key and the TV's Cast name. From the bed the code scans with a phone camera and the phone joins the
+    Wi-Fi.* Then open YouTube on the phone and tap Cast. *Only this room's TV is in the list; a video plays on it.*
+    Afterwards open YouTube on the TV itself: *no account from the phone is left signed in.*
 
 ## Sending it back
 

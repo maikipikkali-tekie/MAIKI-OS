@@ -276,6 +276,8 @@ export interface RoomDetail {
   history?: Pick<RoomStay,"id"|"status"|"arrival_at"|"checked_in_at">[];
   invoices?: { id:string; amount:number; received:number; description:string; status:string }[];
   stays?: RoomStay[];
+  /** Room Wi-Fi keys (reception): null when the property does not use them. */
+  wifiKey?: RoomWifiKeyState | null;
   room: {
     revision: number; inspectionPending: boolean;
     sharedRoom: string|null; sharedBlock: boolean; assignedName: string|null;
@@ -447,13 +449,19 @@ export interface WatchTitle {
   durationSec: number | null; series: string; season: number | null; episode: number | null;
 }
 export interface WatchList { titles: WatchTitle[]; rating: AgeRating; serverTime: string }
-export interface GuestTv { screens: { id: string; name: string; online: boolean; nowPlaying: string }[]; channels: { id: string; number: number; name: string; live: boolean }[]; films?: TvFilm[] }
+/** "Watch your own apps": cast from the phone to the room TV, on the room's own Wi-Fi key. */
+export interface CastInfo { name: string; wifi: { name: string; password: string } }
+/** Wi-Fi for a guest: the property's, or with room keys (perRoom) the room's own (password null until it is ready). */
+export interface GuestWifi { name: string; password: string | null; perRoom?: boolean }
+/** A room's Wi-Fi key as reception sees it (never the key itself). */
+export interface RoomWifiKeyState { on: true; state: "none" | "pending" | "active" | "failed"; madeAt: string | null; sentAt: string | null; problem: string }
+export interface GuestTv { screens: { id: string; name: string; online: boolean; nowPlaying: string }[]; channels: { id: string; number: number; name: string; live: boolean }[]; films?: TvFilm[]; cast?: CastInfo | null }
 export interface GuestStay {
   departureAt:string|null;
   desk:{kind:string;status:string}[];
   propertyName: string | null;
   roomNumber: string;
-  wifi: { name: string; password: string | null } | null;
+  wifi: GuestWifi | null;
   requests: GuestRequest[];
   requestKinds: { kind: GuestRequestKind; label: string }[];
 }
@@ -667,6 +675,8 @@ export interface TvChannel {
 export interface TvScreen {
   id: string; name: string; place: ScreenPlace; roomId: string | null; roomNumber: string | null; channelId: string | null; channelName: string | null;
   guestCanSwitch: boolean; online: boolean; lastSeenAt: string | null; nowPlaying: string; device: string; pairedAt: string;
+  /** The name the TV shows in a phone's Cast list, such as "Room 204 TV" (room TVs). */
+  castName?: string;
 }
 export interface TvMessage { id: string; kind: "ticker" | "announcement"; text: string; places: ScreenPlace[]; screenIds: string[]; startsAt: string; endsAt: string; createdBy: string | null }
 /** A room that has a TV (from Rooms), with the Maiki TV screens paired in it. */
@@ -677,7 +687,9 @@ export interface RoomTv {
 export interface MediaOverview {
   settings: { folder: string; folderPath: string; adEveryMin: number; adsPerBreak: number; welcomeTitle: string; welcomeText: string; wifiOnTv: boolean; greetByName: boolean; lastScanAt: string | null; lastScanNote: string; maxUploadMb: number; onDemand: boolean; onDemandRating: AgeRating;
     /** Movies & series on phones and laptops: for the property's guests, and for its staff. */
-    guestWatch?: boolean; staffWatch?: boolean };
+    guestWatch?: boolean; staffWatch?: boolean;
+    /** Guests cast their own apps to the room TV (needs room Wi-Fi keys). */
+    guestCast?: boolean; roomWifi?: { on: false } | { on: true; integrationId: string; status: "never" | "ok" | "error"; activeKeys: number } };
   channels: TvChannel[]; screens: TvScreen[]; screensOnline: number; roomTvs: RoomTv[]; roomTvsTotal: number; roomTvsConnected: number; library: Record<MediaKind, { count: number; needsAttention: number }>;
   messages: TvMessage[]; campaignsRunning: number; adPlaysToday: number; can: { manage: boolean; setup: boolean };
 }
@@ -694,7 +706,9 @@ export interface AdCampaign {
 }
 export interface TvState {
   screen: { id: string; name: string; place: ScreenPlace; roomNumber: string | null }; property: { name: string };
-  welcome: { title: string; text: string; wifi: { name: string; password: string | null } | null; guestName: string | null; checkoutAt: string | null; openNow: string[] } | null;
+  welcome: { title: string; text: string; wifi: GuestWifi | null; guestName: string | null; checkoutAt: string | null; openNow: string[] } | null;
+  /** "Watch your own apps" (casting), when it is on and the room's Wi-Fi key is ready. */
+  cast?: CastInfo | null;
   /** Changes with each stay in the room (null when nobody is in): a new value means start fresh. */
   stay: string | null;
   channels: { id: string; number: number; name: string; kind: "tv" | "signage"; live: boolean }[]; channelId: string | null; canSwitch: boolean;
@@ -762,14 +776,14 @@ export interface SupportTeam {
 }
 
 // ------------------------------------------------------------------ Integrations (GET /v1/properties/:id/integrations)
-export type IntegrationKind = "weather" | "fx" | "ical" | "json";
+export type IntegrationKind = "weather" | "fx" | "ical" | "json" | "unifi_ppsk";
 export interface CatalogueEntry { kind?: IntegrationKind; connect?: "webhook" | "calendar" | "apikey"; category: string; label: string; about: string; preset?: Record<string, string> }
 export interface WeatherData { current: { temperatureC: number; humidity: number | null; rainMm: number | null; windKmh: number | null; words: string; at: string | null }; days: { day: string; maxC: number | null; minC: number | null; rainMm: number | null; words: string; sunHours: number | null; solarMj: number | null }[]; place?: string }
 export interface FxData { base: string; rates: Record<string, { per1Base: number; base1: number }>; updated: string | null }
 export interface Integration {
   id: string; propertyId: string; kind: IntegrationKind; name: string; config: Record<string, unknown>; hasSecret: boolean; enabled: boolean; everyMin: number;
   status: "never" | "ok" | "error"; fails: number; lastRunAt: string | null; lastOkAt: string | null; lastError: string; lastNote: string; createdAt: string;
-  latest: (Partial<WeatherData> & Partial<FxData> & { values?: Record<string, string | number | boolean | null>; clashes?: number }) | null; latestAt: string | null;
+  latest: (Partial<WeatherData> & Partial<FxData> & { values?: Record<string, string | number | boolean | null>; clashes?: number; ssid?: string; roomKeys?: number }) | null; latestAt: string | null;
 }
 export interface ChannelBooking { id: string; integrationId: string; roomId: string | null; roomNumber: string | null; startsOn: string; endsOn: string; summary: "reserved" | "blocked" }
 export interface ApiKeyRow { id: string; name: string; prefix: string; scopes: string[]; createdAt: string; lastUsedAt: string | null; lastIp: string | null; uses: number; revokedAt: string | null }
@@ -779,4 +793,4 @@ export interface IntegrationsOverview {
   canManage: boolean; catalogue: CatalogueEntry[]; scopes: Record<string, string>; events: Record<string, string>; formats: WebhookFormat[];
   integrations: Integration[]; channelBookings: ChannelBooking[]; apiKeys: ApiKeyRow[]; webhooks: WebhookRow[];
 }
-export interface IntegrationRun { id: string; startedAt: string; ms: number; ok: boolean; items: number; note: string; via: "schedule" | "manual" | "test" }
+export interface IntegrationRun { id: string; startedAt: string; ms: number; ok: boolean; items: number; note: string; via: "schedule" | "manual" | "test" | "stay" }

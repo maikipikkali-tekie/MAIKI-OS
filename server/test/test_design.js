@@ -1,6 +1,6 @@
 // Browser design checks: screens read and work on a phone and a laptop (nothing cut off, fingers-sized controls,
 // errors shown on the field they belong to). Grows with the Modern Maiki redesign.
-// Usage: node --no-warnings test/test_design.js (needs the built client and Playwright + Chromium). Ports 4830-4832.
+// Usage: node --no-warnings test/test_design.js (needs the built client and Playwright + Chromium). Ports 4830-4833.
 const { chromium } = require("playwright");
 const { spawn } = require("child_process");
 const http = require("http");
@@ -14,12 +14,12 @@ process.chdir(ROOT);
 if (!fs.existsSync(path.join(ROOT, "..", "client", "dist", "index.html")) && !process.env.MAIKI_CLIENT_DIST) {
   console.error("Build the web apps first (npm run build in client/)."); process.exit(1);
 }
-const PORT = 4830, POS_PORT = 4831, STORE_PORT = 4832;
+const PORT = 4830, POS_PORT = 4831, STORE_PORT = 4832, UNIFI_PORT = 4833;
 const STORE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "maiki-design-store-"));
 const STORE_PASSWORD = "store-password-" + crypto.randomBytes(12).toString("hex");
 const ENV = { ...process.env, ...TD.fresh("test_design"), PORT: String(PORT), MAIKI_DEV_LOGIN: "1", MAIKI_MFA_ROLES: "nobody", MAIKI_API_RATE: "20000", MAIKI_LOGIN_RATE: "5000",
   MAIKI_PAYMENT_SIMULATOR: "0", MAIKI_MODULES_OFF: "vision,energy", MAIKI_ROOM_SITES: "{}", MAIKI_NOTIFY_INTERVAL_MS: "3600000", MAIKI_CHECKOUT_INTERVAL_MS: "3600000", MAIKI_PUSH: "off",
-  MAIKI_CAMERA_ALLOW_LOOPBACK: "1" }; // the stand-in media server listens on 127.0.0.1
+  MAIKI_CAMERA_ALLOW_LOOPBACK: "1", MAIKI_ROOMWIFI_ALLOW_LOOPBACK: "1", MAIKI_INTEGRATIONS_INTERVAL_MS: "3600000" }; // the stand-ins listen on 127.0.0.1
 if (!TD.PG) ENV.SQLITE_PATH = ":memory:";
 let pass = 0, fail = 0;
 const T = (n, c, x = "") => { c ? pass++ : fail++; console.log(`${c ? "PASS" : "FAIL"}  ${n}${x ? "  " + x : ""}`); };
@@ -61,6 +61,18 @@ const posServer = http.createServer((req, res) => {
   });
 });
 
+// ---- a stand-in UniFi console: the guest Wi-Fi with private keys, one per room (lib/roomwifi.js)
+const WLAN = "64f0c2a1b2c3d4e5f6a7b8c9", WLAN_NET_109 = "64f0c2a1b2c3d4e5f6a70109";
+const wlan = { _id: WLAN, name: "Design Guests", private_preshared_keys_enabled: true, private_preshared_keys: [] };
+const unifiServer = http.createServer((req, res) => {
+  let b = ""; req.on("data", (c) => (b += c)); req.on("end", () => {
+    res.setHeader("content-type", "application/json");
+    if (req.headers["x-api-key"] !== "design-unifi-key" || req.url !== `/proxy/network/api/s/default/rest/wlanconf/${WLAN}`) { res.statusCode = 404; return res.end("{}"); }
+    if (req.method === "PUT") Object.assign(wlan, JSON.parse(b || "{}"));
+    res.end(JSON.stringify({ meta: { rc: "ok" }, data: [wlan] }));
+  });
+});
+
 const box = (page, sel) => page.locator(sel).first().boundingBox();
 // a film the media server can read the length of (an MP4 with just its header)
 const mp4Box = (type, body) => { const h = Buffer.alloc(8); h.writeUInt32BE(8 + body.length, 0); h.write(type, 4, "latin1"); return Buffer.concat([h, body]); };
@@ -73,6 +85,7 @@ function fakeMp4(seconds) {
   let browser;
   try {
     await new Promise((r) => posServer.listen(POS_PORT, "127.0.0.1", r));
+    await new Promise((r) => unifiServer.listen(UNIFI_PORT, "127.0.0.1", r));
     kids.push(spawn("node", ["--no-warnings", "media-store.js"], { cwd: ROOT, stdio: "ignore", env: { ...process.env, MAIKI_STORE_PORT: String(STORE_PORT), MAIKI_STORE_HOST: "127.0.0.1", MAIKI_STORE_DIR: STORE_DIR, MAIKI_STORE_PASSWORD: STORE_PASSWORD, MAIKI_DISK_RESERVE_MB: "0" } }));
     const srv = spawn("node", ["--no-warnings", "server.js"], { env: ENV, cwd: ROOT, stdio: ["ignore", "ignore", "inherit"] });
     kids.push(srv);
@@ -406,7 +419,46 @@ function fakeMp4(seconds) {
     T("the guide's text is 24 px or more, in sentence case", guideText.caps.length === 0 && guideText.small.length === 0, JSON.stringify(guideText));
     T("the guide keeps inside the title-safe margin", (await safe()).length === 0, JSON.stringify(await safe()));
     T("programme titles use the display face", /Plus Jakarta Sans/.test(await tv.evaluate(() => getComputedStyle(document.querySelector(".tv-gd-h") || document.querySelector(".tv-menu-tab")).fontFamily)));
+    // guests cast their own apps: room 109 gets its own Wi-Fi key, the TV its Cast name, the property switches it on
+    const wifiInt = await call("POST", P + "/integrations", { kind: "unifi_ppsk", name: "Room Wi-Fi keys", url: `http://127.0.0.1:${UNIFI_PORT}`, token: "design-unifi-key", config: { site: "default", wlanId: WLAN, rooms: `109 = ${WLAN_NET_109}` } }, admin);
+    await call("POST", `/v1/media/screens/${tvPaired.j.screen.id}`, { castName: "Room 109 TV" }, admin);
+    await call("POST", P + "/media/settings", { guestCast: true }, admin);
+    const key109 = (wlan.private_preshared_keys.find((k) => k.networkconf_id === WLAN_NET_109) || {}).password;
+    T("(setup) room 109's Wi-Fi key is on the stand-in controller and casting is on", wifiInt.s === 201 && /^[a-z2-9]{12}$/.test(key109 || ""), `${wifiInt.s} ${JSON.stringify(wifiInt.j).slice(0, 160)}`);
+    await tv.keyboard.press("Escape");
+    await tv.reload(); await tv.waitForSelector(".tv-root[data-channel]:not([data-channel=''])", { timeout: 20000 });
+    await tv.keyboard.press("Escape"); await tv.waitForTimeout(300); // past the welcome
+    await tv.keyboard.press("c"); await tv.waitForSelector(".tv-menu[data-tab=cast] .tv-cast-qr", { timeout: 15000 });
+    await tv.waitForTimeout(300);
+    if (process.env.DESIGN_SHOTS) await tv.screenshot({ path: path.join(process.env.DESIGN_SHOTS, "tv-cast-1080p.png") }); // to look at by eye
+    const castText = await tvText();
+    T("the TV's 'Your apps' page: every line 24 px or more, in sentence case", castText.caps.length === 0 && castText.small.length === 0, JSON.stringify(castText));
+    const qr = await box(tv, ".tv-cast-qr");
+    T("...its Wi-Fi code is big enough to scan from the bed (at least 360 px at 1080p)", qr && qr.width >= 360 && qr.height >= 360, JSON.stringify(qr));
+    T("...it shows the room's own Wi-Fi, its key and the TV's Cast name", (await tv.locator(".tv-cast-key").innerText()) === key109 && /Room 109 TV/.test(await tv.locator(".tv-cast").innerText()) && /Design Guests/.test(await tv.locator(".tv-cast").innerText()));
+    const castSafe = await tv.evaluate(() => { const r = document.querySelector(".tv-cast").getBoundingClientRect(); return { l: Math.round(r.left), r: Math.round(innerWidth - r.right), t: Math.round(r.top), b: Math.round(innerHeight - r.bottom), w: innerWidth }; });
+    T("...and keeps inside the title-safe margin", castSafe.l >= castSafe.w * 0.035 - 1 && castSafe.r >= castSafe.w * 0.035 - 1 && castSafe.t >= castSafe.w * 0.028 - 1 && castSafe.b >= 0, JSON.stringify(castSafe));
+    await tv.keyboard.press("ArrowLeft"); await tv.waitForTimeout(200);
+    T("◀ on the remote goes back along the menu", (await tv.getAttribute(".tv-menu", "data-tab")) !== "cast");
     await tvc.close();
+    // ...and on the guest's own phone (360 px)
+    const gc = await browser.newContext({ viewport: { width: 360, height: 780 }, hasTouch: true, isMobile: true });
+    await gc.grantPermissions(["clipboard-read", "clipboard-write"], { origin: BASE });
+    const gp = await gc.newPage();
+    await gp.goto(BASE + "/guest?r=109"); await gp.fill("input[placeholder='XXXX-XXXX']", code); await gp.click("button:has-text('Open my room')");
+    await gp.waitForSelector(".cast-card", { timeout: 20000 });
+    T("the guest's phone shows 'Watch your own apps' with their room's key and the TV's Cast name", (await gp.locator(".cast-key").innerText()) === key109 && /Room 109 TV/.test(await gp.locator(".cast-card").innerText()));
+    T("...with no sideways scrolling at 360 px", await gp.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    const castTargets = await gp.evaluate(() => [...document.querySelectorAll(".cast-card button")].filter((e) => e.getClientRects().length).map((e) => ({ t: e.textContent.trim().slice(0, 24), h: Math.round(e.getBoundingClientRect().height), w: Math.round(e.getBoundingClientRect().width) })).filter((x) => x.h < 48 || x.w < 48));
+    T("...every button on it at least 48 px", castTargets.length === 0, JSON.stringify(castTargets));
+    await gp.click(".cast-copy"); await gp.waitForTimeout(200);
+    T("...Copy puts the key on the clipboard", (await gp.evaluate(() => navigator.clipboard.readText())) === key109 && /Copied/.test(await gp.locator(".cast-copy").innerText()));
+    if (process.env.DESIGN_SHOTS) await gp.locator(".cast-card").screenshot({ path: path.join(process.env.DESIGN_SHOTS, "guest-cast-360.png") });
+    await gp.click(".cast-qr-toggle");
+    const gqr = await box(gp, ".cast-qr");
+    T("...and a code for another phone fits the screen", gqr && gqr.width >= 160 && gqr.x >= 0 && gqr.x + gqr.width <= 360, JSON.stringify(gqr));
+    T("the Wi-Fi card shows the room's own Wi-Fi too", /Design Guests/.test(await gp.locator(".wifi-card").innerText()) && (await gp.locator(".wifi-card .wifi-pass").innerText()) === key109);
+    await gc.close();
     const still2 = await browser.newContext({ viewport: { width: 1920, height: 1080 }, reducedMotion: "reduce" });
     const tv2 = await still2.newPage();
     await tv2.goto(BASE + "/tv"); await tv2.waitForSelector(".tv-code[data-code]:not([data-code=''])", { timeout: 20000 });
@@ -420,7 +472,7 @@ function fakeMp4(seconds) {
   } finally {
     try { await browser?.close(); } catch {}
     for (const k of kids) try { k.kill(); } catch {}
-    posServer.close();
+    posServer.close(); unifiServer.close();
     try { fs.rmSync(STORE_DIR, { recursive: true, force: true }); } catch {}
     console.log(`\n${pass} passed, ${fail} failed`);
     process.exit(fail ? 1 : 0);

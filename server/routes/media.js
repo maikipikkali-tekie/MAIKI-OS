@@ -88,7 +88,7 @@ function shapeScreen(s, rooms, ctx) {
   const seen = M.iso(s.last_seen_at);
   const ch = ctx.channels.find((c) => c.id === s.channel_id);
   return {
-    id: s.id, name: s.name, place: s.place, roomId: s.room_id || null, roomNumber: s.room_id ? rooms.get(s.room_id) || null : null,
+    id: s.id, name: s.name, place: s.place, roomId: s.room_id || null, roomNumber: s.room_id ? rooms.get(s.room_id) || null : null, castName: s.cast_name || "",
     channelId: s.channel_id || null, channelName: ch ? `${ch.number} · ${ch.name}` : null, guestCanSwitch: !!Number(s.guest_can_switch),
     online: !!seen && Date.now() - Date.parse(seen) < SCREEN_ONLINE_MS, lastSeenAt: seen, nowPlaying: s.now_playing || "", device: s.user_agent || "", pairedAt: M.iso(s.paired_at),
   };
@@ -118,7 +118,8 @@ async function overview(req, res, { propertyId: pid }) {
       folder: s.folder || "", folderPath: perms.can(auth, "media.setup") ? await folderPathOf(pid, s.folder) : "", adEveryMin: Number(s.ad_every_min), adsPerBreak: Number(s.ads_per_break),
       welcomeTitle: s.welcome_title || "", welcomeText: s.welcome_text || "", wifiOnTv: !!Number(s.wifi_on_tv), greetByName: s.greet_by_name === undefined ? true : !!Number(s.greet_by_name), lastScanAt: s.last_scan_at, lastScanNote: s.last_scan_note || "",
       maxUploadMb: Math.round(M.maxUploadBytes() / 1048576), onDemand: !!Number(s.on_demand), onDemandRating: s.on_demand_rating || "16",
-      guestWatch: !!Number(s.guest_watch), staffWatch: !!Number(s.staff_watch),
+      guestWatch: !!Number(s.guest_watch), staffWatch: !!Number(s.staff_watch), guestCast: !!Number(s.guest_cast),
+      roomWifi: await roomWifiSummary(pid),
     },
     channels: ctx.channels.map((c) => shapeChannel(c, ctx)),
     screens: shaped,
@@ -756,6 +757,8 @@ async function screenFields(pid, b, old = {}) {
   return {
     name: b.name === undefined ? old.name : V.text(b.name, { field: "name", min: 1, max: 60, required: true }), place, roomId, channelId,
     guestCanSwitch: b.guestCanSwitch === undefined ? (old.guest_can_switch === undefined ? 1 : Number(old.guest_can_switch)) : b.guestCanSwitch ? 1 : 0,
+    // the name this TV shows in a phone's Cast list (Google TV: Settings → System → About → Device name)
+    castName: b.castName === undefined ? old.cast_name || "" : place === "room" ? V.text(b.castName, { field: "castName", max: 60 }) || "" : "",
   };
 }
 // GET /v1/properties/:propertyId/media/screens
@@ -778,8 +781,8 @@ async function pairScreen(req, res, { propertyId: pid }, b) {
   found.p.claimed = true;
   const id = newId("scr"), key = M.newScreenKey();
   try {
-    await db.run("INSERT INTO tv_screens (id, property_id, name, place, room_id, channel_id, guest_can_switch, token_hash, paired_at, paired_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    [id, pid, f.name, f.place, f.roomId, f.channelId, f.guestCanSwitch, key.hash, nowIso(), auth.sub]);
+    await db.run("INSERT INTO tv_screens (id, property_id, name, place, room_id, channel_id, guest_can_switch, cast_name, token_hash, paired_at, paired_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    [id, pid, f.name, f.place, f.roomId, f.channelId, f.guestCanSwitch, f.castName, key.hash, nowIso(), auth.sub]);
   } catch (e) { found.p.claimed = false; throw e; }
   found.p.token = key.token; found.p.screenId = id;
   if (f.roomId) await M.markRoomTv(f.roomId, true, "Maiki TV paired");
@@ -795,7 +798,7 @@ async function updateScreen(req, res, { id }, b) {
   const onlyChannel = Object.keys(b).every((k) => k === "channelId");
   allowed(req, res, s.property_id, onlyChannel ? "media.manage" : "media.setup");
   const f = await screenFields(s.property_id, b, s);
-  await db.run("UPDATE tv_screens SET name = ?, place = ?, room_id = ?, channel_id = ?, guest_can_switch = ? WHERE id = ?", [f.name, f.place, f.roomId, f.channelId, f.guestCanSwitch, s.id]);
+  await db.run("UPDATE tv_screens SET name = ?, place = ?, room_id = ?, channel_id = ?, guest_can_switch = ?, cast_name = ? WHERE id = ?", [f.name, f.place, f.roomId, f.channelId, f.guestCanSwitch, f.castName, s.id]);
   await repo.audit(auth.sub, onlyChannel ? "media.screen_tuned" : "media.screen_updated", { propertyId: s.property_id, screenId: s.id, channelId: f.channelId });
   publish(s.property_id);
   const [rooms, ctx] = await Promise.all([roomsOf(s.property_id), M.context(s.property_id)]);
@@ -829,7 +832,7 @@ async function removeScreen(req, res, { id }) {
   json(res, 200, { ok: true });
 }
 // POST /v1/properties/:propertyId/media/settings   { folder, adEveryMin, adsPerBreak, welcomeTitle, welcomeText, wifiOnTv, greetByName, onDemand, onDemandRating,
-//                                                    guestWatch, staffWatch }
+//                                                    guestWatch, staffWatch, guestCast }
 async function saveSettings(req, res, { propertyId: pid }, b) {
   const auth = allowed(req, res, pid, "media.setup"); if (!auth) return;
   await M.ensureSettings(pid);
@@ -846,6 +849,7 @@ async function saveSettings(req, res, { propertyId: pid }, b) {
   if (b.onDemandRating !== undefined) await db.run("UPDATE media_settings SET on_demand_rating = ? WHERE property_id = ?", [V.oneOf(b.onDemandRating, RATINGS, { field: "onDemandRating" }), pid]);
   if (b.guestWatch !== undefined) await db.run("UPDATE media_settings SET guest_watch = ? WHERE property_id = ?", [b.guestWatch ? 1 : 0, pid]);
   if (b.staffWatch !== undefined) await db.run("UPDATE media_settings SET staff_watch = ? WHERE property_id = ?", [b.staffWatch ? 1 : 0, pid]);
+  if (b.guestCast !== undefined) await db.run("UPDATE media_settings SET guest_cast = ? WHERE property_id = ?", [b.guestCast ? 1 : 0, pid]);
   await repo.audit(auth.sub, "media.settings_changed", { propertyId: pid, folder, changed: Object.keys(b) });
   publish(pid);
   json(res, 200, { ok: true, folderPath: await folderPathOf(pid, folder) });
@@ -893,12 +897,15 @@ async function tvState(req, res) {
   // A room TV follows the stay: the guest's first name (if the property allows), their check-out time, what is open
   // now. A new stay (or none) is a new "stay" value, and the TV goes back to its own channel and volume.
   const guestStay = s.place === "room" && s.room_id ? await stays.active(s.room_id) : null;
+  // with room Wi-Fi keys the TV shows its own room's key (or none yet), and the "Watch your own apps" page
+  const roomWifi = s.place === "room" && s.room_id ? await require("../lib/roomwifi").forRoom(pid, s.room_id, guestStay ? guestStay.id : null) : null;
   const body = {
+    cast: castOf(st, s, roomWifi),
     screen: { id: s.id, name: s.name, place: s.place, roomNumber: room ? room.number : null },
     property: { name: prop ? prop.name : "" },
     welcome: s.place === "room" ? {
       title: st.welcome_title || "Karibu!", text: st.welcome_text || "",
-      wifi: Number(st.wifi_on_tv) && prop && prop.wifi_name ? { name: prop.wifi_name, password: prop.wifi_password || null } : null,
+      wifi: Number(st.wifi_on_tv) ? (roomWifi || (prop && prop.wifi_name ? { name: prop.wifi_name, password: prop.wifi_password || null } : null)) : null,
       guestName: guestStay && Number(st.greet_by_name ?? 1) ? await firstName(guestStay) : null,
       checkoutAt: guestStay ? M.iso(guestStay.departure_at) : null,
       openNow: (await require("../db/property").listFacilities(pid, { staff: false })).filter((f) => f.openNow).slice(0, 6).map((f) => f.name),
@@ -984,6 +991,30 @@ function guestOf(req, res) {
   if (a.role !== "guest" || !a.scope || !a.scope.roomId || !a.scope.stayId) throw new HttpError(403, "forbidden", "guest session required");
   return a;
 }
+/**
+ * "Watch your own apps": the guest casts from their phone to the room TV. Only when the property switched it on, the
+ * TV has its Cast name and the room's own Wi-Fi key is on the controller (without a room key, a phone on the shared
+ * Wi-Fi could cast to any room's TV).
+ */
+function castOf(st, screen, roomWifi) {
+  if (!Number(st.guest_cast) || !screen || screen.place !== "room" || !screen.cast_name || !roomWifi || !roomWifi.password || !roomWifi.name) return null;
+  return { name: screen.cast_name, wifi: { name: roomWifi.name, password: roomWifi.password } };
+}
+/** TV & media settings: is room Wi-Fi by key set up, and how many rooms have a key now. */
+async function roomWifiSummary(pid) {
+  const row = await require("../lib/roomwifi").integrationOf(pid);
+  if (!row) return { on: false };
+  const n = await db.get("SELECT COUNT(*) AS n FROM room_wifi_keys WHERE property_id = ? AND state = 'active'", [pid]);
+  return { on: true, integrationId: row.id, status: row.status, activeKeys: Number(n.n || 0) };
+}
+/** The guest's own room: its TV's Cast name and the room's key, when casting is on (see castOf). */
+async function guestCast(a) {
+  const st = await M.settings(a.propertyId);
+  if (!st || !Number(st.guest_cast)) return null;
+  const tv = await db.get("SELECT * FROM tv_screens WHERE property_id = ? AND room_id = ? AND place = 'room' AND removed_at IS NULL AND cast_name <> '' ORDER BY name LIMIT 1", [a.propertyId, a.scope.roomId]);
+  if (!tv) return null;
+  return castOf(st, tv, await require("../lib/roomwifi").forRoom(a.propertyId, a.scope.roomId, a.scope.stayId));
+}
 async function guestScreens(a) {
   return db.all("SELECT * FROM tv_screens WHERE property_id = ? AND room_id = ? AND place = 'room' AND removed_at IS NULL AND guest_can_switch = 1 ORDER BY name", [a.propertyId, a.scope.roomId]);
 }
@@ -991,12 +1022,13 @@ async function guestScreens(a) {
 async function guestTv(req, res) {
   const a = guestOf(req, res); if (!a) return;
   const screens = await guestScreens(a);
-  if (!screens.length) return json(res, 200, { screens: [], channels: [] });
+  const cast = await guestCast(a);
+  if (!screens.length) return json(res, 200, { screens: [], channels: [], cast });
   const ctx = await M.context(a.propertyId);
   const channels = M.channelsFor(ctx, screens[0]);
   const films = M.onDemandList(ctx, screens[0]).slice(0, 300).map((it) => filmOut(it, false));
   json(res, 200, {
-    films,
+    films, cast,
     screens: screens.map((x) => ({ id: x.id, name: x.name, online: !!M.iso(x.last_seen_at) && Date.now() - Date.parse(M.iso(x.last_seen_at)) < SCREEN_ONLINE_MS, nowPlaying: x.now_playing || "" })),
     channels: channels.map((c) => ({ id: c.id, number: Number(c.number), name: c.name, live: !!c.live_path })),
   });

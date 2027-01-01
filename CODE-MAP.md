@@ -100,7 +100,7 @@ is caught by **Security › Verify integrity**.
 
 ## Every file
 
-Made by `node scripts/codemap.js` from the note at the top of each file (494 files). Migrations are numbered and run in order; each has a SQLite and a PostgreSQL twin.
+Made by `node scripts/codemap.js` from the note at the top of each file (501 files). Migrations are numbered and run in order; each has a SQLite and a PostgreSQL twin.
 
 ### .claude/skills
 
@@ -211,12 +211,13 @@ Made by `node scripts/codemap.js` from the note at the top of each file (494 fil
 | [TechApp.tsx](client/src/apps/tech/TechApp.tsx) | Maiki Jobs: the technician's phone view. Big buttons, one job at a time, and it keeps working when the signal drops (see outbox.ts). |
 | [outbox.ts](client/src/apps/tech/outbox.ts) | The offline queue now lives in lib/outbox.ts (shared with the Cleaning page); |
 | [TvApp.tsx](client/src/apps/tv/TvApp.tsx) | Maiki TV: the player that runs on room TVs, lobby and restaurant monitors (any browser: |
-| [TvMenu.tsx](client/src/apps/tv/TvMenu.tsx) | The TV's menu, opened with the remote: the programme guide for every channel (what is on now, how long is left, what comes next, and a description), and films on demand on room TVs that offer them. |
+| [TvMenu.tsx](client/src/apps/tv/TvMenu.tsx) | The TV's menu, opened with the remote: the programme guide for every channel (what is on now, how long is left, what comes next, and a description), films on demand on room TVs that offer them, and "Y |
 | [ChangePassword.tsx](client/src/auth/ChangePassword.tsx) | Change your password (forced at first sign-in, or by choice). |
 | [LoginScreen.tsx](client/src/auth/LoginScreen.tsx) | Staff sign-in, shared by the portal and the technician app: |
 | [Sparkline.tsx](client/src/components/Sparkline.tsx) | Small area chart (inline SVG, no library): |
 | [account.tsx](client/src/components/account.tsx) | Account pieces shared by the portal's "My account" page and the technician app's account page: |
 | [bulk.tsx](client/src/components/bulk.tsx) | Pick several rooms or tickets and act on them together. |
+| [cast.tsx](client/src/components/cast.tsx) | "Watch your own apps": the guest casts Netflix, YouTube, Showmax or Prime Video from their own phone to the room TV. |
 | [charts.tsx](client/src/components/charts.tsx) | Shared charts (Reports, Energy). They follow the data-viz rules: |
 | [cinema.tsx](client/src/components/cinema.tsx) | Maiki Cinema: the shared look of TV & media and CCTV. |
 | [clock.tsx](client/src/components/clock.tsx) | Live date and time, read from the server, shown in Nairobi time (EAT, UTC+3). |
@@ -309,6 +310,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (494 fil
 | [commissioning.md](docs/commissioning.md) | Commissioning a property: energy feed and mobile money |
 | [connecting-cameras.md](docs/connecting-cameras.md) | Connecting IP cameras |
 | [device-check.md](docs/device-check.md) | Checking Maiki on a real phone and a real TV |
+| [guest-casting.md](docs/guest-casting.md) | Guests cast their own apps to the room TV |
 | [integrations.md](docs/integrations.md) | Connecting other apps to Maiki OS |
 | [maiki-pos-link.md](docs/maiki-pos-link.md) | The Maiki POS link |
 | [media-server.md](docs/media-server.md) | The media server (site box) |
@@ -316,6 +318,12 @@ Made by `node scripts/codemap.js` from the note at the top of each file (494 fil
 | [room-hardware.md](docs/room-hardware.md) | Room equipment pilot |
 | [rooms-rollout.md](docs/rooms-rollout.md) | Rooms rollout |
 | [tbb-nova.md](docs/tbb-nova.md) | TBB NOVA measurements in Maiki |
+
+### docs/adr
+
+| File | What it is |
+|---|---|
+| [0001-licensed-content-and-guest-casting.md](docs/adr/0001-licensed-content-and-guest-casting.md) | 1. Films and series come only from licensed sources; guests bring their own through casting |
 
 ### docs/agents
 
@@ -418,6 +426,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (494 fil
 | [059_integrations.{sqlite,postgres}.sql](server/db/migrations/059_integrations.sqlite.sql) | Integrations: Maiki fetches information from other apps (weather, exchange rates, booking-channel calendars, any app with a JSON address) and other apps read from Maiki (API keys with scopes, calendar |
 | [060_media_store.{sqlite,postgres}.sql](server/db/migrations/060_media_store.sqlite.sql) | The media server: a second box on the property's network that keeps the films, uploads and camera recordings, so a full media disk can never stop the app or the database. |
 | [061_media_watch.{sqlite,postgres}.sql](server/db/migrations/061_media_watch.sqlite.sql) | Films and series to watch on a phone or laptop ("Movies & series"): |
+| [062_guest_cast.{sqlite,postgres}.sql](server/db/migrations/062_guest_cast.sqlite.sql) | Guests cast their own apps (Netflix, YouTube, Showmax, Prime...) from their phone to the room TV. |
 | [pgmini.js](server/db/pgmini.js) | Minimal PostgreSQL wire-protocol client (protocol v3) so the Postgres path can be exercised with ZERO npm dependencies. |
 | [property.js](server/db/property.js) | Rooms and facilities: what a room is (type, size, beds, amenities), what is installed in it (TV, Wi-Fi access point, smart lock and their health), and what the property offers (restaurant, pool, gym,  |
 | [readiness.js](server/db/readiness.js) | How ready each property's rooms are right now (units, occupied, blocked, cleaning nobody has taken, and rooms not ready for a guest arriving within 2 hours), in one query for all properties or one. |
@@ -484,6 +493,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (494 fil
 | [relay.js](server/lib/relay.js) | The site relay: one small video box on each property's own network (MediaMTX, see deploy/mediamtx.yml). |
 | [reqctx.js](server/lib/reqctx.js) | Who is calling from where, for the audit trail. |
 | [roomGateway.js](server/lib/roomGateway.js) | Read-only installer gateway. Equipment identifiers and credentials stay on the server. |
+| [roomwifi.js](server/lib/roomwifi.js) | Room Wi-Fi keys: one Wi-Fi key per room, new for every stay, so guests can cast their own apps (Netflix, YouTube, Showmax, Prime...) from their phone to the Google TV in their room and to nobody else' |
 | [rtsp.js](server/lib/rtsp.js) | Asking a camera about its stream (RTSP DESCRIBE), without taking any video: |
 | [safejson.js](server/lib/safejson.js) | JSON.parse with guard rails, for every request body. |
 | [scope.js](server/lib/scope.js) | Who oversees what. - Super admin: role "admin" with no property. |
@@ -570,6 +580,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (494 fil
 | [test_backup_scripts.js](server/test/test_backup_scripts.js) | The backup shell scripts without Docker, root or a real storage account: |
 | [test_backups.js](server/test/test_backups.js) | Backup health: the status written by deploy/backup.sh (or the app's own SQLite snapshots) becomes one state for the Admin page; |
 | [test_bulk.js](server/test/test_bulk.js) | Bulk actions: several rooms or tickets at once. |
+| [test_cast.js](server/test/test_cast.js) | Guests cast their own apps to the room TV, on a Wi-Fi key per room that follows the stay (lib/roomwifi.js). |
 | [test_db.js](server/test/test_db.js) | Constraint, API-flow and persistence tests. |
 | [test_design.js](server/test/test_design.js) | Browser design checks: screens read and work on a phone and a laptop (nothing cut off, fingers-sized controls, errors shown on the field they belong to). |
 | [test_dispatch.js](server/test/test_dispatch.js) | Maiki technicians and dispatch: technicians belong to Maiki OS, not a property. |

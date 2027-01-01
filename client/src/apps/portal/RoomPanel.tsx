@@ -6,7 +6,7 @@ import {
 } from "lucide-react";
 import { errText, get, post } from "../../api/client";
 import { HardwareReadings,type HardwareRow } from "./RoomHardware";
-import type { RoomAction, RoomDetail, RoomState } from "../../api/types";
+import type { RoomAction, RoomDetail, RoomState, RoomWifiKeyState } from "../../api/types";
 import { useToast, useUndoToast, type Undoable } from "../../components/toast";
 import { AsyncButton, Card, Chip, FactGrid, KeyBox, LinkButton, Loading, Note, PriorityPill, SectionTitle } from "../../components/ui";
 import { useAsync } from "../../hooks";
@@ -147,6 +147,7 @@ function RoomBody({ number, onChanged,hardware }: { number: string; onChanged: (
           return true;
         } catch (x) { toast(errText(x), true); d.reload(); return false; }
       }} />}
+      {can("rooms.front_office") && d.data.wifiKey && <RoomWifi pid={pid} number={number} k={d.data.wifiKey} reload={d.reload} />}
       {room.state==="cleaning" && (room.inspectionPending || d.data.cleaningPolicy==="strict") && <LinkButton href="#/cleaning" size="sm" variant="ghost">{room.inspectionPending ? "Awaiting inspection" : "Finish on Cleaning board"}</LinkButton>}
       {room.state==="cleaning" && room.assignedName && !room.cleaningStartedAt && !room.inspectionPending &&
         <p className="mt-2 text-sm text-aqua">Assigned to {room.assignedName}</p>}
@@ -243,6 +244,25 @@ function RoomBody({ number, onChanged,hardware }: { number: string; onChanged: (
           <div className="mt-2 text-xs">Guests open <b className="text-fg">{location.origin + "/guest?p=" + encodeURIComponent(pid) + "&r=" + encodeURIComponent(number)}</b> and enter room {number} and this code.</div>
         </Note>
       )}
+    </div>
+  );
+}
+
+// The room's own Wi-Fi key for the stay (server/lib/roomwifi.js). Reception sees whether it is ready; the key itself
+// shows only after confirming it's you, and "Make a new key" stops the old one (a guest who shared it, a lost phone).
+const WIFI_STATE: Record<RoomWifiKeyState["state"], string> = { none: "No key now (one is made at check-in)", pending: "Being sent to the Wi-Fi", active: "Ready", failed: "Could not be sent" };
+function RoomWifi({ pid, number, k, reload }: { pid: string; number: string; k: RoomWifiKeyState; reload: () => void }) {
+  const toast = useToast();
+  const [shown, setShown] = useState<string | null>(null);
+  return (
+    <div className="room-wifi mt-3 rounded-xl border border-edge/15 p-3 text-sm" data-state={k.state}>
+      <div className="flex items-center justify-between gap-2"><span className="font-semibold">Room Wi-Fi key</span><span className={cx("text-xs font-semibold", k.state === "active" ? "text-green" : k.state === "failed" ? "text-red" : "text-mute")}>{WIFI_STATE[k.state]}</span></div>
+      {k.problem && <p className="mt-1 text-xs text-red">{k.problem}. The guest is told to ask reception; Maiki tries again every few minutes.</p>}
+      {shown && <KeyBox className="room-wifi-key mt-2">{shown}</KeyBox>}
+      {k.state !== "none" && <div className="mt-2 flex flex-wrap gap-2">
+        {!shown && <AsyncButton size="sm" variant="ghost" className="room-wifi-show" onClick={async () => { try { setShown((await get<{ key: string }>(`/v1/properties/${pid}/rooms/${encodeURIComponent(number)}/wifi-key`)).key); } catch (x) { toast(errText(x), true); } }}>Show the key</AsyncButton>}
+        <AsyncButton size="sm" variant="ghost" className="room-wifi-renew" onClick={async () => { try { await post(`/v1/properties/${pid}/rooms/${encodeURIComponent(number)}/wifi-key/renew`); setShown(null); toast(`Room ${number}: a new Wi-Fi key is on its way, and the old one stops working`); reload(); } catch (x) { toast(errText(x), true); } }}>Make a new key</AsyncButton>
+      </div>}
     </div>
   );
 }

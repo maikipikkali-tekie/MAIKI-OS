@@ -261,6 +261,8 @@ const routes = [
   route("POST", "/v1/properties/:propertyId/room-hardware/:taskId/complete", require("./routes/roomHardware").complete),
   route("GET", "/v1/properties/:propertyId/rooms/:number", property.roomDetail),
   route("POST", "/v1/properties/:propertyId/rooms/:number/action", idempotent(property.roomAction)),
+  route("GET", "/v1/properties/:propertyId/rooms/:number/wifi-key", property.wifiKey),
+  route("POST", "/v1/properties/:propertyId/rooms/:number/wifi-key/renew", property.renewWifiKey),
   route("POST", "/v1/undo", property.undoChange),
   route("POST", "/v1/properties/:propertyId/cleaning-availability", property.availability),
   route("POST", "/v1/properties/:propertyId/cleaning-policy", property.cleaningPolicy),

@@ -18,6 +18,18 @@ export const SW: Record<string, string> = {
   "Play": "Endelea",
   "Back to TV": "Rudi kwenye TV",
   "Channels": "Chaneli",
+  // Guest page: casting their own apps to the room TV, on the room's own Wi-Fi key
+  "Watch your own apps": "Tazama programu zako mwenyewe",
+  "Play {apps} from your phone on the room TV, with your own account.": "Cheza {apps} kutoka kwenye simu yako kwenye TV ya chumba, kwa akaunti yako mwenyewe.",
+  "Join your room's Wi-Fi": "Jiunge na Wi-Fi ya chumba chako",
+  "Open Netflix, YouTube or another app and sign in with your own account.": "Fungua Netflix, YouTube au programu nyingine na uingie kwa akaunti yako mwenyewe.",
+  "Tap the Cast icon and choose {tv}.": "Gusa alama ya Cast na uchague {tv}.",
+  "This Wi-Fi key is only for your room and stops working when you check out. When you're done, tap Cast, then Stop casting.": "Nenosiri hili la Wi-Fi ni la chumba chako tu na litaacha kufanya kazi ukiondoka. Ukimaliza, gusa Cast, kisha Stop casting.",
+  "Show a code for another phone": "Onyesha msimbo kwa simu nyingine",
+  "Hide the code": "Ficha msimbo",
+  "Code to join your room's Wi-Fi": "Msimbo wa kujiunga na Wi-Fi ya chumba chako",
+  "Your room's Wi-Fi": "Wi-Fi ya chumba chako",
+  "Ask reception for the Wi-Fi.": "Uliza mapokezi kuhusu Wi-Fi.",
   "Sent to your TV": "Imetumwa kwa TV yako",
   "Your TV seems to be off. Turn it on, then try again.": "TV yako inaonekana imezimwa. Iwashe, kisha ujaribu tena.",
   // Guest page: reception requests

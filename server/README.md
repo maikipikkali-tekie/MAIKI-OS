@@ -8,10 +8,10 @@ Run commands from the repository root (see the root README). From this folder:
 ```
 npm start          # API on http://localhost:4000 (and the built web apps, if client/dist exists)
 npm run dev        # API in demo mode with sample tickets
-npm test           # 2557 API checks on throwaway databases (SQLite)
+npm test           # 2634 API checks on throwaway databases (SQLite)
 npm run test:pg    # the same checks on a real PostgreSQL server
 npm run test:ui    # 325 browser checks (build the client first; needs Playwright + Chromium)
-npm run test:design # 100 design checks on phone, laptop and TV sizes (same needs)
+npm run test:design # 112 design checks on phone, laptop and TV sizes (same needs)
 npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (build the client first)
 ```
 `MAIKI_DEV_LOGIN=1` lets anyone sign in with just a user ID. Demos and tests only, never on a real server.
@@ -309,6 +309,19 @@ npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (b
     channel booking that overlaps a Maiki stay in the same room is raised at once (inbox to admin, manager and front desk; audited
     `integration.booking_clash`; webhook `booking.clash`); and any app with a JSON address (and token), keeping only the fields named.
     Three failures in a row tell the managers (audited `integration.failed`). Every run is kept 30 days (`GET /v1/integrations/:id/runs`).
+  - *Room Wi-Fi keys* (`unifi_ppsk`, `lib/roomwifi.js`, migration 062; guide `docs/guest-casting.md`): the property's UniFi console, the
+    one integration that takes **private addresses only** (like cameras; loopback only with `MAIKI_ROOMWIFI_ALLOW_LOOPBACK=1` for tests),
+    with an API key (`X-API-KEY`), an optional pinned certificate fingerprint, no redirects, 8 s and 1 MB limits, one per property. A
+    12-character key per in-house stay (31 letters and digits without look-alikes) goes to the guest Wi-Fi's private pre-shared keys with
+    the room's network (VLAN) ID; check-in, check-out, moves and automatic check-outs start a run at once, and the schedule (every 5 min)
+    puts the console in line with the stays. Only keys Maiki made are touched. A failed push shows the guest no key ("Ask reception") and
+    tells admin, manager and front desk once per key (inbox `room_wifi_failed`, audited `roomwifi.push_failed`). Keys are sealed; never in
+    the audit trail, integration history or portal lists; a guest gets only their own room's key (`/v1/guest/stay`, `/v1/guest/media/tv`),
+    a TV only its room's (`/v1/tv/state`). Reception (`rooms.front_office`) sees the state on the room page; `GET .../rooms/:n/wifi-key`
+    and `POST .../wifi-key/renew` need a fresh sign-in and are audited `roomwifi.key_viewed` / `roomwifi.key_renewed`. Removing the
+    integration takes Maiki's keys off the console first. Casting (`media_settings.guest_cast`, off by default; `tv_screens.cast_name`)
+    shows "Watch your own apps" only with the switch on, a Cast name and an active room key. Tested by `test/test_cast.js` (ports
+    4542/4543, stand-in console; 77 checks on both databases); not yet run against a real console.
   - *The outward guard* (`lib/outbound.js`): the name is resolved once and the connection goes to that address; only public internet
     addresses (no loopback, private, carrier-NAT, link-local/cloud metadata, multicast or IPv6 local); no redirects; answers capped (2 MB,
     4 MB for calendars) and 15 s; https only on a real server; no user name or password inside an address. Addresses and tokens are sealed

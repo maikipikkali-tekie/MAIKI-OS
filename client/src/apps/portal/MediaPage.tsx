@@ -1006,7 +1006,7 @@ function PairPanel({ init, d, rooms, onClose, onPaired }: { init: PairInit; d: M
 
 function ScreenEditor({ s, d, rooms, now, onClose, onSaved }: { s: TvScreen; d: MediaOverview; rooms: { id: string; number: string }[]; now: number; onClose: () => void; onSaved: () => void }) {
   const toast = useToast();
-  const start = useMemo(() => ({ name: s.name, place: s.place, roomId: s.roomId || "", channelId: s.channelId || "", guestCanSwitch: s.guestCanSwitch }), [s]);
+  const start = useMemo(() => ({ name: s.name, place: s.place, roomId: s.roomId || "", channelId: s.channelId || "", guestCanSwitch: s.guestCanSwitch, castName: s.castName || "" }), [s]);
   const [f, setF] = useState(start);
   const dirty = JSON.stringify(f) !== JSON.stringify(start);
   const setup = d.can.setup;
@@ -1030,6 +1030,8 @@ function ScreenEditor({ s, d, rooms, now, onClose, onSaved }: { s: TvScreen; d: 
           <div><Label>Name</Label><Input value={f.name} maxLength={60} disabled={!setup} onChange={(e) => setF({ ...f, name: e.target.value })} /></div>
           <div><Label>Where</Label><Select value={f.place} disabled={!setup} onChange={(e) => setF({ ...f, place: e.target.value as ScreenPlace })}>{PLACES.map((p) => <option key={p} value={p}>{PLACE[p]}</option>)}</Select></div>
           {f.place === "room" && <div><Label>Room</Label><Select value={f.roomId} disabled={!setup} onChange={(e) => setF({ ...f, roomId: e.target.value })}><option value="">Choose…</option>{rooms.map((r) => <option key={r.id} value={r.id}>{r.number}</option>)}</Select></div>}
+          {f.place === "room" && <div><Label>Cast name</Label><Input className="media-screen-cast" value={f.castName} maxLength={60} disabled={!setup} placeholder={`Room ${rooms.find((r) => r.id === f.roomId)?.number || "204"} TV`} onChange={(e) => setF({ ...f, castName: e.target.value })} />
+            <p className="mt-1 text-xs text-mute">The name this TV shows in a phone's Cast list. On Google TV: Settings → System → About → Device name. Use the same name here.</p></div>}
         </div>
       </EditSection>
       {s.device && <EditSection title="Device"><div className="break-words text-xs text-mute">{s.device}</div></EditSection>}
@@ -1083,7 +1085,7 @@ function TvSettings({ d, reload }: { d: MediaOverview; reload: () => void }) {
   const { pid } = usePortal();
   const toast = useToast();
   const s = d.settings;
-  const start = useMemo(() => ({ folder: s.folder, adEveryMin: s.adEveryMin, adsPerBreak: s.adsPerBreak, welcomeTitle: s.welcomeTitle, welcomeText: s.welcomeText, wifiOnTv: s.wifiOnTv, greetByName: s.greetByName, onDemand: !!s.onDemand, onDemandRating: (s.onDemandRating || "16") as AgeRating, guestWatch: !!s.guestWatch, staffWatch: !!s.staffWatch }), [s]);
+  const start = useMemo(() => ({ folder: s.folder, adEveryMin: s.adEveryMin, adsPerBreak: s.adsPerBreak, welcomeTitle: s.welcomeTitle, welcomeText: s.welcomeText, wifiOnTv: s.wifiOnTv, greetByName: s.greetByName, onDemand: !!s.onDemand, onDemandRating: (s.onDemandRating || "16") as AgeRating, guestWatch: !!s.guestWatch, staffWatch: !!s.staffWatch, guestCast: !!s.guestCast }), [s]);
   const [f, setF] = useState(start);
   const dirty = JSON.stringify(f) !== JSON.stringify(start);
   const save = async () => { try { await post(`/v1/properties/${pid}/media/settings`, f); toast("Saved"); reload(); } catch (e) { toast(errText(e), true); } };
@@ -1114,6 +1116,14 @@ function TvSettings({ d, reload }: { d: MediaOverview; reload: () => void }) {
       <EditSection title="Movies & series on phones and laptops" hint="The same titles (marked On demand, up to the age rating above) to watch on the person's own phone, tablet or laptop, with no download button. Only offer titles you are licensed to show this way.">
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" className="media-guest-watch" checked={f.guestWatch} onChange={(e) => setF({ ...f, guestWatch: e.target.checked })} />Guests can watch films and series in the guest app (a Watch tab)</label>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" className="media-staff-watch" checked={f.staffWatch} onChange={(e) => setF({ ...f, staffWatch: e.target.checked })} />Staff can watch films and series in the portal (Movies & series in the menu)</label>
+      </EditSection>
+      <EditSection title="Guests cast their own apps" hint="Guests play Netflix, YouTube, Showmax or Prime Video from their own phone on the room TV, with their own account. It needs Google TV or Android TV in the rooms (Chromecast built in), a Cast name on each room TV (Screens), and a Wi-Fi key per room so a phone reaches only its own room's TV.">
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" className="media-guest-cast" checked={f.guestCast} onChange={(e) => setF({ ...f, guestCast: e.target.checked })} />Guests can cast their own apps to the room TV</label>
+        <p className="media-room-wifi text-xs text-mute" data-on={s.roomWifi?.on ? "1" : "0"}>
+          {s.roomWifi?.on
+            ? <>Room Wi-Fi keys are on{s.roomWifi.status === "error" ? ", but the controller has a problem" : ""}: {s.roomWifi.activeKeys} room{s.roomWifi.activeKeys === 1 ? "" : "s"} with a key now. <a className="text-gold underline" href="#/integrations">Integrations</a></>
+            : <>Room Wi-Fi keys are not set up yet, so nothing shows to guests. Connect the Wi-Fi controller under <a className="text-gold underline" href="#/integrations">Integrations → UniFi room Wi-Fi keys</a>.</>}
+        </p>
       </EditSection>
       <SaveBar dirty={dirty} onSave={save} onReset={() => setF(start)} />
     </Card>

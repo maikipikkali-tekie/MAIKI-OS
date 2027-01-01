@@ -118,9 +118,16 @@ maiki-os/
 `.vscode/maiki.http` lets you call the API straight from VS Code (REST Client extension).
 
 ## 6. The look
-Every page sits "underwater": an animated wave surface across the top, with light and bubbles behind the content.
-It stops for the operating system's *reduce motion* setting, or **My account → Motion** (per browser). The motion styles are in
-`client/src/index.css` (`.surface`, `.uw`), the components in `client/src/components/underwater.tsx`.
+**Modern Maiki.** Deep teal and gold, solid cards with a fine edge, one main action per screen (gold), and quiet motion.
+Page titles and big figures use *Plus Jakarta Sans*, everything else *Inter*; both are bundled with the app (no outside
+fonts). The sidebar is grouped: **Operations**, **Property systems**, **Insight**, **Account**. On phones every control is
+at least 44 px tall, and every text colour reads at 4.5:1 or better in both themes (`npm run test:design` checks this).
+
+**The water.** A slow wave surface across the top and soft moving light behind the pages. The guest's screens also have
+light rays and a few bubbles; the staff portal and the technician app stay calm. The water pauses while the tab is hidden and
+stops for the operating system's *reduce motion* setting, or **My account → Motion** (per browser). The styles are in
+`client/src/index.css` (`.surface`, `.uw`, and the shape, shadow and motion values in `@theme`), the components in
+`client/src/components/underwater.tsx` and `client/src/components/ui.tsx`.
 
 **Light and dark.** Appearance is **Auto** by default: it follows the device's light or dark setting and switches with it.
 Pick Light or Dark with the switch at the bottom of the sidebar (or **My account → Appearance**, the round button in the

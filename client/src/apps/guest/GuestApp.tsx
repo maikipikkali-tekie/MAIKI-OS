@@ -59,11 +59,11 @@ export function GuestApp() {
   const ordering = useAsync(async () => session ? (await get<{ available: boolean }>("/v1/guest/menu").catch(() => ({ available: false }))).available : false, [session]);
   const tabs = ([["room", t("My room")], ["order", t("Order")], ["info", t("Around the property")], ["help", t("Help")]] as const).filter(([k]) => k !== "order" || ordering.data);
 
-  if (!session) return <div className="fx"><Underwater bubbles={10} /><div className="fixed top-3 right-3 z-40 flex items-center gap-1"><LangButton account={false} /><ThemeButton /></div><Entry onOpen={(s) => { saveJson(KEY, s); setSession(s); }} /></div>;
+  if (!session) return <div className="fx"><Underwater bubbles={6} rays /><div className="fixed top-3 right-3 z-40 flex items-center gap-1"><LangButton account={false} /><ThemeButton /></div><Entry onOpen={(s) => { saveJson(KEY, s); setSession(s); }} /></div>;
 
   return (
     <div className="fx">
-    <Underwater bubbles={10} />
+    <Underwater bubbles={6} rays />
     <div className="relative z-10 min-h-screen pt-10">
       <SurfaceWaves height={40} />
       <header className="glass-strong sticky top-10 z-20 flex items-center justify-between gap-3 border-b px-4 py-3">

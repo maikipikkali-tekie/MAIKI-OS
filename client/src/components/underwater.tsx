@@ -47,13 +47,21 @@ const BUBBLES = [
 ] as const;
 const RAYS = [[9, 0], [31, -4], [56, -9], [79, -2]] as const;
 
-/** The water behind every page: depth gradient, caustic light, light rays and drifting bubbles. */
-export function Underwater({ bubbles = BUBBLES.length }: { bubbles?: number }) {
+// The water stops while nobody can see it (a hidden tab, a locked tablet): html.page-hidden pauses every animation.
+if (typeof document !== "undefined") {
+  const mark = () => document.documentElement.classList.toggle("page-hidden", document.hidden);
+  document.addEventListener("visibilitychange", mark);
+  mark();
+}
+
+/** The water behind every page: depth and slow caustic light (Modern Maiki keeps it calm). Light rays and
+ *  drifting bubbles are for the guest's leisure screens only: pass `rays` and a number of `bubbles`. */
+export function Underwater({ bubbles = 0, rays = false }: { bubbles?: number; rays?: boolean }) {
   return (
     <div className="uw" aria-hidden>
       <div className="uw-depth" />
       <div className="uw-caustics" />
-      {RAYS.map(([left, delay]) => <div key={left} className="uw-ray" style={{ left: left + "%", animationDelay: delay + "s" }} />)}
+      {rays && RAYS.map(([left, delay]) => <div key={left} className="uw-ray" style={{ left: left + "%", animationDelay: delay + "s" }} />)}
       {BUBBLES.slice(0, bubbles).map(([left, size, dur, delay], i) => (
         <span
           key={i}

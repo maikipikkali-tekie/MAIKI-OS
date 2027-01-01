@@ -16,25 +16,26 @@ import { TicketPhoto } from "./photo";
 // ------------------------------------------------------------ buttons
 type Variant = "primary" | "gold" | "ghost" | "danger" | "subtle" | "violet";
 type Size = "sm" | "md" | "lg" | "bar";
+// Modern Maiki: flat, solid buttons. Teal for the usual action, gold for the one main action on a screen.
+// White text on every filled button reads at 4.5:1 or better, in both themes.
 const VARIANT: Record<Variant, string> = {
-  // Teal "pressable" button with an edge underneath, like the concept's "Switch to Safaricom 5G".
-  primary: "bg-linear-to-b from-[#45b0c6] to-[#237a8f] text-white shadow-[0_3px_0_#16596a,0_10px_22px_-10px_rgb(46_143_166/0.9)] hover:brightness-110 active:translate-y-px active:shadow-[0_2px_0_#16596a]",
-  gold: "bg-linear-to-b from-[#ddb83a] to-[#b38f1c] text-ink shadow-[0_3px_0_#7d6412,0_10px_22px_-10px_rgb(201_162_39/0.8)] hover:brightness-110 active:translate-y-px active:shadow-[0_2px_0_#7d6412]",
-  ghost: "border border-edge/10 bg-edge/[0.03] text-fg hover:bg-edge/[0.07] hover:border-edge/20",
-  danger: "bg-red text-white hover:brightness-110",
+  primary: "bg-primary text-white shadow-[inset_0_1px_0_rgb(255_255_255/0.12),0_1px_2px_rgb(0_0_0/0.2)] hover:bg-primary-hover",
+  gold: "bg-gold text-ink shadow-[inset_0_1px_0_rgb(255_255_255/0.25),0_1px_2px_rgb(0_0_0/0.2)] hover:brightness-105",
+  ghost: "border border-edge/12 bg-edge/[0.03] text-fg hover:bg-edge/[0.07] hover:border-edge/20",
+  danger: "bg-danger text-white hover:brightness-110",
   subtle: "text-mute hover:text-fg hover:bg-edge/[0.06]",
-  violet: "bg-linear-to-b from-[#9d90f8] to-[#7564ee] text-white shadow-[0_3px_0_#4f40b8] hover:brightness-110 active:translate-y-px",
+  violet: "bg-violet-strong text-white hover:brightness-110",
 };
 const SIZE: Record<Size, string> = {
-  sm: "px-3 py-1.5 text-[13px] gap-1.5 rounded-lg",
-  md: "px-4 py-2.5 text-sm gap-2 rounded-xl",
-  lg: "px-5 py-3.5 text-[15px] gap-2 rounded-xl",
+  sm: "min-h-8 px-3 py-1 text-[13px] gap-1.5 rounded-lg",
+  md: "min-h-10 px-4 py-2 text-sm gap-2 rounded-[10px] pointer-coarse:min-h-11",
+  lg: "min-h-12 px-5 py-2.5 text-[15px] gap-2 rounded-xl",
   bar: "min-w-0 flex-1 flex-col gap-1 px-1 py-2.5 text-[13px] leading-tight rounded-xl", // phone action bar: icon above label
 };
 export const buttonClass = (variant: Variant = "primary", size: Size = "md", extra?: string) =>
   cx(
-    "btn inline-flex cursor-pointer items-center justify-center font-semibold no-underline transition duration-150",
-    "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-aqua disabled:cursor-default disabled:opacity-50 disabled:active:translate-y-0",
+    "btn inline-flex cursor-pointer items-center justify-center font-semibold no-underline transition-[background-color,border-color,color,box-shadow,filter,scale] duration-150 active:scale-[0.98]",
+    "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-aqua disabled:cursor-not-allowed disabled:opacity-55 disabled:saturate-50 disabled:active:scale-100",
     VARIANT[variant], SIZE[size], extra,
   );
 
@@ -99,16 +100,16 @@ export function Card({ className = "", children, ...rest }: { className?: string
 }
 
 export function SectionTitle({ children, className }: { children: ReactNode; className?: string }) {
-  return <h3 className={cx("mb-3 text-[11px] font-semibold uppercase tracking-[0.14em] text-mute", className)}>{children}</h3>;
+  return <h3 className={cx("mb-3 text-[13px] font-semibold text-fg/75", className)}>{children}</h3>;
 }
 
 export function PageHeader({ title, sub, actions, eyebrow }: { title: ReactNode; sub?: ReactNode; actions?: ReactNode; eyebrow?: ReactNode }) {
   return (
-    <div className="mb-7 flex flex-wrap items-end justify-between gap-4">
+    <div className="page-header mb-6 flex flex-wrap items-end justify-between gap-4 md:mb-8">
       <div className="min-w-0">
-        {eyebrow && <div className="mb-1.5 text-[11px] font-semibold tracking-[0.16em] text-aqua uppercase">{eyebrow}</div>}
-        <h1 className="text-3xl font-semibold tracking-tight wrap-break-word md:text-[2.5rem] md:leading-[1.1]">{title}</h1>
-        {sub && <div className="mt-2 text-[15px] text-mute">{sub}</div>}
+        {eyebrow && <div className="mb-1 text-[13px] font-medium text-mute">{eyebrow}</div>}
+        <h1 className="text-[1.75rem] leading-tight font-bold wrap-break-word md:text-[2.125rem] md:leading-[1.15]">{title}</h1>
+        {sub && <div className="mt-1.5 max-w-[70ch] text-[15px] text-mute">{sub}</div>}
       </div>
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
     </div>
@@ -119,10 +120,10 @@ export function PageHeader({ title, sub, actions, eyebrow }: { title: ReactNode;
 export function Brand({ label = "Maiki OS", sub, className, rail }: { label?: string; sub?: string | null; className?: string; rail?: boolean }) {
   return (
     <div className={cx("brand flex items-center gap-3 font-bold tracking-tight", rail && "justify-center lg:justify-start", className)} title={rail ? [label, sub].filter(Boolean).join(" · ") : undefined}>
-      <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-linear-to-br from-[#f0b54a] to-[#d98a2b] text-lg font-black text-ink shadow-lg shadow-amber/25">M</span>
+      <span className="grid size-9 shrink-0 place-items-center rounded-[10px] bg-linear-to-br from-[#e9b94a] to-[#c9902a] font-display text-[17px] font-extrabold text-[#16222a] shadow-[inset_0_1px_0_rgb(255_255_255/0.35)]">M</span>
       <span className={cx("min-w-0 leading-tight", rail && "hidden lg:block")}>
-        <span className="block text-[17px]">{label}</span>
-        {sub && <span className="block truncate text-[10.5px] font-medium tracking-[0.18em] text-mute uppercase">{sub}</span>}
+        <span className="block font-display text-[16px]">{label}</span>
+        {sub && <span className="block truncate text-[12px] font-medium text-mute">{sub}</span>}
       </span>
     </div>
   );
@@ -143,7 +144,7 @@ const TONE: Record<Tone, [string, string]> = {
 export function StatusPill({ tone, children, caps, pulse, wrap, className }: { tone: Tone; children: ReactNode; caps?: boolean; pulse?: boolean; wrap?: boolean; className?: string }) {
   const [pill, dot] = TONE[tone];
   return (
-    <span className={cx("inline-flex max-w-full items-center gap-2 rounded-full border px-3 py-1 text-xs font-semibold", wrap ? "rounded-2xl" : "whitespace-nowrap", caps && "tracking-[0.12em] uppercase", pill, className)}>
+    <span className={cx("inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold", wrap ? "rounded-2xl" : "whitespace-nowrap", caps && "tracking-[0.12em] uppercase", pill, className)}>
       <span className="relative flex size-2">
         {pulse && <span className={cx("absolute inline-flex size-full animate-ping rounded-full opacity-60", dot)} />}
         <span className={cx("relative inline-flex size-2 rounded-full", dot)} />
@@ -158,12 +159,13 @@ export function Chip({ children, className }: { children: ReactNode; className?:
 }
 
 export function Note({ children, className }: { children: ReactNode; className?: string }) {
-  return <div className={cx("note rounded-xl border border-dashed border-edge/15 bg-abyss/40 px-3.5 py-3 text-[13px] text-mute", className)}>{children}</div>;
+  return <div className={cx("note rounded-xl border border-edge/10 bg-edge/[0.03] px-3.5 py-3 text-[13px] text-mute", className)}>{children}</div>;
 }
 
 // ------------------------------------------------------------ form fields
+// One border width in every state (no jump); the focus shows as a ring; a field marked aria-invalid turns red.
 const fieldClass =
-  "w-full rounded-xl border border-edge/10 bg-abyss/45 px-3.5 py-2.5 text-fg placeholder:text-mute/60 transition focus:border-aqua/70 focus:bg-abyss/60 focus:ring-4 focus:ring-aqua/15 focus:outline-none";
+  "w-full min-h-10 rounded-[10px] border border-line bg-field px-3.5 py-2 text-fg placeholder:text-mute/70 transition-[border-color,box-shadow] duration-150 hover:border-edge/25 focus:border-aqua focus:ring-3 focus:ring-aqua/20 focus:outline-none aria-[invalid=true]:border-red aria-[invalid=true]:ring-red/20 pointer-coarse:min-h-11";
 
 export function Label({ htmlFor, children, className }: { htmlFor?: string; children: ReactNode; className?: string }) {
   return <label htmlFor={htmlFor} className={cx("mt-3 mb-1.5 block text-[12.5px] font-medium text-mute", className)}>{children}</label>;
@@ -174,7 +176,7 @@ export function Input({ className, ...rest }: InputHTMLAttributes<HTMLInputEleme
 }
 
 export function Textarea({ className, ...rest }: TextareaHTMLAttributes<HTMLTextAreaElement>) {
-  return <textarea className={cx(fieldClass, "min-h-24 resize-y", className)} {...rest} />;
+  return <textarea className={cx(fieldClass, "min-h-24 resize-y pointer-coarse:min-h-24", className)} {...rest} />;
 }
 
 export function Select({ className, children, ...rest }: SelectHTMLAttributes<HTMLSelectElement>) {
@@ -301,7 +303,7 @@ export function Timeline({ events, relative = false }: { events: TimelineEvent[]
     <div className="tl">
       {days.map((d) => (
         <section key={d.label + d.items[0].id} className="tl-day">
-          <h4 className="tl-day-label mt-2 mb-1 text-[11px] font-semibold tracking-[0.12em] text-mute uppercase">{d.label}</h4>
+          <h4 className="tl-day-label mt-2 mb-1 text-[12px] font-semibold text-mute">{d.label}</h4>
           <ul className="m-0 list-none p-0">
             {d.items.map((e) => {
               const internal = e.visibility === "internal";
@@ -407,7 +409,7 @@ export function Freshness({ at, onRefresh, loading, className }: { at: number | 
   if (!at) return null;
   const s = Math.max(0, Math.round((now - at) / 1000));
   return (
-    <button type="button" onClick={onRefresh} title={live ? "Live: changes appear by themselves. Tap to refresh now." : "Refresh now"} data-live={live ? "on" : "off"} className={cx("freshness inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs text-mute hover:bg-edge/[0.06] hover:text-ink", className)}>
+    <button type="button" onClick={onRefresh} title={live ? "Live: changes appear by themselves. Tap to refresh now." : "Refresh now"} data-live={live ? "on" : "off"} className={cx("freshness inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs text-mute hover:bg-edge/[0.06] hover:text-fg", className)}>
       <RefreshCw className={cx("size-3.5", loading && "animate-spin")} aria-hidden />
       <span>{t("Updated {when}", { when: sinceText(s) })}</span>
       {live && <span className="live-mark inline-flex items-center gap-1 text-green"><span className="size-1.5 rounded-full bg-green" aria-hidden />{t("Live")}</span>}

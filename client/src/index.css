@@ -4,20 +4,22 @@
 @theme {
   --font-sans: "Inter Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  /* Modern Maiki: page titles and big figures in Plus Jakarta Sans (bundled, like Inter: no outside fonts) */
+  --font-display: "Plus Jakarta Sans Variable", "Inter Variable", ui-sans-serif, system-ui, sans-serif;
   /* Breakpoints: Tailwind's sm 640 · md 768 · lg 1024 · xl 1280 · 2xl 1536, plus small phones and very wide screens.
      Portal shell: phones (< md) bottom tab bar · tablets (md–lg) icon rail · laptops and up (lg+) full sidebar. */
   --breakpoint-xs: 25rem;   /* 400px: anything narrower is a small phone */
   --breakpoint-3xl: 120rem; /* 1920px: large monitors and TVs */
 
-  --color-abyss: #07161c;  /* deepest water, bottom of the page */
-  --color-deep: #0b1f26;   /* page (named "deep", not "base": text-base is a font size) */
+  --color-abyss: #061318;  /* deepest water, bottom of the page */
+  --color-deep: #0a1c22;   /* page (named "deep", not "base": text-base is a font size) */
   --color-surface: #0f3440;/* water just under the waves (must match the wave fill) */
-  --color-panel: #122a32;  /* cards */
-  --color-raised: #173540; /* hover, chips, selected */
-  --color-field: #0e2830;  /* inputs */
-  --color-line: #244650;   /* borders */
+  --color-panel: #10252c;  /* cards: solid, one step up from the page */
+  --color-raised: #17323b; /* hover, chips, selected */
+  --color-field: #0c2027;  /* inputs */
+  --color-line: #234048;   /* borders */
   --color-fg: #f4efe6;     /* text */
-  --color-mute: #8fa3a9;   /* secondary text */
+  --color-mute: #97aab0;   /* secondary text (5.6:1 on cards) */
   --color-edge: #ffffff;   /* hairlines and tints: edge/10 is a faint white line in dark, a faint navy one in light */
   --color-ink: #16222a;    /* text on gold */
   --color-gold: #c9a227;
@@ -27,6 +29,11 @@
   --color-green: #5fb08a;
   --color-red: #d8604c;
   --color-violet: #8b7cf6; /* booked rooms */
+  /* Filled buttons: white text at 4.5:1 or better in both themes */
+  --color-primary: #237a8f;
+  --color-primary-hover: #1d6b7e;
+  --color-danger: #c4452f;
+  --color-violet-strong: #6656e0;
   /* Softer tints of the accents, for text on tinted chips */
   --color-red-soft: #ff9d8d;
   --color-amber-soft: #f3b27b;
@@ -36,7 +43,13 @@
   --color-toast-ok: #0d2a1f;
   --color-toast-err: #2e1410;
 
-  --animate-toast-in: toast-in 0.22s ease-out;
+  /* Shape, depth and motion: one scale for every app */
+  --radius-field: 10px;
+  --radius-card: 16px;
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.18), 0 10px 28px -20px rgb(0 0 0 / 0.55);
+  --shadow-pop: 0 24px 60px -24px rgb(0 0 0 / 0.6);
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --animate-toast-in: toast-in 0.22s cubic-bezier(0.22, 1, 0.36, 1);
   @keyframes toast-in {
     from { opacity: 0; transform: translateY(8px); }
     to { opacity: 1; transform: none; }
@@ -48,23 +61,26 @@
    Only variables change here; every rule below reads them. */
 :root[data-theme="light"] {
   color-scheme: light;
-  --color-abyss: #e9f3f5;
-  --color-deep: #f3f8f9;
+  --color-abyss: #edf3f5;
+  --color-deep: #f5f8f9;
   --color-surface: #cfe6ec;
   --color-panel: #ffffff;
   --color-raised: #e4eff2;
   --color-field: #ffffff;
-  --color-line: #c6d8dd;
+  --color-line: #d2e0e4;
   --color-fg: #0f2830;
-  --color-mute: #546e77;
+  --color-mute: #50666e;
   --color-edge: #0f2830;
-  --color-gold: #a7820f;
+  --color-gold: #8a6700; /* deep enough to read as text on white; white reads on it */
   --color-amber: #c2661b;
   --color-teal: #23798d;
-  --color-aqua: #16829a;
-  --color-green: #2b8a5c;
+  --color-aqua: #0f7389;
+  --color-green: #1f7a4f;
   --color-red: #c4452f;
   --color-violet: #6656e0;
+  --color-ink: #ffffff; /* text on gold: white on the deeper light-theme gold */
+  --color-primary: #1f6f82;
+  --color-primary-hover: #19606f;
   --color-red-soft: #b23a26;
   --color-amber-soft: #9c5210;
   --color-teal-soft: #176a7d;
@@ -72,17 +88,17 @@
   --color-slate-soft: #4f6670;
   --color-toast-ok: #e3f4ea;
   --color-toast-err: #fbe6e2;
-  --glass-bg: rgb(255 255 255 / 0.74);
-  --glass-edge: rgb(15 40 48 / 0.09);
-  --glass-shadow: inset 0 1px 0 rgb(255 255 255 / 0.9), 0 12px 30px -18px rgb(15 50 60 / 0.35);
-  --glass-strong-bg: rgb(250 253 253 / 0.94);
-  --glass-sheen: rgb(255 255 255 / 0.6);
+  --glass-bg: #ffffff;
+  --glass-edge: rgb(15 40 48 / 0.1);
+  --glass-shadow: 0 1px 2px rgb(15 40 48 / 0.06), 0 10px 28px -22px rgb(15 50 60 / 0.35);
+  --glass-strong-bg: #fbfdfd;
+  --glass-sheen: transparent;
   --uw-top: rgb(255 255 255 / 0.55);
   --uw-mid1: #d9edf1;
   --uw-mid2: #e2f1f4;
   --uw-mid3: #e7f3f5;
   --uw-caustic: 255 255 255;
-  --uw-caustic-opacity: 0.85;
+  --uw-caustic-opacity: 0.45;
   --uw-ray: 255 255 255;
   --uw-bubble-edge: rgb(22 110 130 / 0.25);
   --uw-bubble-fill: rgb(255 255 255 / 0.7);
@@ -91,23 +107,26 @@
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
     color-scheme: light;
-    --color-abyss: #e9f3f5;
-    --color-deep: #f3f8f9;
+    --color-abyss: #edf3f5;
+    --color-deep: #f5f8f9;
     --color-surface: #cfe6ec;
     --color-panel: #ffffff;
     --color-raised: #e4eff2;
     --color-field: #ffffff;
-    --color-line: #c6d8dd;
+    --color-line: #d2e0e4;
     --color-fg: #0f2830;
-    --color-mute: #546e77;
+    --color-mute: #50666e;
     --color-edge: #0f2830;
-    --color-gold: #a7820f;
+    --color-gold: #8a6700; /* deep enough to read as text on white; white reads on it */
     --color-amber: #c2661b;
     --color-teal: #23798d;
-    --color-aqua: #16829a;
-    --color-green: #2b8a5c;
+    --color-aqua: #0f7389;
+    --color-green: #1f7a4f;
     --color-red: #c4452f;
     --color-violet: #6656e0;
+  --color-ink: #ffffff; /* text on gold: white on the deeper light-theme gold */
+  --color-primary: #1f6f82;
+  --color-primary-hover: #19606f;
     --color-red-soft: #b23a26;
     --color-amber-soft: #9c5210;
     --color-teal-soft: #176a7d;
@@ -115,17 +134,17 @@
     --color-slate-soft: #4f6670;
     --color-toast-ok: #e3f4ea;
     --color-toast-err: #fbe6e2;
-    --glass-bg: rgb(255 255 255 / 0.74);
-    --glass-edge: rgb(15 40 48 / 0.09);
-    --glass-shadow: inset 0 1px 0 rgb(255 255 255 / 0.9), 0 12px 30px -18px rgb(15 50 60 / 0.35);
-    --glass-strong-bg: rgb(250 253 253 / 0.94);
-    --glass-sheen: rgb(255 255 255 / 0.6);
+    --glass-bg: #ffffff;
+    --glass-edge: rgb(15 40 48 / 0.1);
+    --glass-shadow: 0 1px 2px rgb(15 40 48 / 0.06), 0 10px 28px -22px rgb(15 50 60 / 0.35);
+    --glass-strong-bg: #fbfdfd;
+    --glass-sheen: transparent;
     --uw-top: rgb(255 255 255 / 0.55);
     --uw-mid1: #d9edf1;
     --uw-mid2: #e2f1f4;
     --uw-mid3: #e7f3f5;
     --uw-caustic: 255 255 255;
-    --uw-caustic-opacity: 0.85;
+    --uw-caustic-opacity: 0.45;
     --uw-ray: 255 255 255;
     --uw-bubble-edge: rgb(22 110 130 / 0.25);
     --uw-bubble-fill: rgb(255 255 255 / 0.7);
@@ -136,17 +155,17 @@
 @layer base {
   :root {
     color-scheme: dark;
-    --glass-bg: rgb(18 42 50 / 0.72);
-    --glass-edge: rgb(255 255 255 / 0.06);
-    --glass-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 12px 32px -16px rgb(0 0 0 / 0.6);
-    --glass-strong-bg: rgb(13 34 42 / 0.9);
-    --glass-sheen: rgb(255 255 255 / 0.035);
+    --glass-bg: var(--color-panel);
+    --glass-edge: rgb(255 255 255 / 0.07);
+    --glass-shadow: inset 0 1px 0 rgb(255 255 255 / 0.03), var(--shadow-card);
+    --glass-strong-bg: #0b1d23;
+    --glass-sheen: transparent;
     --uw-top: rgb(92 195 214 / 0.16);
     --uw-mid1: #0c2a34;
     --uw-mid2: #0a2029;
     --uw-mid3: #08191f;
     --uw-caustic: 150 225 235;
-    --uw-caustic-opacity: 0.3;
+    --uw-caustic-opacity: 0.16;
     --uw-ray: 170 230 240;
     --uw-bubble-edge: rgb(200 240 250 / 0.28);
     --uw-bubble-fill: rgb(255 255 255 / 0.35);
@@ -166,6 +185,10 @@
     line-height: 1.5;
     -webkit-font-smoothing: antialiased;
   }
+  body { font-feature-settings: "cv11", "ss01"; text-rendering: optimizeLegibility; }
+  h1, h2, .font-display { font-family: var(--font-display); letter-spacing: -0.01em; }
+  h1 { letter-spacing: -0.02em; }
+  :focus-visible { outline: 2px solid var(--color-aqua); outline-offset: 2px; }
   a { color: var(--color-aqua); }
   ::selection { background: rgb(201 162 39 / 0.35); }
   input[type="checkbox"] { accent-color: var(--color-gold); }
@@ -192,14 +215,12 @@
 }
 
 /* Pages rise in; direct children follow one after another. */
-.rise > * { animation: rise-in 0.45s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
-.rise > *:nth-child(2) { animation-delay: 0.04s; }
-.rise > *:nth-child(3) { animation-delay: 0.08s; }
-.rise > *:nth-child(4) { animation-delay: 0.12s; }
-.rise > *:nth-child(5) { animation-delay: 0.16s; }
-.rise > *:nth-child(n + 6) { animation-delay: 0.2s; }
+.rise > * { animation: rise-in 0.26s var(--ease-out) both; }
+.rise > *:nth-child(2) { animation-delay: 0.03s; }
+.rise > *:nth-child(3) { animation-delay: 0.06s; }
+.rise > *:nth-child(n + 4) { animation-delay: 0.09s; }
 @keyframes rise-in {
-  from { opacity: 0; transform: translateY(10px); }
+  from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: none; }
 }
 
@@ -229,7 +250,7 @@
     radial-gradient(40px 16px at 25% 70%, rgb(var(--uw-caustic) / 0.20), transparent 70%),
     radial-gradient(56px 20px at 72% 30%, rgb(var(--uw-caustic) / 0.16), transparent 70%);
   background-size: 640px 360px, 640px 360px, 640px 360px, 640px 360px, 640px 360px, 320px 180px, 320px 180px;
-  animation: caustic-drift 38s linear infinite;
+  animation: caustic-drift 72s linear infinite;
   will-change: transform;
 }
 @keyframes caustic-drift {
@@ -288,26 +309,28 @@
 /* The water extends a little below the band so a bobbing layer never uncovers the colour band underneath. */
 .surface-layer svg {
   position: absolute; bottom: -8px; left: 0; width: 200%; height: calc(100% + 8px);
-  animation: wave-drift 31s linear infinite, wave-bob 7s ease-in-out infinite alternate;
+  animation: wave-drift 52s linear infinite, wave-bob 11s ease-in-out infinite alternate;
   will-change: transform;
 }
-.surface-layer.l2 svg { animation-duration: 22s, 9s; animation-direction: reverse, alternate; }
-.surface-layer.l3 svg { animation-duration: 14s, 5.5s; }
+.surface-layer.l2 svg { animation-duration: 38s, 14s; animation-direction: reverse, alternate; }
+.surface-layer.l3 svg { animation-duration: 27s, 9s; }
 @keyframes wave-drift {
   from { transform: translate3d(0, 0, 0); }
   to { transform: translate3d(-50%, 0, 0); }
 }
 @keyframes wave-bob {
-  from { translate: 0 -2px; }
-  to { translate: 0 3px; }
+  from { translate: 0 -1px; }
+  to { translate: 0 2px; }
 }
 /* Light coming through the surface, just under the wavy edge. */
 .surface-glow {
   position: absolute; left: 0; right: 0; top: 100%; height: 90px;
   background: linear-gradient(180deg, var(--uw-glow), transparent);
-  animation: glow-pulse 6s ease-in-out infinite alternate;
+  animation: glow-pulse 10s ease-in-out infinite alternate;
 }
-@keyframes glow-pulse { from { opacity: 0.55; } to { opacity: 1; } }
+@keyframes glow-pulse { from { opacity: 0.5; } to { opacity: 0.8; } }
+/* Nobody is looking: the water stops (battery and CPU on tablets left open at the desk) */
+html.page-hidden .uw *, html.page-hidden .surface * { animation-play-state: paused !important; }
 
 /* Still water: the OS setting, or "Reduce motion" in My account (html[data-motion="off"]). */
 @media (prefers-reduced-motion: reduce) {

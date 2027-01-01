@@ -73,7 +73,7 @@ export function TechApp() {
   else if (screen.k === "login") content = <LoginScreen onSignedIn={(r: SignInResult) => (r.mustChangePassword ? setScreen({ k: "password", forced: true }) : void start())} />;
   else if (screen.k === "password") content = <ChangePassword forced={screen.forced} onDone={() => void start()} />;
   else content = <Jobs key={lang} me={screen.me} onChangePassword={() => setScreen({ k: "password", forced: false })} />;
-  return <div className="fx"><Underwater bubbles={8} />{content}<StepUpDialog /></div>;
+  return <div className="fx"><Underwater />{content}<StepUpDialog /></div>;
 }
 
 function Jobs({ me, onChangePassword }: { me: Me; onChangePassword: () => void }) {
@@ -124,7 +124,7 @@ const initialsOf = (name: string) => name.split(/\s+/).map((w) => w.match(/\p{L}
 function Initials({ name, big }: { name: string; big?: boolean }) {
   return big
     ? <IconTile tone="gold" size="xl" className="rounded-full!"><b>{initialsOf(name)}</b></IconTile>
-    : <span aria-hidden className="grid size-8 place-items-center rounded-full bg-linear-to-b from-[#ddb83a] to-[#b38f1c] text-[12px] font-black text-ink shadow-[0_0_0_2px_rgb(201_162_39/0.25),0_6px_14px_-6px_rgb(201_162_39/0.9)] transition hover:scale-105">{initialsOf(name)}</span>;
+    : <span aria-hidden className="grid size-8 place-items-center rounded-full bg-linear-to-b from-[#ddb83a] to-[#b38f1c] text-[12px] font-black text-[#16222a] shadow-[0_0_0_2px_rgb(201_162_39/0.25),0_6px_14px_-6px_rgb(201_162_39/0.9)] transition hover:scale-105">{initialsOf(name)}</span>;
 }
 
 // Phones: one column. Tablets and up: wider, with jobs in two (then three) columns.

@@ -204,7 +204,7 @@ function Portal({ me, isSupport, pid, properties, setPid, reloadProperties, fac,
           </div>
           <div className="side-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-3 lg:px-4">
             <nav className="nav flex flex-col gap-1" aria-label="Main">
-              <NavGroup title="Operate" items={operate} isOn={isOn} />
+              {NAV_GROUPS.map((g) => <NavGroup key={g.title} title={g.title} items={operate.filter((n) => g.hrefs.includes(n.href))} isOn={isOn} />)}
               <NavGroup title="Account" items={account} isOn={isOn} />
             </nav>
             <div className="hidden lg:block">
@@ -248,11 +248,11 @@ function Portal({ me, isSupport, pid, properties, setPid, reloadProperties, fac,
       {/* ---------- phones: bottom tab bar */}
       <nav style={{ gridTemplateColumns: `repeat(${Math.min(operate.length, 4) + 1}, minmax(0, 1fr))` }} className="tabbar glass-strong fixed inset-x-0 bottom-0 z-30 grid border-t px-1 pt-1.5 pb-[calc(6px+env(safe-area-inset-bottom))] md:hidden" aria-label="Main">
         {operate.slice(0, 4).map((n) => (
-          <a key={n.href} href={n.href} className={cx("flex flex-col items-center gap-0.5 rounded-lg py-1.5 text-[11px] font-medium no-underline", isOn(n.href) ? "text-gold" : "text-mute")}>
+          <a key={n.href} href={n.href} aria-current={isOn(n.href) ? "page" : undefined} className={cx("flex min-h-12 flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[11px] font-medium no-underline transition-colors", isOn(n.href) ? "bg-gold/10 text-gold" : "text-mute")}>
             {n.icon}{n.label}
           </a>
         ))}
-        <button type="button" onClick={() => setMore(true)} className="flex cursor-pointer flex-col items-center gap-0.5 rounded-lg py-1.5 text-[11px] font-medium text-mute">
+        <button type="button" onClick={() => setMore(true)} className="flex min-h-12 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[11px] font-medium text-mute">
           <MoreHorizontal className="size-[18px]" />More
         </button>
       </nav>
@@ -266,7 +266,7 @@ function Portal({ me, isSupport, pid, properties, setPid, reloadProperties, fac,
             </div>
             <div className="grid gap-1">
               {[...operate.slice(4), ...account].map((n) => (
-                <a key={n.href} href={n.href} className="flex items-center gap-3 rounded-xl px-3 py-3 text-fg no-underline hover:bg-edge/[0.05]">{n.icon}{n.label}</a>
+                <a key={n.href} href={n.href} className="flex min-h-12 items-center gap-3 rounded-xl px-3 py-3 text-fg no-underline hover:bg-edge/[0.05]">{n.icon}{n.label}</a>
               ))}
               <button type="button" onClick={signOut} className="flex cursor-pointer items-center gap-3 rounded-xl px-3 py-3 text-left text-red-soft hover:bg-edge/[0.05]"><LogOut className="size-[18px]" />Sign out</button>
             </div>
@@ -289,7 +289,7 @@ function PropertySwitch({ className }: { className?: string }) {
   const { pid, properties, setPid } = usePortal();
   return (
     <div className={className}>
-      <label htmlFor="prop-switch" className="mb-1 block px-2 text-[10.5px] font-semibold tracking-[0.16em] text-mute/70 uppercase">Viewing property</label>
+      <label htmlFor="prop-switch" className="mb-1 block px-2 text-[12px] font-medium text-mute">Viewing property</label>
       <Select id="prop-switch" value={pid} onChange={(e) => setPid(e.target.value)} className="text-[13px]">
         {properties.map((p) => <option key={p.id} value={p.id}>{p.name}{p.breachedTickets ? ` · ${p.breachedTickets} overdue` : ""}</option>)}
       </Select>
@@ -297,10 +297,19 @@ function PropertySwitch({ className }: { className?: string }) {
   );
 }
 
+// The sidebar in groups a person can scan: daily work first, then the property's systems, then insight.
+// (The phone tab bar and Jump to… keep the flat order, so the four most used pages stay on the tab bar.)
+const NAV_GROUPS = [
+  { title: "Operations", hrefs: ["#/overview", "#/support", "#/rooms", "#/cleaning", "#/facilities"] },
+  { title: "Property systems", hrefs: ["#/network", "#/energy", "#/media", "#/vision"] },
+  { title: "Insight", hrefs: ["#/reports", "#/integrations"] },
+];
+
 function NavGroup({ title, items, isOn }: { title: string; items: NavItem[]; isOn: (href: string) => boolean }) {
+  if (!items.length) return null;
   return (
-    <div className="mb-4">
-      <div className="mb-1.5 hidden px-3 text-[10.5px] font-semibold tracking-[0.16em] text-mute/70 uppercase lg:block">{title}</div>
+    <div className="mb-3 lg:mb-4">
+      <div className="mb-1 hidden px-3 text-[12px] font-medium text-mute lg:block">{title}</div>
       <div className="mx-auto mb-2 h-px w-8 bg-edge/10 lg:hidden" aria-hidden />
       {items.map((n) => {
         const on = isOn(n.href);
@@ -311,8 +320,8 @@ function NavGroup({ title, items, isOn }: { title: string; items: NavItem[]; isO
             aria-current={on ? "page" : undefined}
             title={n.label}
             className={cx(
-              "relative flex items-center justify-center gap-3 rounded-xl px-3 py-2.5 text-[15px] text-fg/85 no-underline transition hover:bg-edge/[0.05] hover:text-fg lg:justify-start",
-              on && "on bg-linear-to-r from-gold/20 via-gold/[0.07] to-transparent font-semibold text-fg shadow-[inset_3px_0_0_var(--color-gold)]",
+              "relative flex min-h-10 items-center justify-center gap-3 rounded-[10px] px-3 py-2 text-[14.5px] text-fg/80 no-underline transition-colors duration-150 hover:bg-edge/[0.05] hover:text-fg lg:justify-start",
+              on && "on bg-edge/[0.07] font-semibold text-fg before:absolute before:inset-y-2 before:left-0 before:w-[3px] before:rounded-full before:bg-gold",
             )}
           >
             <span className={cx("transition", on ? "text-gold" : "text-mute")}>{n.icon}</span>

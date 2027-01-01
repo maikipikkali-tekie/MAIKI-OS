@@ -80,6 +80,64 @@ const box = (page, sel) => page.locator(sel).first().boundingBox();
     const code = (await call("POST", P + "/rooms/109/access-code", { hours: 24 }, front)).j.code;
     browser = await chromium.launch();
 
+    // ================= Modern Maiki: the design system and the portal shell
+    const signedIn = async (opts) => {
+      const pg = await browser.newPage(opts);
+      await pg.goto(BASE + "/"); await pg.evaluate((t) => sessionStorage.setItem("maiki.token", t), admin);
+      await pg.reload(); await pg.waitForSelector("main h1", { timeout: 20000 });
+      return pg;
+    };
+    const d = await signedIn({ viewport: { width: 1440, height: 900 } });
+    // every text colour on every surface it sits on, and white on the filled buttons: 4.5:1 or better, both themes
+    for (const theme of ["dark", "light"]) {
+      const low = await d.evaluate((theme) => {
+        document.documentElement.dataset.theme = theme;
+        const css = getComputedStyle(document.documentElement);
+        const hex = (n) => { const v = css.getPropertyValue("--color-" + n).trim(); return /^#[0-9a-f]{3}$/i.test(v) ? "#" + [...v.slice(1)].map((c) => c + c).join("") : v; };
+        const lum = (h) => { const v = h.replace("#", ""); const c = [0, 2, 4].map((i) => parseInt(v.slice(i, i + 2), 16) / 255).map((x) => (x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4)); return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; };
+        const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+        const pairs = [];
+        // every text colour on the page and on cards; the main text colours also on hover/selected rows and in fields
+        for (const text of ["fg", "mute", "aqua", "gold", "red-soft", "amber-soft", "teal-soft", "green"]) for (const bg of ["panel", "deep"]) pairs.push([text, bg]);
+        for (const text of ["fg", "mute"]) for (const bg of ["raised", "field"]) pairs.push([text, bg]);
+        pairs.push(["#ffffff", "primary"], ["#ffffff", "primary-hover"], ["#ffffff", "danger"], ["#ffffff", "violet-strong"], ["ink", "gold"]);
+        const out = pairs.map(([t, b]) => { const tc = t.startsWith("#") ? t : hex(t), bc = hex(b); return { pair: `${t} on ${b}`, tc, bc, r: Math.round(ratio(tc, bc) * 100) / 100, ok: /^#[0-9a-f]{6}$/i.test(tc) && /^#[0-9a-f]{6}$/i.test(bc) }; });
+        delete document.documentElement.dataset.theme;
+        // a colour the build left out is used nowhere (Tailwind keeps only the colours in use): nothing to read
+        return out.filter((x) => (x.ok && x.r < 4.5) || (!x.ok && x.tc && x.bc)); // too faint, or a value that is not a plain colour
+      }, theme);
+      T(`every text colour reads at 4.5:1 or better on every surface (${theme} theme)`, low.length === 0, JSON.stringify(low));
+    }
+    const face = await d.evaluate(async () => { const h = document.querySelector("main h1"); await document.fonts.ready; return { family: getComputedStyle(h).fontFamily, loaded: [...document.fonts].some((f) => /Plus Jakarta Sans/.test(f.family) && f.status === "loaded") }; });
+    T("page titles use the Modern Maiki display face, bundled with the app", /Plus Jakarta Sans/.test(face.family) && face.loaded, JSON.stringify(face));
+    const groups = await d.locator(".nav > div > div:first-child").allInnerTexts();
+    T("the sidebar is grouped: Operations, Property systems, Insight, Account", JSON.stringify(groups.map((s) => s.trim()).filter(Boolean)) === JSON.stringify(["Operations", "Property systems", "Insight", "Account"]), JSON.stringify(groups));
+    T("the water stays calm on work screens: no light rays or bubbles in the portal", (await d.locator(".uw-ray, .uw-bubble").count()) === 0);
+    T("...while the waves still move", /wave-drift/.test(await d.evaluate(() => getComputedStyle(document.querySelector(".surface-layer svg")).animationName)));
+    await d.keyboard.press("Tab");
+    const ring = await d.evaluate(() => { const s = getComputedStyle(document.activeElement); return { tag: document.activeElement.tagName, style: s.outlineStyle, width: parseFloat(s.outlineWidth), shadow: s.boxShadow, dur: s.transitionDuration }; });
+    // an outline, or for fields the focus ring drawn as a shadow
+    T("the keyboard focus shows a clear ring", ring.tag !== "BODY" && ((ring.style !== "none" && ring.width >= 2) || /rgb/.test(ring.shadow || "")), JSON.stringify(ring));
+    const wide = [];
+    for (const w of [1920, 1440, 1024, 768, 390, 360]) {
+      await d.setViewportSize({ width: w, height: 900 });
+      for (const h of ["#/overview", "#/support", "#/rooms", "#/media", "#/settings"]) {
+        await d.evaluate((x) => { location.hash = x; }, h); await d.waitForTimeout(700);
+        if (await d.evaluate(() => document.documentElement.scrollWidth > innerWidth)) wide.push(`${h} at ${w}`);
+      }
+    }
+    T("no sideways scrolling on the main portal pages from 360 to 1920 px", wide.length === 0, wide.join(", "));
+    await d.close();
+    const still = await signedIn({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+    T("with reduced motion asked for, the water stands still", await still.evaluate(() => getComputedStyle(document.querySelector(".surface-layer svg")).animationName === "none" && getComputedStyle(document.querySelector(".uw-caustics")).animationName === "none"));
+    await still.close();
+    const ph = await signedIn({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    const tabs = await ph.locator(".tabbar a, .tabbar button").evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().height)));
+    T("the phone tab bar's buttons are at least 44 px tall", tabs.length >= 2 && tabs.every((h) => h >= 44), JSON.stringify(tabs));
+    const btns = await ph.locator("main .btn:visible").evaluateAll((els) => els.filter((e) => !/\bmin-h-8\b/.test(e.className)).map((e) => ({ t: e.textContent.trim().slice(0, 20), h: Math.round(e.getBoundingClientRect().height) })));
+    T("standard buttons are at least 44 px tall on a touch screen", btns.length >= 1 && btns.every((b) => b.h >= 44), JSON.stringify(btns));
+    await ph.close();
+
     // ================= the guest Order tab on a phone (390 px)
     const g = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
     await g.goto(BASE + "/guest?r=109"); await g.fill("input[placeholder='XXXX-XXXX']", code); await g.click("button:has-text('Open my room')");

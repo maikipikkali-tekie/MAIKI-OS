@@ -420,6 +420,8 @@ export const SW: Record<string, string> = {
   "Total": "Jumla",
   "Add {name}": "Ongeza {name}",
   "Add to my order": "Ongeza kwenye agizo langu",
+  "(choose one)": "(chagua kimoja)",
+  "Choose your {name} first": "Chagua {name} kwanza",
   "Your order": "Agizo lako",
   "Your orders": "Maagizo yako",
   "One less": "Punguza moja",

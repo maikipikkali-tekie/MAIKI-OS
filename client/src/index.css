@@ -812,9 +812,12 @@ html[data-motion="off"] .icon-tile.pulse::after, html[data-motion="off"] .fx .bt
 html[data-motion="off"] .fx .btn:hover::before { translate: -130% 0; transition: none; }
 
 /* Touch screens (phones, tablets): every control is at least 24 px tall (the WCAG 2.2 target size), buttons at least
-   36 px, and checkboxes big enough for a finger. Screens with a mouse keep the compact layout. */
-@media (pointer: coarse) {
-  .btn { min-height: 36px; }
-  button, [role="button"], select, a[href].inline-flex, a[href].flex, a[href].block { min-height: 24px; }
-  input[type="checkbox"], input[type="radio"] { width: 20px; height: 20px; }
+   36 px, and checkboxes big enough for a finger. Screens with a mouse keep the compact layout.
+   In the base layer, so they are floors: a control that asks for more (min-h-11, 44 px) gets it. */
+@layer base {
+  @media (pointer: coarse) {
+    .btn { min-height: 36px; }
+    button, [role="button"], select, a[href].inline-flex, a[href].flex, a[href].block { min-height: 24px; }
+    input[type="checkbox"], input[type="radio"] { width: 20px; height: 20px; }
+  }
 }

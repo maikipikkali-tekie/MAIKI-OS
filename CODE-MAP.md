@@ -100,7 +100,7 @@ is caught by **Security › Verify integrity**.
 
 ## Every file
 
-Made by `node scripts/codemap.js` from the note at the top of each file (487 files). Migrations are numbered and run in order; each has a SQLite and a PostgreSQL twin.
+Made by `node scripts/codemap.js` from the note at the top of each file (488 files). Migrations are numbered and run in order; each has a SQLite and a PostgreSQL twin.
 
 ### .claude/skills
 
@@ -566,6 +566,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (487 fil
 | [test_backups.js](server/test/test_backups.js) | Backup health: the status written by deploy/backup.sh (or the app's own SQLite snapshots) becomes one state for the Admin page; |
 | [test_bulk.js](server/test/test_bulk.js) | Bulk actions: several rooms or tickets at once. |
 | [test_db.js](server/test/test_db.js) | Constraint, API-flow and persistence tests. |
+| [test_design.js](server/test/test_design.js) | Browser design checks: screens read and work on a phone and a laptop (nothing cut off, fingers-sized controls, errors shown on the field they belong to). |
 | [test_dispatch.js](server/test/test_dispatch.js) | Maiki technicians and dispatch: technicians belong to Maiki OS, not a property. |
 | [test_e2e.js](server/test/test_e2e.js) | End-to-end journeys: several people, each in their own browser, working one piece of work through the real apps from start to finish. |
 | [test_email_codes.js](server/test/test_email_codes.js) | Emailed sign-in codes, the backup for a lost phone: |

@@ -109,7 +109,7 @@ maiki-os/
 | Command | What it does |
 |---|---|
 | `npm run dev:reset` | wipe the local data and start fresh |
-| `npm test` | 2522 automated API checks |
+| `npm test` | 2524 automated API checks |
 | `npm run build` | build the web apps into `client/dist` |
 | `npm start` | build, then run like a real server: everything on http://localhost:4000 |
 | `npm run browsers`, then `npm run test:ui` | browser checks (installs Chromium once) |

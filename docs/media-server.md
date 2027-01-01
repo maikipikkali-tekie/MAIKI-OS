@@ -151,7 +151,7 @@ than the box has.
 
 **Progress in the portal.** **TV & media › Library** shows a *Film converter* card while a media server is set:
 - how many films are ready, out of how many;
-- the film being converted: percentage, time so far, time left and speed;
+- the film being converted, by its name ("Sinners (2025)", not the downloaded file name): percentage and the time left, with the time so far, speed and the exact file under *Details*;
 - the time each film took;
 - the flagged files.
 

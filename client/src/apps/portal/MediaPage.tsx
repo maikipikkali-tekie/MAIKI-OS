@@ -585,14 +585,14 @@ function ChannelSchedule({ ch, options }: { ch: TvChannel; options: MediaItem[] 
 type ConvertStatus = {
   store: boolean; converter: boolean; folder?: string; unreachable?: string; updatedAt?: string | null; passAt?: string | null; everyMin?: number; keepOriginals?: boolean;
   state?: "idle" | "checking" | "working" | "converting" | "busy_elsewhere";
-  current?: { file: string; how: string; startedAt: string; elapsedS: number; lengthS: number; doneS: number; pct: number; etaS: number | null; speed: string } | null;
+  current?: { file: string; title?: string; how: string; startedAt: string; elapsedS: number; lengthS: number; doneS: number; pct: number; etaS: number | null; speed: string } | null;
   films?: { total: number; ready: number; converting: number; waiting: number; waitingForRoom: number; failed: number };
-  recent?: { at: string; tookS: number; lengthS: number; how: string; file: string }[];
-  flagged?: { at: string; reason: string; file: string }[];
+  recent?: { at: string; tookS: number; lengthS: number; how: string; file: string; title?: string }[];
+  flagged?: { at: string; reason: string; file: string; title?: string }[];
 };
 const took = (s: number) => (s < 60 ? `${Math.max(1, Math.round(s))} s` : len(s));
-function Bar({ pct, className }: { pct: number; className?: string }) {
-  return <div className={cx("h-2 overflow-hidden rounded-full bg-edge/10", className)} role="progressbar" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100}><div className="h-full rounded-full bg-gold" style={{ width: `${Math.min(100, Math.max(0, pct))}%` }} /></div>;
+function Bar({ pct, className, label }: { pct: number; className?: string; label: string }) {
+  return <div className={cx("h-2 overflow-hidden rounded-full bg-edge/10", className)} role="progressbar" aria-label={label} aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100}><div className="h-full rounded-full bg-gold" style={{ width: `${Math.min(100, Math.max(0, pct))}%` }} /></div>;
 }
 /** The media server's film converter for this property: the film being converted (percentage, time so far and left), how
  *  many are done, the time each took, and files flagged as unsafe (set aside on the box, never listed or played). */
@@ -616,26 +616,29 @@ function ConverterCard() {
           <div className="text-xs text-mute">Checks every file for safety, then makes films play everywhere with sound{s.updatedAt ? ` · last report ${when(s.updatedAt)}` : ""}</div></div>
         <StatusPill tone={stale ? "red" : cur || s.state === "busy_elsewhere" ? "aqua" : f.waiting ? "amber" : "green"}>{stale ? "Not reporting" : cur ? "Converting" : s.state === "busy_elsewhere" ? "Busy with another property" : s.state === "checking" ? "Checking" : f.waiting ? "Waiting" : "All done"}</StatusPill>
       </div>
-      <div className="converter-overall text-sm"><div className="mb-1 flex justify-between"><span>{f.ready} of {f.total} film{f.total === 1 ? "" : "s"} ready</span><b>{Math.floor(overall)}%</b></div><Bar pct={overall} />
+      <div className="converter-overall text-sm"><div className="mb-1 flex justify-between"><span>{f.ready} of {f.total} film{f.total === 1 ? "" : "s"} ready</span><b>{Math.floor(overall)}%</b></div><Bar pct={overall} label="Films ready" />
         <div className="mt-1 text-xs text-mute">{[f.waiting - f.waitingForRoom && `${f.waiting - f.waitingForRoom} waiting`, f.waitingForRoom && `${f.waitingForRoom} waiting for disk room`, f.failed && `${f.failed} failed`, flagged.length && `${flagged.length} flagged`].filter(Boolean).join(" · ") || "Nothing waiting"}</div></div>
       {cur && (
         <div className="converter-current rounded-lg bg-edge/[0.04] p-3 text-sm">
-          <div className="flex flex-wrap justify-between gap-2"><span className="min-w-0 truncate font-medium">{cur.file}</span><b className="converter-pct">{cur.pct}%</b></div>
-          <Bar pct={cur.pct} className="my-1.5" />
-          <div className="text-xs text-mute">{took(cur.elapsedS)} so far{cur.etaS != null ? ` · about ${took(cur.etaS)} left` : ""} · {len(cur.doneS)} of {len(cur.lengthS)}{cur.speed ? ` · ${cur.speed} speed` : ""} · {cur.how}</div>
+          <div className="flex justify-between gap-2"><span className="converter-title min-w-0 truncate font-medium" title={cur.file}>{cur.title || cur.file}</span><b className="converter-pct">{cur.pct}%</b></div>
+          <Bar pct={cur.pct} className="my-1.5" label={`Converting ${cur.title || cur.file}`} />
+          <div className="converter-left">{cur.etaS != null ? `About ${took(cur.etaS)} left` : "Working out the time left"}</div>
+          <details className="converter-detail mt-1 text-xs text-mute"><summary className="cursor-pointer">Details</summary>
+            <ul className="mt-1 space-y-0.5"><li>{took(cur.elapsedS)} so far, {len(cur.doneS)} of {len(cur.lengthS)} done{cur.speed ? `, at ${cur.speed} speed` : ""}</li><li>{cur.how}</li><li className="break-all font-mono">{cur.file}</li></ul>
+          </details>
         </div>
       )}
       {flagged.length > 0 && (
         <div className="converter-flagged rounded-lg border border-red/30 p-3 text-sm">
           <div className="font-semibold text-red-soft">Flagged and set aside ({flagged.length})</div>
           <div className="text-xs text-mute">Moved to library/.quarantine on the media server. They are never listed, scheduled or played; delete them there once checked.</div>
-          <ul className="mt-1 space-y-0.5 text-xs">{flagged.slice(0, 20).map((x) => <li key={x.at + x.file} className="break-words"><span className="font-mono break-all">{x.file}</span>: {x.reason} <span className="text-mute">({when(x.at)})</span></li>)}</ul>
+          <ul className="mt-1 space-y-0.5 text-xs">{flagged.slice(0, 20).map((x) => <li key={x.at + x.file} className="break-words"><b title={x.file}>{x.title || x.file}</b> <span className="font-mono break-all text-mute">({x.file})</span>: {x.reason} <span className="text-mute">({when(x.at)})</span></li>)}</ul>
         </div>
       )}
       {recent.length > 0 && (
         <details className="converter-recent text-sm"><summary className="cursor-pointer text-xs font-semibold text-mute">Converted recently ({recent.length})</summary>
           <ul className="mt-1 divide-y divide-edge/10">{recent.map((x) => (
-            <li key={x.at + x.file} className="py-1.5"><div className="truncate font-medium" title={x.file}>{x.file}</div>
+            <li key={x.at + x.file} className="py-1.5"><div className="truncate font-medium" title={x.file}>{x.title || x.file}</div>
               <div className="text-xs text-mute"><b className="text-fg">took {took(x.tookS)}</b> · {len(x.lengthS)} film · {x.how} · {when(x.at)}</div></li>
           ))}</ul>
         </details>

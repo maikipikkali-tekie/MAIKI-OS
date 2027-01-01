@@ -17,6 +17,8 @@ interface GuestOrder { id: number; at: string; pay: "mpesa" | "room"; total: num
 interface Line { key: string; item: MenuItem; qty: number; mods: number[]; labels: string[] }
 
 const kes = (n: number) => "KES " + Math.round(n).toLocaleString("en-KE");
+// Maiki POS sends "YYYY-MM-DD HH:MM:SS" in Nairobi time; an ISO time with a zone is taken as it is.
+const orderTime = (at: string) => /(Z|[+-]\d\d:?\d\d)$/i.test(at) ? at : at.replace(" ", "T") + "+03:00";
 const newKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
 const PART_STATUS: Record<string, [string, string]> = {
   received: ["Received", "text-teal"], preparing: ["Being prepared", "text-amber"], ready: ["Ready, on its way", "text-green"], served: ["Served", "text-mute"],
@@ -50,6 +52,8 @@ export function OrderTab({ onExpired }: { onExpired: () => void }) {
   const [picked, setPicked] = useState<number[]>([]);
   const [note, setNote] = useState("");
   const [phone, setPhone] = useState("");
+  const [phoneErr, setPhoneErr] = useState(false);
+  const [nudge, setNudge] = useState(false); // "Add to my order" tapped before a required choice was made
   const [key, setKey] = useState(newKey); // one key per basket: tapping Send twice places one order
 
   // Orders move along in the kitchen: look again every 20 seconds while there is one not yet served
@@ -75,9 +79,9 @@ export function OrderTab({ onExpired }: { onExpired: () => void }) {
     const labels = item.choices.flatMap((c) => c.options.filter((o) => mods.includes(o.id)).map((o) => (sw && o.label_sw) || o.label));
     const k = item.id + ":" + [...mods].sort().join(",");
     setBasket((b) => b.some((l) => l.key === k) ? b.map((l) => l.key === k ? { ...l, qty: Math.min(20, l.qty + 1) } : l) : [...b, { key: k, item, qty: 1, mods, labels }]);
-    setPicking(null); setPicked([]);
+    setPicking(null); setPicked([]); setNudge(false);
   };
-  const tap = (item: MenuItem) => item.choices.length ? (setPicking(item), setPicked([]), setTimeout(() => document.getElementById("o-pick")?.scrollIntoView({ behavior: "smooth", block: "center" }), 50)) : add(item, []);
+  const tap = (item: MenuItem) => item.choices.length ? (setPicking(item), setPicked([]), setNudge(false), setTimeout(() => document.getElementById("o-pick")?.scrollIntoView({ behavior: "smooth", block: "center" }), 50)) : add(item, []);
   const qty = (k: string, d: number) => setBasket((b) => b.map((l) => l.key === k ? { ...l, qty: l.qty + d } : l).filter((l) => l.qty > 0));
   // One-pick groups swap the pick; others take up to their limit
   const toggle = (c: Choice, id: number) => setPicked((p) => {
@@ -90,7 +94,7 @@ export function OrderTab({ onExpired }: { onExpired: () => void }) {
 
   const send = async () => {
     if (!basket.length) { toast(t("Add something to your order"), true); return; }
-    if (phone.replace(/\D/g, "").length < 9) { toast(t("Enter the M-PESA phone number"), true); return; }
+    if (phone.replace(/\D/g, "").length < 9) { setPhoneErr(true); document.getElementById("o-phone")?.focus(); return; }
     try {
       const r = await post<{ order: GuestOrder; repeat: boolean }>("/v1/guest/orders", {
         key, pay: "mpesa", note, phone,
@@ -109,40 +113,41 @@ export function OrderTab({ onExpired }: { onExpired: () => void }) {
     <>
       {!m.open && <Sheet><p className="flex items-center gap-2 text-sm text-amber"><Clock className="size-4" />{t("Room orders are taken from {opens} to {closes}.", { opens: m.opens || "", closes: m.closes || "" })}</p></Sheet>}
       <div className="chips mt-3 flex flex-wrap gap-1.5">
-        <button type="button" onClick={() => setCat("")} aria-pressed={!cat}><Chip className={cx(!cat && "border-gold text-gold")}>{t("Everything")}</Chip></button>
-        {cats.map((c) => <button key={c} type="button" onClick={() => setCat(c)} aria-pressed={cat === c}><Chip className={cx(cat === c && "border-gold text-gold")}>{c}</Chip></button>)}
+        <button type="button" className="inline-flex min-h-11 items-center" onClick={() => setCat("")} aria-pressed={!cat}><Chip className={cx(!cat && "border-gold text-gold")}>{t("Everything")}</Chip></button>
+        {cats.map((c) => <button key={c} type="button" className="inline-flex min-h-11 items-center" onClick={() => setCat(c)} aria-pressed={cat === c}><Chip className={cx(cat === c && "border-gold text-gold")}>{c}</Chip></button>)}
       </div>
       {picking && (
         <div id="o-pick"><Sheet className="border-gold/40">
           <SectionTitle>{picking.name}</SectionTitle>
           {picking.choices.map((c) => (
-            <div key={c.id} className="mt-2">
-              <div className="text-[13px] font-semibold">{(sw && c.name_sw) || c.name}{c.required ? " *" : ""}</div>
+            <div key={c.id} className="mt-2" data-choice={c.id} data-missing={nudge && missing?.id === c.id ? "" : undefined}>
+              <div className={cx("text-[13px] font-semibold", nudge && missing?.id === c.id && "text-amber")}>{(sw && c.name_sw) || c.name}{c.required ? <span className="font-normal text-mute"> {t("(choose one)")}</span> : ""}</div>
               <div className="mt-1 flex flex-wrap gap-1.5">
                 {c.options.map((o) => (
                   <button key={o.id} type="button" onClick={() => toggle(c, o.id)} aria-pressed={picked.includes(o.id)}
-                    className={cx("cursor-pointer rounded-full border px-3 py-1.5 text-[13px]", picked.includes(o.id) ? "border-gold bg-gold/10 text-gold" : "border-edge/10")}>{(sw && o.label_sw) || o.label}</button>
+                    className={cx("inline-flex min-h-11 cursor-pointer items-center rounded-full border px-4 text-[14px]", picked.includes(o.id) ? "border-gold bg-gold/10 text-gold" : "border-edge/10")}>{(sw && o.label_sw) || o.label}</button>
                 ))}
               </div>
             </div>
           ))}
+          {nudge && missing && <p role="alert" className="mt-2 text-[13px] text-amber" data-choice-needed>{t("Choose your {name} first", { name: ((sw && missing.name_sw) || missing.name).toLowerCase() })}</p>}
           <div className="mt-3 flex gap-2">
-            <button type="button" className="flex-1 cursor-pointer rounded-full border border-edge/10 py-2 text-sm" onClick={() => setPicking(null)}>{t("Cancel")}</button>
-            <button type="button" disabled={!!missing} className="flex-1 cursor-pointer rounded-full bg-gold py-2 text-sm font-semibold text-ink disabled:opacity-50" onClick={() => add(picking, picked)}>{t("Add to my order")}</button>
+            <button type="button" className="min-h-11 flex-1 cursor-pointer rounded-full border border-edge/10 text-sm" onClick={() => { setPicking(null); setNudge(false); }}>{t("Cancel")}</button>
+            <button type="button" className={cx("min-h-11 flex-1 cursor-pointer rounded-full bg-gold text-sm font-semibold text-ink", missing && "bg-gold/55")} onClick={() => missing ? setNudge(true) : add(picking, picked)}>{t("Add to my order")}</button>
           </div>
         </Sheet></div>
       )}
       {basket.length > 0 && (<div id="o-basket">
         <Sheet className="border-gold/40">
           <SectionTitle className="flex items-center gap-2"><IconTile icon={ShoppingBag} tone="teal" size="sm" />{t("Your order")}</SectionTitle>
-          <ul className="grid gap-1.5">
+          <ul className="grid grid-cols-[minmax(0,1fr)] gap-1.5">
             {basket.map((l) => (
-              <li key={l.key} className="flex items-center gap-2 text-sm">
+              <li key={l.key} className="flex min-w-0 items-center gap-1.5 text-sm">
                 <div className="min-w-0 flex-1"><div className="truncate">{l.item.name}</div>{l.labels.length > 0 && <div className="truncate text-[12px] text-mute">{l.labels.join(", ")}</div>}</div>
-                <button type="button" aria-label={t("One less")} onClick={() => qty(l.key, -1)} className="grid size-8 cursor-pointer place-items-center rounded-full border border-edge/10"><Minus className="size-4" /></button>
-                <b className="w-5 text-center">{l.qty}</b>
-                <button type="button" aria-label={t("One more")} onClick={() => qty(l.key, 1)} disabled={l.qty >= 20} className="grid size-8 cursor-pointer place-items-center rounded-full border border-edge/10"><Plus className="size-4" /></button>
-                <span className="w-24 text-right">{kes(l.item.price * l.qty)}</span>
+                <button type="button" aria-label={t("One less")} onClick={() => qty(l.key, -1)} className="grid size-11 shrink-0 cursor-pointer place-items-center rounded-full border border-edge/10"><Minus className="size-4" /></button>
+                <b className="w-5 shrink-0 text-center">{l.qty}</b>
+                <button type="button" aria-label={t("One more")} onClick={() => qty(l.key, 1)} disabled={l.qty >= 20} className="grid size-11 shrink-0 cursor-pointer place-items-center rounded-full border border-edge/10"><Plus className="size-4" /></button>
+                <span className="shrink-0 text-right tabular-nums">{kes(l.item.price * l.qty)}</span>
               </li>
             ))}
           </ul>
@@ -150,14 +155,16 @@ export function OrderTab({ onExpired }: { onExpired: () => void }) {
           <Label htmlFor="o-note">{t("Note for the kitchen")}</Label>
           <Textarea id="o-note" maxLength={120} placeholder={t("e.g. no onions, extra ice (optional)")} value={note} onChange={(e) => setNote(e.target.value)} />
           <p className="mt-3 flex items-center gap-2 text-[13px] text-mute"><Smartphone className="size-4 shrink-0 text-gold" />{t("You pay now with M-PESA. It isn't added to your room bill.")}</p>
-          <Label htmlFor="o-phone">{t("M-PESA phone number")}</Label><Input id="o-phone" inputMode="tel" autoComplete="tel" placeholder="07XX XXX XXX" maxLength={16} value={phone} onChange={(e) => setPhone(e.target.value)} />
+          <Label htmlFor="o-phone">{t("M-PESA phone number")}</Label><Input id="o-phone" inputMode="tel" autoComplete="tel" placeholder="07XX XXX XXX" maxLength={16} value={phone} aria-invalid={phoneErr || undefined} aria-describedby={phoneErr ? "o-phone-err" : undefined}
+            className={cx(phoneErr && "border-red")} onChange={(e) => { setPhone(e.target.value); if (phoneErr) setPhoneErr(false); }} />
+          {phoneErr && <p id="o-phone-err" role="alert" className="mt-1 text-[13px] text-red-soft">{t("Enter the M-PESA phone number")}</p>}
           <AsyncButton size="lg" className="mt-4 w-full" onClick={send} disabled={!m.open}>{t("Pay {total} and order", { total: kes(total) })}</AsyncButton>
         </Sheet>
       </div>)}
       <Sheet>
         <SectionTitle className="flex items-center gap-2"><IconTile icon={UtensilsCrossed} tone="gold" size="sm" />{t("Menu")}</SectionTitle>
         {shown.length === 0 && <p className="text-sm text-mute">{t("Nothing on the menu right now.")}</p>}
-        <ul className="grid gap-2">
+        <ul className="grid grid-cols-[minmax(0,1fr)] gap-2">
           {shown.map((i) => (
             <li key={i.id} data-item={i.id} className="flex items-center gap-3 rounded-xl border border-edge/10 p-2">
               {i.image ? <ItemPicture src={i.image} /> : <div className="grid size-16 shrink-0 place-items-center rounded-xl bg-edge/[0.06]"><ChefHat className="size-6 text-mute" /></div>}
@@ -166,7 +173,7 @@ export function OrderTab({ onExpired }: { onExpired: () => void }) {
                 <div className="text-[13px] text-mute">{kes(i.price)}{i.place ? " · " + i.place : ""}</div>
               </div>
               {i.inStock && m.open
-                ? <button type="button" aria-label={t("Add {name}", { name: i.name })} onClick={() => tap(i)} className="grid size-10 shrink-0 cursor-pointer place-items-center rounded-full bg-gold text-ink"><Plus className="size-5" /></button>
+                ? <button type="button" aria-label={t("Add {name}", { name: i.name })} onClick={() => tap(i)} className="grid size-11 shrink-0 cursor-pointer place-items-center rounded-full bg-gold text-ink"><Plus className="size-5" /></button>
                 : <span className="shrink-0 text-[12px] text-mute">{i.inStock ? "" : t("Sold out")}</span>}
             </li>
           ))}
@@ -179,7 +186,7 @@ export function OrderTab({ onExpired }: { onExpired: () => void }) {
           <SectionTitle className="mt-6">{t("Your orders")}</SectionTitle>
           {mine.data.orders.map((o) => (
             <Sheet key={o.id}>
-              <div className="flex items-center justify-between text-sm"><b>{kes(o.total)}</b><span className="text-mute">{o.pay === "mpesa" ? "M-PESA" : t("Room bill")} · {ago(o.at.replace(" ", "T") + "+03:00")}</span></div>
+              <div className="flex items-center justify-between text-sm"><b>{kes(o.total)}</b><span className="text-mute">{o.pay === "mpesa" ? "M-PESA" : t("Room bill")} · {ago(orderTime(o.at))}</span></div>
               {o.parts.map((p, i) => {
                 const [word, tone] = PART_STATUS[p.status] || [p.status, "text-mute"];
                 return (

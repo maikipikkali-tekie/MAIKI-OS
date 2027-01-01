@@ -188,7 +188,14 @@ async function convertGet(req, res, { propertyId: pid }) {
     if (e.status === 404) return json(res, 200, { store: true, converter: false, folder }); // a box from before the converter
     return json(res, 200, { store: true, converter: false, folder, unreachable: String(e.message || "").slice(0, 160) });
   }
-  json(res, 200, { store: true, folder, ...got });
+  // A readable title beside each raw file name ("Sinners.2025.1080p.WEBRip…" -> "Sinners (2025)"), as the library shows it
+  const titled = (x) => x && x.file ? { ...x, title: readableTitle(x.file) } : x;
+  json(res, 200, { store: true, folder, ...got, current: titled(got.current), recent: (got.recent || []).map(titled), flagged: (got.flagged || []).map(titled) });
+}
+function readableTitle(rel) {
+  const g = M.guess(String(rel), "video/mp4");
+  if (g.kind === "episode") return `${g.series} S${String(g.season).padStart(2, "0")}E${String(g.episode).padStart(2, "0")}`;
+  return g.year ? `${g.title} (${g.year})` : g.title;
 }
 // Uploads come in chunks (see lib/media.js): start -> chunk… -> finish. Each is a short request.
 const uploadError = (e) => {

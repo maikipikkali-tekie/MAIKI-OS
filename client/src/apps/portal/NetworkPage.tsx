@@ -505,7 +505,7 @@ function PortChip({ p, vlans }: { p: NetPort; vlans: NetVlan[] }) {
 function PortsTable({ ports, vlans }: { ports: NetPort[]; vlans: NetVlan[] }) {
   return (
     <table className="ports-table w-full min-w-[720px] border-collapse text-left text-[13px]">
-      <thead><tr className="border-b border-edge/[0.07] text-[11px] tracking-[0.12em] text-mute uppercase">
+      <thead><tr className="border-b border-edge/[0.07] text-[12px] text-mute">
         {["Port", "Label", "State", "Speed", "VLAN", "Download", "Upload", "Errors", "Devices"].map((h) => <th key={h} className="px-2 py-2 font-semibold">{h}</th>)}
       </tr></thead>
       <tbody>
@@ -554,7 +554,7 @@ function DevicesTab({ vlans, vlan, setVlan }: { vlans: NetVlan[]; vlan: number |
           <p className="mb-2 text-[13px] text-mute"><b className="text-fg">{list.length}</b> device{list.length === 1 ? "" : "s"}{vlan != null ? ` on VLAN ${vlanName(vlans, vlan)}` : ""}</p>
           <div className="overflow-x-auto">
             <table className="clients-table w-full min-w-[860px] border-collapse text-left text-[13.5px]">
-              <thead><tr className="border-b border-edge/[0.07] text-[11px] tracking-[0.12em] text-mute uppercase">
+              <thead><tr className="border-b border-edge/[0.07] text-[12px] text-mute">
                 {["Device", "IP address", "MAC address", "VLAN", "Connected to", "Download", "Upload", "Last seen"].map((h) => <th key={h} className="px-2 py-2 font-semibold">{h}</th>)}
               </tr></thead>
               <tbody>
@@ -594,7 +594,7 @@ function VlansTab({ vlans, onDevices }: { vlans: NetVlan[]; onDevices: (v: numbe
     <div className="grid gap-5">
       <Card className="overflow-x-auto p-4 sm:p-5">
         <table className="vlans-table w-full min-w-[460px] border-collapse text-left text-[13.5px]">
-          <thead><tr className="border-b border-edge/[0.07] text-[11px] tracking-[0.12em] text-mute uppercase">{["VLAN", "Name", "Devices", "Ports", "Download", "Upload"].map((h) => <th key={h} className="px-2 py-2 font-semibold">{h}</th>)}</tr></thead>
+          <thead><tr className="border-b border-edge/[0.07] text-[12px] text-mute">{["VLAN", "Name", "Devices", "Ports", "Download", "Upload"].map((h) => <th key={h} className="px-2 py-2 font-semibold">{h}</th>)}</tr></thead>
           <tbody>
             {vlans.map((x) => (
               <tr key={x.id} className={cx("vlan cursor-pointer border-b border-edge/[0.04] last:border-0 hover:bg-edge/[0.03]", x.id === v.id && "bg-aqua/[0.06]")} onClick={() => setSel(x.id)} data-vlan={x.id}>
@@ -752,12 +752,12 @@ function InternetTab() {
         <Card className="overflow-x-auto p-6">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
             <SectionTitle className="mb-0 tracking-[0.16em]">Failover history</SectionTitle>
-            <span className="rounded-full border border-edge/10 px-3 py-1 text-[11px] font-semibold tracking-[0.14em] text-mute uppercase">Every switch is logged with who or what made it</span>
+            <span className="rounded-full border border-edge/10 px-3 py-1 text-[12px] font-semibold text-mute">Every switch is logged with who or what made it</span>
           </div>
           {events.length ? (
             <table className="w-full min-w-[620px] border-collapse text-left">
               <thead>
-                <tr className="border-b border-edge/[0.07] text-[11px] tracking-[0.14em] text-mute uppercase">
+                <tr className="border-b border-edge/[0.07] text-[12px] text-mute">
                   {["Time", "Type", "Switch", "Reason", "By"].map((h) => <th key={h} className="px-2 py-3 font-semibold">{h}</th>)}
                 </tr>
               </thead>

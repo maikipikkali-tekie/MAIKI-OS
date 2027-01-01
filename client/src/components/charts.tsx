@@ -29,7 +29,7 @@ export function Stat({ label, value, note, className, children }: { label: strin
   return (
     <Card className={cx("stat p-4", className)}>
       <div className="text-xs text-mute">{label}</div>
-      <div className="mt-1 text-2xl font-semibold tabular-nums">{value}</div>
+      <div className="mt-1 font-display text-[1.625rem] leading-tight font-bold tabular-nums">{value}</div>
       {note && <div className="mt-0.5 text-xs text-mute">{note}</div>}
       {children}
     </Card>
@@ -42,7 +42,7 @@ export function ChartCard({ title, sub, csv, table, className, actions, children
   return (
     <Card className={cx("viz chart-card p-4 sm:p-5", className)}>
       <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
-        <div><h2 className="text-base font-semibold">{title}</h2>{sub && <p className="text-xs text-mute">{sub}</p>}</div>
+        <div><h2 className="text-[15px] font-semibold">{title}</h2>{sub && <p className="text-xs text-mute">{sub}</p>}</div>
         <span className="no-print flex flex-wrap gap-1">
           {actions}
           {table && <Button size="sm" variant="ghost" aria-pressed={asTable} className="as-table" onClick={() => setAsTable((v) => !v)}>{asTable ? <><ChartColumn className="size-4" />Chart</> : <><Table2 className="size-4" />Table</>}</Button>}

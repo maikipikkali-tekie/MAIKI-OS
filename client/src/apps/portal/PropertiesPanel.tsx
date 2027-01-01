@@ -95,8 +95,8 @@ export function PropertiesPanel() {
 function Stat({ label, value, warn }: { label: string; value: number | string; warn?: string }) {
   return (
     <div className="bg-panel/60 px-5 py-3">
-      <div className="text-[10.5px] font-semibold tracking-[0.14em] text-mute uppercase">{label}</div>
-      <b className="text-2xl tabular-nums">{value}</b>
+      <div className="text-[12px] font-semibold text-mute">{label}</div>
+      <b className="font-display text-2xl tabular-nums">{value}</b>
       {warn && <span className="ml-2 text-xs font-semibold text-red">{warn}</span>}
     </div>
   );

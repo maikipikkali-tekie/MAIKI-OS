@@ -284,7 +284,7 @@ function FlowNode({ x, y, color, icon, off }: { x: number; y: number; color: str
 function FlowText({ x, y, anchor, label, value, sub, sub2 }: { x: number; y: number; anchor: "start" | "end" | "middle"; label: string; value: string; sub?: string; sub2?: string }) {
   return (
     <g>
-      <text x={x} y={y} textAnchor={anchor} className="fill-mute text-[12.5px] font-medium tracking-wide uppercase">{label}</text>
+      <text x={x} y={y} textAnchor={anchor} className="fill-mute text-[12.5px] font-medium">{label}</text>
       <text x={x} y={y + 25} textAnchor={anchor} className="fill-fg text-[22px] font-semibold tabular-nums">{value}</text>
       {sub && <text x={x} y={y + 44} textAnchor={anchor} className="fill-mute text-[12px]">{sub}</text>}
       {sub2 && <text x={x} y={y + 60} textAnchor={anchor} className="fill-mute text-[12px]">{sub2}</text>}
@@ -329,7 +329,7 @@ function PowerFlow({ d }: { d: EnergyOverview }) {
         <g className="flow-inverter" data-node="inverter">
           <rect x="320" y="158" width="120" height="96" rx="18" fill="var(--viz-surface)" stroke="var(--viz-axis)" strokeWidth="1.5" />
           <g transform="translate(338 172)" className="text-mute"><Cpu size={18} /></g>
-          <text x="362" y="186" className="fill-mute text-[11px] font-medium tracking-wide uppercase">Inverter</text>
+          <text x="362" y="186" className="fill-mute text-[12px] font-medium">Inverter</text>
           <text x="380" y="218" textAnchor="middle" className="fill-fg text-[22px] font-semibold tabular-nums">{invLoad}%</text>
           <rect x="340" y="228" width="80" height="5" rx="2.5" fill="var(--viz-grid)" />
           <rect x="340" y="228" width={Math.max(3, Math.min(80, invLoad * 0.8))} height="5" rx="2.5" fill="var(--viz-axis)" />

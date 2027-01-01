@@ -160,7 +160,7 @@ function AccessEditor() {
         <table className="w-full min-w-[880px] border-collapse text-left">
           <thead>
             <tr className="border-b border-edge/10">
-              <th className={cx("px-5 py-3 text-[11px] font-semibold tracking-[0.12em] text-mute uppercase", STICKY)}>Permission</th>
+              <th className={cx("px-5 py-3 text-[12px] font-semibold text-mute", STICKY)}>Permission</th>
               {columns.map((c) => (
                 <th key={c} className={cx("w-[112px] px-2 py-3 text-center text-[12px] font-semibold", STICKY)}>
                   <span className={cx("inline-grid size-7 place-items-center rounded-lg ring-1", ROLE_INFO[c]?.tone)}>{ROLE_INFO[c]?.icon}</span>
@@ -172,7 +172,7 @@ function AccessEditor() {
           <tbody>
             {groups.map((g) => (
               <Fragment key={g}>
-                <tr><td colSpan={columns.length + 1} className="border-b border-edge/[0.06] bg-edge/[0.03] px-5 py-2 text-[11px] font-semibold tracking-[0.14em] text-gold uppercase">{g}</td></tr>
+                <tr><td colSpan={columns.length + 1} className="border-b border-edge/[0.06] bg-edge/[0.03] px-5 py-2 text-[12px] font-semibold text-gold">{g}</td></tr>
                 {m.permissions.filter((p) => p.group === g).map((p) => (
                   <tr key={p.key} className="perm-row border-b border-edge/[0.06] last:border-0 hover:bg-edge/[0.02]" data-perm={p.key}>
                     <td className="px-5 py-3">

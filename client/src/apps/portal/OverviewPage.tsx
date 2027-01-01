@@ -55,12 +55,12 @@ export function OverviewPage() {
     <>
       <div className="mb-7 flex flex-wrap items-end justify-between gap-4">
         <div>
-          <div className="overview-now mb-1.5 flex flex-wrap items-baseline gap-x-2 text-[11px] font-semibold tracking-[0.16em] text-aqua uppercase">
+          <div className="overview-now mb-1.5 flex flex-wrap items-baseline gap-x-2 text-[12px] font-semibold text-aqua">
             <span>{dateText(nowMs)}</span>
             <time dateTime={new Date(nowMs).toISOString()} className="font-mono text-[13px] tracking-normal text-fg tabular-nums">{timeText(nowMs)}</time>
             <span className="tracking-normal normal-case text-mute">EAT</span>
           </div>
-          <h1 className="text-3xl font-semibold tracking-tight md:text-[2.5rem] md:leading-[1.1]">{greeting(new Date(nowMs))}, {firstName}</h1>
+          <h1 className="text-[1.75rem] leading-tight font-bold md:text-[2.375rem] md:leading-[1.12]">{greeting(new Date(nowMs))}, {firstName}</h1>
           <p className="mt-2 text-[15px] text-mute">Here is how {propertyName || "the property"} is doing right now.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -258,7 +258,7 @@ function Metric({ href, icon, label, value, tone, foot }: { href: string; icon: 
           <SectionTitle className="mb-0">{label}</SectionTitle>
           <span className="text-mute transition group-hover:text-fg [&>svg]:size-[18px]">{icon}</span>
         </div>
-        <div className={cx("mt-3 text-4xl font-semibold tracking-tight tabular-nums", tone)}>{value}</div>
+        <div className={cx("mt-3 font-display text-4xl font-bold tabular-nums", tone)}>{value}</div>
         <div className="mt-3 flex min-h-5 items-center">{foot}</div>
       </Card>
     </a>

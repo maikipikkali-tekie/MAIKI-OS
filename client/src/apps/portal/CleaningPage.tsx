@@ -590,11 +590,11 @@ function Section({ title, sub, children }: { title: string; sub?: string; childr
 function Stat({ label, value, tone, icon }: { label: string; value: number; tone: string; icon: ReactNode }) {
   return (
     <div className="glass rounded-2xl border p-2.5 text-center sm:p-4 sm:text-left">
-      <div className="flex min-h-[2.6em] items-center justify-center gap-1 text-[10px] leading-tight sm:min-h-0 font-semibold tracking-[0.06em] text-mute uppercase sm:justify-between sm:text-[11px] sm:tracking-[0.12em]">
+      <div className="flex min-h-[2.6em] items-center justify-center gap-1 text-[11.5px] leading-tight sm:min-h-0 font-semibold text-mute sm:justify-between sm:text-[12px]">
         {label}
         <span className={cx("hidden sm:inline", tone)}>{icon}</span>
       </div>
-      <div className={cx("mt-1 text-2xl font-bold tabular-nums sm:mt-1.5 sm:text-3xl", tone)}>{value}</div>
+      <div className={cx("mt-1 font-display text-2xl font-bold tabular-nums sm:mt-1.5 sm:text-3xl", tone)}>{value}</div>
     </div>
   );
 }

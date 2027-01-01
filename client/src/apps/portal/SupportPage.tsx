@@ -164,7 +164,7 @@ function Stat({ icon, label, n, tone }: { icon: ReactNode; label: string; n: num
   return (
     <Card className={cx("stat relative overflow-hidden p-4", tone === "bad" && "border-red/40", tone === "warn" && "border-amber/40")}>
       <div className={cx("absolute top-3.5 right-3.5 [&>svg]:size-4", tone ? color : "text-mute/60")}>{icon}</div>
-      <b className={cx("block text-3xl leading-none font-semibold tabular-nums", color)}>{n}</b>
+      <b className={cx("block font-display text-3xl leading-none font-bold tabular-nums", color)}>{n}</b>
       <span className="mt-1.5 block text-[12.5px] text-mute">{label}</span>
     </Card>
   );
@@ -184,7 +184,7 @@ export function TicketTable({ tickets, emptyAction, sel }: { tickets: Ticket[]; 
           <a key={t.id} href={"#/ticket/" + t.id} className={cx("glass flex items-stretch gap-3 rounded-2xl border border-l-4 p-3 text-fg no-underline", PRIORITY_EDGE[t.priority], sel?.has(t.id) && "ring-2 ring-gold/60")}>
             {sel && <span className="flex items-center" onClick={(e) => e.preventDefault()}><PickBox sel={sel} id={t.id} label={`Select ticket ${t.number}`} /></span>}
             <div className="grid w-14 shrink-0 place-items-center rounded-xl bg-abyss/50 text-center">
-              <span className="text-[9.5px] font-semibold tracking-[0.12em] text-mute uppercase">{t.roomNumber ? "Room" : "Where"}</span>
+              <span className="text-[11.5px] font-semibold text-mute">{t.roomNumber ? "Room" : "Where"}</span>
               <b className={cx("leading-none tabular-nums", t.roomNumber ? "text-xl" : "text-[11px]")}>{t.roomNumber || facName || "Property"}</b>
             </div>
             <div className="min-w-0 flex-1">
@@ -200,7 +200,7 @@ export function TicketTable({ tickets, emptyAction, sel }: { tickets: Ticket[]; 
     <Card className="hidden overflow-x-auto p-0 md:block">
       <table className="w-full min-w-[720px] border-collapse text-left">
         <thead>
-          <tr className="border-b border-edge/10 text-[11px] tracking-[0.07em] text-mute uppercase">
+          <tr className="border-b border-edge/10 text-[12px] text-mute">
             {sel && (
               <th className="w-10 py-3 pl-4">
                 <input type="checkbox" aria-label="Select all tickets shown" className="pick-all size-4.5 cursor-pointer accent-gold"

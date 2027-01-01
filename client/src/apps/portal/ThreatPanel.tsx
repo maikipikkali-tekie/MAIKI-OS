@@ -96,12 +96,12 @@ export function ThreatPanel({ onShowInTrail }: { onShowInTrail: (text: string) =
       <Card className={cx("threat-level flex flex-wrap items-center gap-5 border-2", L.ring)}>
         <div data-level={o.level} className={cx("threat-gauge grid size-24 shrink-0 place-items-center rounded-full border-4 text-center", L.ring)}>
           <div>
-            <div className={cx("text-3xl leading-none font-bold tabular-nums", L.text)}>{o.score}</div>
-            <div className="mt-1 text-[10px] tracking-[0.12em] text-mute uppercase">risk / 100</div>
+            <div className={cx("font-display text-3xl leading-none font-bold tabular-nums", L.text)}>{o.score}</div>
+            <div className="mt-1 text-[11.5px] text-mute">risk / 100</div>
           </div>
         </div>
         <div className="min-w-0 flex-1 sm:min-w-[220px]">
-          <div className="text-[11px] font-semibold tracking-[0.12em] text-mute uppercase">Threat level</div>
+          <div className="text-[12px] font-semibold text-mute">Threat level</div>
           <div className={cx("text-2xl font-bold", L.text)}>{L.label}</div>
           <p className="mt-0.5 text-sm text-mute">{L.say}</p>
         </div>

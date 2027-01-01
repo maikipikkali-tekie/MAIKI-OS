@@ -139,12 +139,12 @@ const TONE: Record<Tone, [string, string]> = {
   violet: ["border-violet/35 bg-violet/10 text-violet", "bg-violet"],
   mute: ["border-edge/10 bg-edge/[0.04] text-mute", "bg-mute"],
 };
-/** "● HEALTHY", "● Online via Faiba": a pill with a status dot. `pulse` makes the dot breathe. `wrap` lets a long
+/** "● Healthy", "● Online via Faiba": a pill with a status dot. `pulse` makes the dot breathe. `wrap` lets a long
  *  sentence break onto a second line on a narrow phone instead of running off the screen. */
 export function StatusPill({ tone, children, caps, pulse, wrap, className }: { tone: Tone; children: ReactNode; caps?: boolean; pulse?: boolean; wrap?: boolean; className?: string }) {
   const [pill, dot] = TONE[tone];
   return (
-    <span className={cx("inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold", wrap ? "rounded-2xl" : "whitespace-nowrap", caps && "tracking-[0.12em] uppercase", pill, className)}>
+    <span className={cx("inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold", wrap ? "rounded-2xl" : "whitespace-nowrap", caps && "capitalize", pill, className)}>
       <span className="relative flex size-2">
         {pulse && <span className={cx("absolute inline-flex size-full animate-ping rounded-full opacity-60", dot)} />}
         <span className={cx("relative inline-flex size-2 rounded-full", dot)} />

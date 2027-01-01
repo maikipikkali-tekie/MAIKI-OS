@@ -329,7 +329,7 @@ function RateCard({ t, labels, amenities, onSaved, onAddRoom }: { t: RoomTypeSet
         <div className="mt-0.5 text-xs text-mute">{t.rooms} room{t.rooms === 1 ? "" : "s"}{t.roomNumbers.length ? `: ${t.roomNumbers.slice(0, 6).join(", ")}${t.roomNumbers.length > 6 ? "…" : ""}` : " yet"}</div>
         {t.amenities.length > 0 && <div className="mt-1.5 text-xs text-mute">{t.amenities.map((c) => labels[c] || c).join(" · ")}</div>}
       </div>
-      <label htmlFor={"rate-" + t.id} className="mt-4 block text-xs font-semibold tracking-[0.08em] text-mute uppercase">Price per night</label>
+      <label htmlFor={"rate-" + t.id} className="mt-4 block text-xs font-semibold text-mute">Price per night</label>
       <div className="mt-1 flex items-center gap-2">
         <span className="text-lg font-semibold text-mute">KES</span>
         <Input id={"rate-" + t.id} inputMode="numeric" className="text-2xl font-bold tabular-nums" value={value === null ? "" : value.toLocaleString("en-KE")}

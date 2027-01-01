@@ -127,6 +127,25 @@ const box = (page, sel) => page.locator(sel).first().boundingBox();
       }
     }
     T("no sideways scrolling on the main portal pages from 360 to 1920 px", wide.length === 0, wide.join(", "));
+    // every portal page: labels in sentence case (no shouting capitals), one layer of cards, big figures in the display face
+    await d.setViewportSize({ width: 1440, height: 900 });
+    const caps = [], nested = [], figures = [];
+    for (const h of ["#/overview", "#/support", "#/rooms", "#/cleaning", "#/facilities", "#/network", "#/energy", "#/media", "#/reports", "#/integrations", "#/settings", "#/admin", "#/setup", "#/audit", "#/access"]) {
+      await d.evaluate((x) => { location.hash = x; }, h); await d.waitForTimeout(1200);
+      const r = await d.evaluate(() => {
+        const seen = [...document.querySelectorAll("main *")].filter((e) => e.childNodes.length && [...e.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim()) && e.getClientRects().length);
+        const shout = seen.filter((e) => getComputedStyle(e).textTransform === "uppercase" && !e.closest(".priority-badge")).map((e) => e.tagName.toLowerCase() + "." + String(e.className).split(" ").slice(0, 3).join(".") + " \"" + e.textContent.trim().slice(0, 24) + "\"");
+        const inner = [...document.querySelectorAll("main :is(.glass, .card) :is(.glass, .card)")].filter((e) => e.getClientRects().length && getComputedStyle(e).boxShadow !== "none" && !e.matches("[role=dialog], .fixed, .absolute")).map((e) => e.className.slice(0, 40));
+        const big = seen.filter((e) => parseFloat(getComputedStyle(e).fontSize) >= 26 && /^[\d.,%\s]+$/.test(e.textContent.trim()) && !/Plus Jakarta/.test(getComputedStyle(e).fontFamily)).map((e) => e.textContent.trim());
+        return { shout, inner, big };
+      });
+      if (r.shout.length) caps.push(`${h}: ${r.shout.slice(0, 3).join(" | ")}`);
+      if (r.inner.length) nested.push(`${h}: ${r.inner.slice(0, 2).join(" | ")}`);
+      if (r.big.length) figures.push(`${h}: ${r.big.slice(0, 3).join(" | ")}`);
+    }
+    T("portal labels are in sentence case, never spaced capitals", caps.length === 0, caps.join(" ; "));
+    T("no card sits inside another card with its own shadow", nested.length === 0, nested.join(" ; "));
+    T("big figures use the display face", figures.length === 0, figures.join(" ; "));
     await d.close();
     const still = await signedIn({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
     T("with reduced motion asked for, the water stands still", await still.evaluate(() => getComputedStyle(document.querySelector(".surface-layer svg")).animationName === "none" && getComputedStyle(document.querySelector(".uw-caustics")).animationName === "none"));

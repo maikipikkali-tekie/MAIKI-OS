@@ -136,7 +136,7 @@ function Row({ t, open, onToggle, onOpen, showProperty }: { t: AdminTicket; open
     <div className={cx("ticket-row my-2 rounded-xl border border-l-4 border-edge/10 bg-abyss/30", PRIORITY_EDGE[t.priority])} data-ticket={t.id} data-status={t.status}>
       <button type="button" onClick={onToggle} aria-expanded={open} className="flex w-full cursor-pointer items-center gap-3 px-3 py-2.5 text-left">
         <div className="grid w-14 shrink-0 place-items-center text-center">
-          <span className="text-[9.5px] font-semibold tracking-[0.12em] text-mute uppercase">{t.roomNumber ? "Room" : "Where"}</span>
+          <span className="text-[11.5px] font-semibold text-mute">{t.roomNumber ? "Room" : "Where"}</span>
           <b className={cx("leading-none tabular-nums", t.roomNumber ? "text-xl" : "text-xs")}>{t.roomNumber || "Property"}</b>
         </div>
         <div className="min-w-0 flex-1">
@@ -173,5 +173,5 @@ function Row({ t, open, onToggle, onOpen, showProperty }: { t: AdminTicket; open
 }
 
 function D({ k, v }: { k: string; v: ReactNode }) {
-  return <div className="min-w-0"><dt className="text-[10.5px] font-semibold tracking-[0.1em] text-mute uppercase">{k}</dt><dd className="truncate">{v}</dd></div>;
+  return <div className="min-w-0"><dt className="text-[12px] font-semibold text-mute">{k}</dt><dd className="truncate">{v}</dd></div>;
 }

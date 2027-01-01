@@ -201,7 +201,7 @@ function TvRemote() {
           onChange={(e) => setVol(Number(e.target.value))} onPointerUp={() => send({ kind: "volume", volume: vol })} onKeyUp={() => send({ kind: "volume", volume: vol })} />
         <span className="w-8 text-right tabular-nums text-mute">{vol}</span>
       </label>
-      <div className="text-xs font-semibold uppercase tracking-wide text-mute">{t("Channels")}</div>
+      <div className="text-xs font-semibold text-mute">{t("Channels")}</div>
       <div className="grid grid-cols-2 gap-2">
         {r.data.channels.map((c) => (
           <Button key={c.id} variant="ghost" data-channel={c.id} aria-pressed={on === c.id} className={cx("tv-channel justify-start py-3 text-left", on === c.id && "ring-1 ring-gold")} onClick={() => send({ kind: "channel", channelId: c.id }, c.id)}>
@@ -210,7 +210,7 @@ function TvRemote() {
         ))}
       </div>
       {!!r.data.films?.length && <>
-        <div className="text-xs font-semibold uppercase tracking-wide text-mute">{t("Films on your TV")}</div>
+        <div className="text-xs font-semibold text-mute">{t("Films on your TV")}</div>
         <p className="text-xs text-mute">{t("Starts from the beginning, just for you.")}</p>
         <div className="grid grid-cols-3 gap-2">
           <Button variant="ghost" className="tv-film-pause py-2 text-sm" onClick={() => send({ kind: "pause" })}><Pause className="size-4" />{t("Pause")}</Button>

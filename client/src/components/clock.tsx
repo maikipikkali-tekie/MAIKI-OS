@@ -115,7 +115,7 @@ export function LiveClock({ className }: { className?: string }) {
       <button type="button" className="w-full cursor-pointer text-left" onClick={() => setOpen((v) => !v)} aria-expanded={open} aria-label="Date and time details">
         <div className="flex items-baseline justify-between gap-2">
           <time dateTime={new Date(ms).toISOString()} className="clock-time font-mono text-xl font-semibold tabular-nums">{timeText(ms)}</time>
-          <span className="text-[11px] font-semibold tracking-widest text-aqua uppercase">{partOfDay(ms)}</span>
+          <span className="text-[12px] font-semibold text-aqua">{partOfDay(ms)}</span>
         </div>
         <div className="clock-date mt-0.5 text-[12px] text-fg/85">{dateText(ms)}</div>
         <div className={cx("mt-1 flex items-center gap-1.5 text-[11px]", line.warn ? "text-amber" : "text-mute")}>

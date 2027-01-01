@@ -66,7 +66,7 @@ function LiveStrip({ d }: { d: IntegrationsOverview }) {
     <div className="intg-live mb-5 grid gap-4 md:grid-cols-3">
       {weather?.latest?.current && (
         <Card className="intg-weather p-4">
-          <p className="flex items-center gap-2 text-[12px] font-semibold uppercase tracking-[0.14em] text-mute"><CloudSun className="size-4" />Weather{weather.latest.place ? ` · ${weather.latest.place}` : ""}</p>
+          <p className="flex items-center gap-2 text-[12px] font-semibold text-mute"><CloudSun className="size-4" />Weather{weather.latest.place ? ` · ${weather.latest.place}` : ""}</p>
           <p className="mt-2 text-[28px] font-semibold leading-none">{Math.round(weather.latest.current.temperatureC)} °C</p>
           <p className="mt-1 text-[13.5px] text-fg/80">{weather.latest.current.words}{weather.latest.current.windKmh != null ? ` · wind ${Math.round(weather.latest.current.windKmh)} km/h` : ""}</p>
           <ul className="mt-3 grid gap-1 text-[13px] text-fg/85">
@@ -78,7 +78,7 @@ function LiveStrip({ d }: { d: IntegrationsOverview }) {
       )}
       {fx?.latest?.rates && (
         <Card className="intg-fx p-4">
-          <p className="text-[12px] font-semibold uppercase tracking-[0.14em] text-mute">Exchange rates</p>
+          <p className="text-[12px] font-semibold text-mute">Exchange rates</p>
           <ul className="mt-2 grid gap-1.5 text-[14px]">
             {Object.entries(fx.latest.rates).map(([cur, r]) => <li key={cur} className="flex justify-between"><span>1 {cur}</span><span className="font-semibold">{r.base1.toLocaleString("en-GB", { maximumFractionDigits: 2 })} {fx.latest!.base}</span></li>)}
           </ul>
@@ -87,7 +87,7 @@ function LiveStrip({ d }: { d: IntegrationsOverview }) {
       )}
       {upcoming.length > 0 && (
         <Card className="intg-channel p-4">
-          <p className="flex items-center gap-2 text-[12px] font-semibold uppercase tracking-[0.14em] text-mute"><CalendarDays className="size-4" />From booking channels</p>
+          <p className="flex items-center gap-2 text-[12px] font-semibold text-mute"><CalendarDays className="size-4" />From booking channels</p>
           <ul className="mt-2 grid gap-1.5 text-[13.5px]">
             {upcoming.map((b) => <li key={b.id} className="flex justify-between gap-2"><span>{b.roomNumber ? `Room ${b.roomNumber}` : "Event"}</span><span className="text-mute">{dayText(b.startsOn)} – {dayText(b.endsOn)}</span></li>)}
           </ul>

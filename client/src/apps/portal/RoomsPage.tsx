@@ -115,8 +115,8 @@ function Overview({ board, filter, onFilter }: { board: RoomBoard; filter: RoomS
     <Card className="mb-4 p-4 sm:p-5">
       <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
         <div>
-          <div className="text-[11px] font-semibold tracking-[0.09em] text-mute uppercase">Occupancy</div>
-          <div className="text-3xl font-semibold tabular-nums">{Math.round((count("occupied") / total) * 100)}%</div>
+          <div className="text-[12px] font-semibold text-mute">Occupancy</div>
+          <div className="font-display text-3xl font-bold tabular-nums">{Math.round((count("occupied") / total) * 100)}%</div>
         </div>
         <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm text-mute">
           <span><b className="text-violet tabular-nums">{arrivalsToday}</b> arriving today</span>

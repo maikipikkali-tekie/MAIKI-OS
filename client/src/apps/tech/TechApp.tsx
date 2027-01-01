@@ -208,7 +208,7 @@ function JobGroups({ tickets: all }: { tickets: Ticket[] }) {
         if (!list.length) return null;
         return (
           <section key={p} className="job-group mt-4" aria-label={`${PRIORITY_INFO[p].name} jobs`} data-priority={p}>
-            <h2 className="mb-1 flex items-center gap-2 text-[11px] font-semibold tracking-[0.12em] text-mute uppercase">
+            <h2 className="mb-1 flex items-center gap-2 text-[12px] font-semibold text-mute">
               <PriorityBadge p={p} /> {tn(list.length, "{n} job", "{n} jobs")} · {t("fix within {fix}", { fix: PRIORITY_INFO[p].fix })}
             </h2>
             <div className="grid gap-x-3 md:grid-cols-2 2xl:grid-cols-3">{list.map((t) => <JobCard key={t.id} t={t} />)}</div>
@@ -226,7 +226,7 @@ function JobCard({ t }: { t: Ticket }) {
     <a href={"#/job/" + t.id} data-ticket={t.id}
       className={cx("job glass my-2 flex items-stretch gap-3 rounded-2xl border border-l-4 py-3 pr-3 pl-3 text-fg no-underline transition active:scale-[0.99] hover:border-edge/15", PRIORITY_EDGE[t.priority])}>
       <div className="room-box grid w-[68px] shrink-0 place-items-center rounded-xl bg-abyss/50 py-1.5 text-center xs:w-[76px]">
-        <span className="text-[10px] font-semibold tracking-[0.14em] text-mute uppercase">{place ? tr("Room") : tr("Where")}</span>
+        <span className="text-[11.5px] font-semibold text-mute">{place ? tr("Room") : tr("Where")}</span>
         <b className={cx("leading-none tabular-nums", place ? "text-2xl xs:text-[28px]" : "text-sm")}>{place || tr("Property")}</b>
       </div>
       <div className="min-w-0 flex-1">
@@ -306,7 +306,7 @@ function JobView({ id, me, box, version, refresh }: { id: string; me: Me; box: O
         <Sheet className={cx("job-sheet border-l-4", PRIORITY_EDGE[t.priority])}>
           <div className="flex items-start gap-3">
             <div className="grid w-[76px] shrink-0 place-items-center rounded-xl bg-abyss/50 py-2 text-center">
-              <span className="text-[10px] font-semibold tracking-[0.14em] text-mute uppercase">{t.roomNumber ? tr("Room") : tr("Where")}</span>
+              <span className="text-[11.5px] font-semibold text-mute">{t.roomNumber ? tr("Room") : tr("Where")}</span>
               <b className={cx("leading-none tabular-nums", t.roomNumber ? "text-3xl" : "text-sm")}>{t.roomNumber || tr("Property")}</b>
             </div>
             <div className="min-w-0 flex-1">
@@ -331,7 +331,7 @@ function JobView({ id, me, box, version, refresh }: { id: string; me: Me; box: O
         <div className="mt-1 mb-2 text-xs text-mute">{t.sla === "done" ? "" : t.sla === "paused" ? tr("Clock paused: waiting on customer") : tr("Fix due {when}", { when: left(t.resolveDue) })}</div>
         {room && (
           <Sheet>
-            <div className="mb-2.5 flex items-center justify-between gap-2"><h3 className="text-[11px] font-semibold tracking-[0.09em] text-mute uppercase">{tr("Room {n}", { n: t.roomNumber! })} · {room.type.name}</h3>{room.room.state && <RoomStateBadge state={room.room.state} />}</div>
+            <div className="mb-2.5 flex items-center justify-between gap-2"><h3 className="text-[12px] font-semibold text-mute">{tr("Room {n}", { n: t.roomNumber! })} · {room.type.name}</h3>{room.room.state && <RoomStateBadge state={room.room.state} />}</div>
             <div className="divide-y divide-edge/[0.06]">
               {room.devices.map((x) => {
                 const [tone, Icon, tile] = DEVICE_TONE[x.status] || ["text-mute", CircleCheck, "mute"];
@@ -418,7 +418,7 @@ function JobView({ id, me, box, version, refresh }: { id: string; me: Me; box: O
 function Fact({ k, v, hint }: { k: string; v: ReactNode; hint?: string }) {
   return (
     <div className="min-w-0" title={hint}>
-      <dt className="text-[10.5px] font-semibold tracking-[0.1em] text-mute uppercase">{k}</dt>
+      <dt className="text-[12px] font-semibold text-mute">{k}</dt>
       <dd className="truncate font-medium">{v}</dd>
     </div>
   );

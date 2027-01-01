@@ -197,9 +197,9 @@
 /* ---------------------------------------------------------------- surfaces */
 /* Glass card: lets the underwater light show through a little. */
 @utility glass {
-  background-color: var(--glass-bg);
+  background-color: var(--glass-fill, var(--glass-bg));
   border-color: var(--glass-edge);
-  box-shadow: var(--glass-shadow);
+  box-shadow: var(--glass-elev, var(--glass-shadow));
 }
 /* Stronger glass for big fixed surfaces (sidebar, headers, tab bar). Deliberately no backdrop blur:
    blurring moving water behind a large surface costs a full re-blur on every frame. */
@@ -207,6 +207,11 @@
   background-color: var(--glass-strong-bg);
   background-image: linear-gradient(180deg, var(--glass-sheen), transparent 40%);
   border-color: var(--glass-edge);
+}
+/* One containment layer: a card inside a card is drawn flat (a faint fill and hairline, no shadow), so pages never
+   stack boxes on boxes. In the components layer, so a page can still tint an inner box with a utility. */
+@layer components {
+  :is(.glass, .card) :is(.glass, .card):not([role="dialog"], .fixed, .absolute) { --glass-elev: none; --glass-fill: color-mix(in srgb, var(--color-edge) 3%, transparent); }
 }
 /* Frosted overlay for short-lived things on top (quick jump, bottom sheets): blur is fine there. */
 @utility glass-blur {
@@ -345,7 +350,7 @@ html[data-motion="off"] .uw-bubble { display: none; }
 
 /* ---- Charts (Reports). Series colours from the data-viz palette, validated for each surface:
    dark default on the deep-teal cards (#122a32), light on white. Text never wears a series colour. */
-.viz { --viz-1: #338ced; --viz-2: #e76624; --viz-grid: rgb(255 255 255 / 0.08); --viz-axis: rgb(255 255 255 / 0.24); --viz-surface: #122a32; }
+.viz { --viz-1: #338ced; --viz-2: #e76624; --viz-grid: rgb(255 255 255 / 0.08); --viz-axis: rgb(255 255 255 / 0.24); --viz-surface: var(--color-panel); }
 :root[data-theme="light"] .viz { --viz-1: #257de0; --viz-2: #f47230; --viz-grid: #e7e7e7; --viz-axis: #c2c2c2; --viz-surface: #ffffff; }
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) .viz { --viz-1: #257de0; --viz-2: #f47230; --viz-grid: #e7e7e7; --viz-axis: #c2c2c2; --viz-surface: #ffffff; }
@@ -568,7 +573,7 @@ html[data-motion="off"] .flow-line, html[data-motion="off"] .flow-dots { animati
 @media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) .cine-billboard::after { opacity: .55; } }
 .cine-billboard-body { position: relative; z-index: 1; width: min(46rem, 100%); padding: 2rem 2.25rem 2.25rem; }
 
-.cine-live { display: inline-flex; align-items: center; gap: .5rem; font-size: .72rem; font-weight: 700; letter-spacing: .18em; text-transform: uppercase; color: color-mix(in srgb, var(--color-fg) 85%, transparent); }
+.cine-live { display: inline-flex; align-items: center; gap: .5rem; font-size: .72rem; font-weight: 700; color: color-mix(in srgb, var(--color-fg) 85%, transparent); }
 .cine-dot { width: .55rem; height: .55rem; border-radius: 999px; background: var(--color-red); box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-red) 60%, transparent); animation: cine-pulse 1.8s infinite; }
 @keyframes cine-pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-red) 55%, transparent); } 70% { box-shadow: 0 0 0 10px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
 .cine-title { margin: .6rem 0 0; font-size: clamp(1.9rem, 4.4vw, 3.6rem); font-weight: 800; line-height: 1.02; letter-spacing: -.03em; text-wrap: balance; }
@@ -637,7 +642,7 @@ html[data-motion="off"] .flow-line, html[data-motion="off"] .flow-dots { animati
 .cine-card-text { padding: .55rem .15rem 0; }
 .cine-card-title { font-size: .9rem; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cine-card-meta { margin-top: .15rem; font-size: .74rem; color: var(--color-mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.cine-badge { position: absolute; z-index: 2; left: .5rem; top: .5rem; display: inline-flex; align-items: center; gap: .35rem; padding: .15rem .45rem; border-radius: .4rem; font-size: .68rem; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: #fff; background: rgb(0 0 0 / .55); backdrop-filter: blur(6px); }
+.cine-badge { position: absolute; z-index: 2; left: .5rem; top: .5rem; display: inline-flex; align-items: center; gap: .35rem; padding: .15rem .45rem; border-radius: .4rem; font-size: .68rem; font-weight: 800; color: #fff; background: rgb(0 0 0 / .55); backdrop-filter: blur(6px); }
 .cine-badge .cine-dot { width: .42rem; height: .42rem; }
 .cine-progress { position: absolute; z-index: 2; left: .55rem; right: .55rem; bottom: .5rem; height: .2rem; border-radius: 999px; background: rgb(255 255 255 / .25); overflow: hidden; }
 .cine-progress span { display: block; height: 100%; background: linear-gradient(90deg, var(--color-amber), var(--color-gold)); }
@@ -707,7 +712,7 @@ html[data-motion="off"] .flow-line, html[data-motion="off"] .flow-dots { animati
 .cine-edit-body:disabled { opacity: .85; }
 .cine-edit-sec { margin-top: 1.25rem; padding-top: 1.1rem; border-top: 1px solid var(--cine-hair); }
 .cine-edit-sec:first-child { border-top: 0; padding-top: .25rem; }
-.cine-edit-sec-title { font-size: .78rem; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; color: var(--color-mute); }
+.cine-edit-sec-title { font-size: .78rem; font-weight: 800; color: var(--color-mute); }
 .cine-edit-sec-title::before { content: ""; display: inline-block; width: .55rem; height: .55rem; margin-right: .5rem; border-radius: 2px; background: var(--color-gold); vertical-align: .05em; }
 .cine-edit-hint { margin-top: .3rem; font-size: .8rem; color: var(--color-mute); }
 .cine-edit-fields { margin-top: .75rem; display: grid; gap: .8rem; }
@@ -731,7 +736,7 @@ html[data-motion="off"] .flow-line, html[data-motion="off"] .flow-dots { animati
 /* Room TVs: one tile per room, floor by floor */
 .roomtv-floor { display: grid; grid-template-columns: 4.5rem 1fr; gap: .6rem; align-items: start; }
 .roomtv-floor + .roomtv-floor { margin-top: .6rem; }
-.roomtv-floor-label { padding-top: .55rem; font-size: .72rem; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--color-mute); }
+.roomtv-floor-label { padding-top: .55rem; font-size: .72rem; font-weight: 700; color: var(--color-mute); }
 .roomtv-grid { display: grid; gap: .45rem; grid-template-columns: repeat(auto-fill, minmax(6.6rem, 1fr)); }
 .roomtv { cursor: pointer; position: relative; min-width: 0; text-align: left; padding: .5rem .6rem .55rem; border-radius: .7rem; border: 1px solid var(--cine-hair, rgb(255 255 255 / .08)); background: var(--color-panel); transition: transform .15s, box-shadow .15s; }
 .roomtv:hover, .roomtv:focus-visible { transform: translateY(-2px); box-shadow: 0 10px 24px -16px rgb(0 0 0 / .6); outline: none; }

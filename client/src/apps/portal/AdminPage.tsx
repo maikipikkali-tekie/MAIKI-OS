@@ -145,13 +145,13 @@ function BackupsCard({ s }: { s: BackupStatus | null }) {
             <span className="text-mute"> · {s.message}</span>
           </p>
           <dl className="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2 lg:grid-cols-4">
-            <div><dt className="text-[11px] tracking-[0.07em] text-mute uppercase">Last good copy</dt>
+            <div><dt className="text-[12px] text-mute">Last good copy</dt>
               <dd>{s.lastGoodAt ? `${eat(s.lastGoodAt)} (${s.ageHours ?? "?"} h ago)` : "none"}{s.sizeBytes ? ` · ${mb(s.sizeBytes)}` : ""}{s.tables ? ` · ${s.tables} tables checked` : ""}</dd></div>
-            <div><dt className="text-[11px] tracking-[0.07em] text-mute uppercase">Off-site copy</dt>
+            <div><dt className="text-[12px] text-mute">Off-site copy</dt>
               <dd className={cx(s.offsite.state === "failed" && "text-red")}>{s.offsite.state === "ok" ? `${s.offsite.lastGoodAt ? eat(s.offsite.lastGoodAt) : "yes"}` : s.offsite.state === "failed" ? `failed${s.offsite.error ? ": " + s.offsite.error : ""}` : "not set up"}</dd></div>
-            <div><dt className="text-[11px] tracking-[0.07em] text-mute uppercase">Last restore drill</dt>
+            <div><dt className="text-[12px] text-mute">Last restore drill</dt>
               <dd className={cx(s.drill?.result === "fail" && "text-red")}>{s.drill ? `${eat(s.drill.at)}: ${s.drill.result === "pass" ? "passed" : "FAILED"}${s.drill.minutes != null ? ` in ${s.drill.minutes} min` : ""}` : "never: run deploy/drill.sh"}</dd></div>
-            <div><dt className="text-[11px] tracking-[0.07em] text-mute uppercase">Targets</dt>
+            <div><dt className="text-[12px] text-mute">Targets</dt>
               <dd>lose at most 24 h · back within 2 h</dd></div>
           </dl>
         </>
@@ -252,7 +252,7 @@ function Table({ head, children }: { head: string[]; children: ReactNode }) {
   return (
     <table className="w-full border-collapse text-left">
       <thead>
-        <tr className="border-b border-edge/10 text-[11px] tracking-[0.07em] text-mute uppercase">
+        <tr className="border-b border-edge/10 text-[12px] text-mute">
           {head.map((h) => <th key={h} className="px-3 py-2.5 font-semibold">{h}</th>)}
         </tr>
       </thead>

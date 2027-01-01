@@ -312,7 +312,7 @@ function AuditLog() {
         <Empty icon={<ShieldCheck className="size-6 text-green" />}>Nothing matches these filters{alertsOnly ? ": no security alerts in this period." : "."}</Empty>
       ) : (
         <Card className="audit overflow-hidden p-0">
-          <div className="hidden grid-cols-[150px_minmax(0,1fr)_minmax(0,1.5fr)_minmax(0,1.15fr)_28px] gap-4 border-b border-edge/10 px-5 py-3 text-[11px] font-semibold tracking-[0.12em] text-mute uppercase md:grid">
+          <div className="hidden grid-cols-[150px_minmax(0,1fr)_minmax(0,1.5fr)_minmax(0,1.15fr)_28px] gap-4 border-b border-edge/10 px-5 py-3 text-[12px] font-semibold text-mute md:grid">
             <span>When</span><span>Who</span><span>What</span><span>Machine</span><span />
           </div>
           {rows.map((e, i) => {
@@ -420,8 +420,8 @@ function Fact({ k, children }: { k: string; children: ReactNode }) {
 function Stat({ icon, tone, label: l, value, sub, onClick }: { icon: ReactNode; tone: string; label: string; value: number; sub: string; onClick?: () => void }) {
   const body = (
     <>
-      <span className="flex items-center justify-between text-[11px] font-semibold tracking-[0.12em] text-mute uppercase">{l}<span className={tone}>{icon}</span></span>
-      <span className={cx("mt-2 block text-3xl font-bold tabular-nums", tone)}>{value}</span>
+      <span className="flex items-center justify-between text-[12px] font-semibold text-mute">{l}<span className={tone}>{icon}</span></span>
+      <span className={cx("mt-2 block font-display text-3xl font-bold tabular-nums", tone)}>{value}</span>
       <span className="mt-0.5 block text-xs text-mute">{sub}</span>
     </>
   );

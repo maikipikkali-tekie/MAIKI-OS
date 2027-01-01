@@ -29,7 +29,7 @@ export function AuthLayout({ children }: { children: ReactNode }) {
         <div className="rise w-full max-w-[420px]">
           <Brand className="mb-7 justify-center" />
           {children}
-          <p className="mt-7 text-center text-[11px] tracking-[0.18em] text-mute/70 uppercase">Africa's Smart Living OS</p>
+          <p className="mt-7 text-center text-[12px] text-mute/70">Africa's Smart Living OS</p>
         </div>
       </div>
     </>

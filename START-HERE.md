@@ -121,7 +121,9 @@ maiki-os/
 **Modern Maiki.** Deep teal and gold, solid cards with a fine edge, one main action per screen (gold), and quiet motion.
 Page titles and big figures use *Plus Jakarta Sans*, everything else *Inter*; both are bundled with the app (no outside
 fonts). The sidebar is grouped: **Operations**, **Property systems**, **Insight**, **Account**. On phones every control is
-at least 44 px tall, and every text colour reads at 4.5:1 or better in both themes (`npm run test:design` checks this).
+at least 44 px tall, and every text colour reads at 4.5:1 or better in both themes. Labels are in sentence case (no
+spaced capitals), a card inside a card is flat (no second shadow), and big figures use the display face
+(`npm run test:design` checks all of this).
 
 **The water.** A slow wave surface across the top and soft moving light behind the pages. The guest's screens also have
 light rays and a few bubbles; the staff portal and the technician app stay calm. The water pauses while the tab is hidden and

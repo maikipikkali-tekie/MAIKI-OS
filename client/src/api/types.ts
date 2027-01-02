@@ -688,6 +688,8 @@ export interface MediaOverview {
   settings: { folder: string; folderPath: string; adEveryMin: number; adsPerBreak: number; welcomeTitle: string; welcomeText: string; wifiOnTv: boolean; greetByName: boolean; lastScanAt: string | null; lastScanNote: string; maxUploadMb: number; onDemand: boolean; onDemandRating: AgeRating;
     /** Movies & series on phones and laptops: for the property's guests, and for its staff. */
     guestWatch?: boolean; staffWatch?: boolean;
+    /** Off: every film and episode is hidden from guests (channels, On demand, TV guide, guest app); nothing is removed. */
+    guestFilms?: boolean;
     /** Guests cast their own apps to the room TV (needs room Wi-Fi keys). */
     guestCast?: boolean; roomWifi?: { on: false } | { on: true; integrationId: string; status: "never" | "ok" | "error"; activeKeys: number } };
   channels: TvChannel[]; screens: TvScreen[]; screensOnline: number; roomTvs: RoomTv[]; roomTvsTotal: number; roomTvsConnected: number; library: Record<MediaKind, { count: number; needsAttention: number }>;

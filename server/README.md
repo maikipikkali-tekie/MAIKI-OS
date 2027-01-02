@@ -8,7 +8,7 @@ Run commands from the repository root (see the root README). From this folder:
 ```
 npm start          # API on http://localhost:4000 (and the built web apps, if client/dist exists)
 npm run dev        # API in demo mode with sample tickets
-npm test           # 2634 API checks on throwaway databases (SQLite)
+npm test           # 2650 API checks on throwaway databases (SQLite)
 npm run test:pg    # the same checks on a real PostgreSQL server
 npm run test:ui    # 325 browser checks (build the client first; needs Playwright + Chromium)
 npm run test:design # 112 design checks on phone, laptop and TV sizes (same needs)

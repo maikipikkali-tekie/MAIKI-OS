@@ -190,6 +190,17 @@ The portal (Library, On air, the guide), Movies & series, the guest app and the 
 pictures at once. Where a film has none yet, the portal falls back to a still cut from the video in the browser.
 The `.thumbs` folders are hidden from the library list, like `.originals`.
 
+## Hiding films from guests (until they are licensed)
+**TV & media → TV settings → Films and series for guests**: untick *Guests can see films and series*. Then:
+- **Hidden from guests:** the channels on every TV skip every film and episode, in the playlists and the timetable. A
+  channel with only films shows "Nothing is scheduled right now". The room TVs' On demand list, the TV guide, and the
+  guest app's TV remote and Watch tab leave them out. The TVs follow within about 15 seconds.
+- **Nothing is removed:** the files on the box, the library, the channels' playlists and timetables, and staff viewing
+  (Movies & series in the portal, if switched on) stay as they are. Pictures, clips, adverts and live channels still play.
+- **Turning it back on** brings everything back at once. The change is audited (`media.settings_changed`, `guestFilms`).
+- **Not covered:** a play link already handed out keeps working until it expires (at most 36 hours), so a guest who
+  copied one could still open it.
+
 ```bash
 cd ~/maiki-os/deploy/media-box
 docker compose logs -f converter            # what it is doing

@@ -270,6 +270,14 @@ const filesUnder = (dir) => { const out = []; const walk = (d) => { let e = []; 
   T("...and plays through the app", r.s === 206 && r.b.equals(FILM.subarray(0, 100)));
   r = await call("GET", film.thumbUrl || "/none");
   T("...and its thumbnail comes from the library's thumbnails folder", r.s === 200 && r.b.equals(JPEG), `${r.s} ${film.thumbUrl}`);
+  // a downloaded name with two dots before the extension ("Storm.Front.2026..mp4") is a plain file name, not a way out
+  const DOTS = path.join(STORE_DIR, "library", "Films", "Storm.Front.2026..mp4");
+  fs.writeFileSync(DOTS, mp4(120));
+  r = await call("POST", `${K}/media/scan`, null, mgr);
+  const storm = (await call("GET", `${K}/media/library`, null, mgr)).j.items.find((i) => /Storm Front/.test(i.title));
+  T("a film named with two dots in a row is listed too", r.s === 200 && r.j.added === 1 && !!storm && storm.kind === "film", JSON.stringify([r.j, storm && storm.title]));
+  fs.unlinkSync(DOTS);
+  await call("POST", `${K}/media/scan`, null, mgr);
 
   // ================= the film converter: only files it has checked are listed; its progress, per property
   {

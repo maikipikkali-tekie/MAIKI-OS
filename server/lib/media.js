@@ -127,7 +127,8 @@ async function scan(pid, actor = null) {
     exists = !!(got && got.exists);
     held = Number(got && got.waitingForCheck) || 0; // the converter has not checked these yet: not listed until it has
     for (const f of (got && Array.isArray(got.files) ? got.files : []).slice(0, MAX_FILES)) {
-      if (!f || typeof f.rel !== "string" || f.rel.includes("..") || f.rel.startsWith("/")) continue;
+      // a path inside the folder: no step may be "." or ".." (a name with two dots in it, "Film.2026..mp4", is fine)
+      if (!f || typeof f.rel !== "string" || f.rel.startsWith("/") || f.rel.split(/[\\/]/).some((p) => !p || p === "." || p === "..")) continue;
       const ext = path.extname(f.rel).toLowerCase(), mime = VIDEO[ext] || IMAGE[ext];
       if (!mime) continue;
       const d = Number(f.duration);
@@ -396,6 +397,16 @@ async function context(pid) {
   ]);
   return { pid, settings: s, channels, items: new Map(items.map((i) => [i.id, i])), playlist, slots, campaigns };
 }
+/** What guests may see: with "Guests can see films and series" off, the same context with every film and episode left
+ *  out, so the channels skip them (a channel of only films goes quiet), and the On demand list and Watch tab are empty.
+ *  Nothing is removed: staff views use context() itself. Used by everything a guest or a paired TV asks for. */
+const guestsMaySeeFilms = (s) => s.guest_films === undefined || s.guest_films === null || !!Number(s.guest_films);
+const isFilm = (it) => it.kind === "film" || it.kind === "episode";
+async function guestContext(pid) {
+  const ctx = await context(pid);
+  if (guestsMaySeeFilms(ctx.settings)) return ctx;
+  return { ...ctx, items: new Map([...ctx.items].filter(([, it]) => !isFilm(it))) };
+}
 const parseIds = (t) => { try { const v = JSON.parse(t || "[]"); return Array.isArray(v) ? v.map(String) : []; } catch { return []; } };
 /** Campaigns running on this channel on this day, each repeated by its weight. */
 function adPool(ctx, channel, ymd) {
@@ -658,6 +669,7 @@ async function seedIfEmpty(pid) {
 }
 
 module.exports = {
+  guestContext, guestsMaySeeFilms,
   parseIds,
   mediaRoot, propertyFolder, validFolder, filePath, durationOf, sniff, guess, settings, ensureSettings, scan, startUpload, uploadOf, appendChunk, finishUpload, cancelUpload, sweepTmp, maxUploadBytes, quotaBytes, pendingBytes, CHUNK_MAX,
   signedUrl, checkSignature, thumbUrl, checkThumbSignature, context, buildDay, scheduleFor, onNow, localDay, dayStart, lengthMs, isSchedulable, isImage,

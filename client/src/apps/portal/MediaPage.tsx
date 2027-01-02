@@ -1085,7 +1085,7 @@ function TvSettings({ d, reload }: { d: MediaOverview; reload: () => void }) {
   const { pid } = usePortal();
   const toast = useToast();
   const s = d.settings;
-  const start = useMemo(() => ({ folder: s.folder, adEveryMin: s.adEveryMin, adsPerBreak: s.adsPerBreak, welcomeTitle: s.welcomeTitle, welcomeText: s.welcomeText, wifiOnTv: s.wifiOnTv, greetByName: s.greetByName, onDemand: !!s.onDemand, onDemandRating: (s.onDemandRating || "16") as AgeRating, guestWatch: !!s.guestWatch, staffWatch: !!s.staffWatch, guestCast: !!s.guestCast }), [s]);
+  const start = useMemo(() => ({ folder: s.folder, adEveryMin: s.adEveryMin, adsPerBreak: s.adsPerBreak, welcomeTitle: s.welcomeTitle, welcomeText: s.welcomeText, wifiOnTv: s.wifiOnTv, greetByName: s.greetByName, onDemand: !!s.onDemand, onDemandRating: (s.onDemandRating || "16") as AgeRating, guestWatch: !!s.guestWatch, staffWatch: !!s.staffWatch, guestCast: !!s.guestCast, guestFilms: s.guestFilms !== false }), [s]);
   const [f, setF] = useState(start);
   const dirty = JSON.stringify(f) !== JSON.stringify(start);
   const save = async () => { try { await post(`/v1/properties/${pid}/media/settings`, f); toast("Saved"); reload(); } catch (e) { toast(errText(e), true); } };
@@ -1106,6 +1106,10 @@ function TvSettings({ d, reload }: { d: MediaOverview; reload: () => void }) {
         <div><Label>Welcome text</Label><Textarea rows={3} value={f.welcomeText} maxLength={300} onChange={(e) => setF({ ...f, welcomeText: e.target.value })} /></div>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f.wifiOnTv} onChange={(e) => setF({ ...f, wifiOnTv: e.target.checked })} />Show the Wi-Fi name and password on room TVs</label>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" className="media-greet" checked={f.greetByName} onChange={(e) => setF({ ...f, greetByName: e.target.checked })} />Greet the guest by first name ("Karibu, Wanjiru!")</label>
+      </EditSection>
+      <EditSection title="Films and series for guests" hint="Off hides every film and episode from guests until you turn it back on: the channels on every TV skip them, and the On demand list, the TV guide and the guest app leave them out. Nothing is removed: the library, the channels' playlists and timetables, and staff viewing in the portal stay as they are. Pictures, clips, adverts and live channels still play.">
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" className="media-guest-films" checked={f.guestFilms} onChange={(e) => setF({ ...f, guestFilms: e.target.checked })} />Guests can see films and series (turn off until you are licensed to show them)</label>
+        {!f.guestFilms && <p className="media-guest-films-off text-xs text-gold">Hidden from guests. A channel that plays only films shows "Nothing is scheduled right now" on the TVs.</p>}
       </EditSection>
       <EditSection title="Films on demand" hint="Guests pick a film or an episode on the room TV (or from their phone) and it starts from the beginning, just for them. Pause and resume work, and each stay starts fresh. Only offer titles you are licensed to show this way.">
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" className="media-on-demand" checked={f.onDemand} onChange={(e) => setF({ ...f, onDemand: e.target.checked })} />Offer films and episodes on demand on room TVs</label>

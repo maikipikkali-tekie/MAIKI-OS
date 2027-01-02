@@ -100,7 +100,7 @@ is caught by **Security › Verify integrity**.
 
 ## Every file
 
-Made by `node scripts/codemap.js` from the note at the top of each file (501 files). Migrations are numbered and run in order; each has a SQLite and a PostgreSQL twin.
+Made by `node scripts/codemap.js` from the note at the top of each file (503 files). Migrations are numbered and run in order; each has a SQLite and a PostgreSQL twin.
 
 ### .claude/skills
 
@@ -427,6 +427,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (501 fil
 | [060_media_store.{sqlite,postgres}.sql](server/db/migrations/060_media_store.sqlite.sql) | The media server: a second box on the property's network that keeps the films, uploads and camera recordings, so a full media disk can never stop the app or the database. |
 | [061_media_watch.{sqlite,postgres}.sql](server/db/migrations/061_media_watch.sqlite.sql) | Films and series to watch on a phone or laptop ("Movies & series"): |
 | [062_guest_cast.{sqlite,postgres}.sql](server/db/migrations/062_guest_cast.sqlite.sql) | Guests cast their own apps (Netflix, YouTube, Showmax, Prime...) from their phone to the room TV. |
+| [063_guest_films.{sqlite,postgres}.sql](server/db/migrations/063_guest_films.sqlite.sql) | One switch per property: "Guests can see films and series". |
 | [pgmini.js](server/db/pgmini.js) | Minimal PostgreSQL wire-protocol client (protocol v3) so the Postgres path can be exercised with ZERO npm dependencies. |
 | [property.js](server/db/property.js) | Rooms and facilities: what a room is (type, size, beds, amenities), what is installed in it (TV, Wi-Fi access point, smart lock and their health), and what the property offers (restaurant, pool, gym,  |
 | [readiness.js](server/db/readiness.js) | How ready each property's rooms are right now (units, occupied, blocked, cleaning nobody has taken, and rooms not ready for a guest arriving within 2 hours), in one query for all properties or one. |

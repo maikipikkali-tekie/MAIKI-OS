@@ -118,7 +118,7 @@ async function overview(req, res, { propertyId: pid }) {
       folder: s.folder || "", folderPath: perms.can(auth, "media.setup") ? await folderPathOf(pid, s.folder) : "", adEveryMin: Number(s.ad_every_min), adsPerBreak: Number(s.ads_per_break),
       welcomeTitle: s.welcome_title || "", welcomeText: s.welcome_text || "", wifiOnTv: !!Number(s.wifi_on_tv), greetByName: s.greet_by_name === undefined ? true : !!Number(s.greet_by_name), lastScanAt: s.last_scan_at, lastScanNote: s.last_scan_note || "",
       maxUploadMb: Math.round(M.maxUploadBytes() / 1048576), onDemand: !!Number(s.on_demand), onDemandRating: s.on_demand_rating || "16",
-      guestWatch: !!Number(s.guest_watch), staffWatch: !!Number(s.staff_watch), guestCast: !!Number(s.guest_cast),
+      guestWatch: !!Number(s.guest_watch), staffWatch: !!Number(s.staff_watch), guestCast: !!Number(s.guest_cast), guestFilms: M.guestsMaySeeFilms(s),
       roomWifi: await roomWifiSummary(pid),
     },
     channels: ctx.channels.map((c) => shapeChannel(c, ctx)),
@@ -832,7 +832,7 @@ async function removeScreen(req, res, { id }) {
   json(res, 200, { ok: true });
 }
 // POST /v1/properties/:propertyId/media/settings   { folder, adEveryMin, adsPerBreak, welcomeTitle, welcomeText, wifiOnTv, greetByName, onDemand, onDemandRating,
-//                                                    guestWatch, staffWatch, guestCast }
+//                                                    guestWatch, staffWatch, guestCast, guestFilms }
 async function saveSettings(req, res, { propertyId: pid }, b) {
   const auth = allowed(req, res, pid, "media.setup"); if (!auth) return;
   await M.ensureSettings(pid);
@@ -850,7 +850,8 @@ async function saveSettings(req, res, { propertyId: pid }, b) {
   if (b.guestWatch !== undefined) await db.run("UPDATE media_settings SET guest_watch = ? WHERE property_id = ?", [b.guestWatch ? 1 : 0, pid]);
   if (b.staffWatch !== undefined) await db.run("UPDATE media_settings SET staff_watch = ? WHERE property_id = ?", [b.staffWatch ? 1 : 0, pid]);
   if (b.guestCast !== undefined) await db.run("UPDATE media_settings SET guest_cast = ? WHERE property_id = ?", [b.guestCast ? 1 : 0, pid]);
-  await repo.audit(auth.sub, "media.settings_changed", { propertyId: pid, folder, changed: Object.keys(b) });
+  if (b.guestFilms !== undefined) await db.run("UPDATE media_settings SET guest_films = ? WHERE property_id = ?", [b.guestFilms ? 1 : 0, pid]);
+  await repo.audit(auth.sub, "media.settings_changed", { propertyId: pid, folder, changed: Object.keys(b), ...(b.guestFilms !== undefined ? { guestFilms: !!b.guestFilms } : {}) });
   publish(pid);
   json(res, 200, { ok: true, folderPath: await folderPathOf(pid, folder) });
 }
@@ -885,7 +886,7 @@ async function tvState(req, res) {
     if (s.room_id && (!seen || Date.now() - Date.parse(seen) > 2 * 60000)) await M.markRoomTv(s.room_id, true, playing ? `Maiki TV: ${playing}` : "Maiki TV on");
   }
   const [ctx, prop, room, msgs] = await Promise.all([
-    M.context(pid),
+    M.guestContext(pid),
     db.get("SELECT name, wifi_name, wifi_password FROM properties WHERE id = ?", [pid]),
     s.room_id ? db.get("SELECT number FROM rooms WHERE id = ?", [s.room_id]) : null,
     db.all("SELECT * FROM tv_messages WHERE property_id = ? AND removed_at IS NULL AND ends_at > ?", [pid, nowIso()]),
@@ -936,7 +937,7 @@ const liveLink = (p) => `/v1/tv/live/${relay.sign(p, p.f && p.f.endsWith(".m3u8"
 // GET /v1/tv/channels/:id/live   how this screen plays a live channel
 async function tvLive(req, res, { id }) {
   const s = await screenAuth(req);
-  const ctx = await M.context(s.property_id);
+  const ctx = await M.guestContext(s.property_id);
   const ch = M.channelsFor(ctx, s).find((c) => c.id === id);
   if (!ch || !ch.live_path) throw new HttpError(404, "not_found");
   if (await relay.simulated(s.property_id)) return json(res, 200, { kind: "sim", simulated: true }); // a development machine: the channel's own playlist, marked live
@@ -1024,7 +1025,7 @@ async function guestTv(req, res) {
   const screens = await guestScreens(a);
   const cast = await guestCast(a);
   if (!screens.length) return json(res, 200, { screens: [], channels: [], cast });
-  const ctx = await M.context(a.propertyId);
+  const ctx = await M.guestContext(a.propertyId);
   const channels = M.channelsFor(ctx, screens[0]);
   const films = M.onDemandList(ctx, screens[0]).slice(0, 300).map((it) => filmOut(it, false));
   json(res, 200, {
@@ -1038,7 +1039,8 @@ async function guestTv(req, res) {
 // switches it on for guests and for staff apart (TV settings); off, the list is 404 and the apps hide the menu.
 const WATCH_MAX = 1000;
 async function watchOut(res, pid, flag) {
-  const ctx = await M.context(pid);
+  // guests see films only while the property lets them (staff always see the whole library)
+  const ctx = flag === "guest_watch" ? await M.guestContext(pid) : await M.context(pid);
   if (!Number(ctx.settings[flag])) throw new HttpError(404, "not_found");
   const titles = M.titlesOnDemand(ctx).slice(0, WATCH_MAX).map((it) => filmOut(it, true));
   json(res, 200, { titles, rating: ctx.settings.on_demand_rating || "16", serverTime: nowIso() });
@@ -1066,13 +1068,13 @@ async function guestTvCommand(req, res, _p, b) {
   if (!screens.length) throw new HttpError(404, "not_found", "no TV in your room takes commands from your phone");
   const cmd = { kind };
   if (kind === "channel") {
-    const ctx = await M.context(a.propertyId);
+    const ctx = await M.guestContext(a.propertyId);
     if (!M.channelsFor(ctx, screens[0]).some((c) => c.id === b.channelId)) throw new HttpError(400, "invalid_request", "that channel is not available on your TV");
     cmd.channelId = String(b.channelId);
   }
   if (kind === "volume") cmd.volume = intIn(b.volume, 0, 100, "volume");
   if (kind === "film") {
-    const ctx = await M.context(a.propertyId);
+    const ctx = await M.guestContext(a.propertyId);
     if (!M.onDemandList(ctx, screens[0]).some((it) => it.id === b.mediaId)) throw new HttpError(400, "invalid_request", "that film is not available on your TV");
     cmd.mediaId = String(b.mediaId);
   }
@@ -1090,7 +1092,7 @@ const tvAudited = new Map(); // stay|kind -> when last written to the audit trai
 
 async function tvSchedule(req, res, { id }) {
   const s = await screenAuth(req);
-  const ctx = await M.context(s.property_id);
+  const ctx = await M.guestContext(s.property_id);
   const ch = M.channelsFor(ctx, s).find((c) => c.id === id);
   if (!ch) throw new HttpError(404, "not_found");
   const now = Date.now();
@@ -1109,7 +1111,7 @@ function infoOf(it) {
 // GET /v1/tv/guide   every channel this screen may show: what is on now, next, and the two after (no adverts)
 async function tvGuide(req, res) {
   const s = await screenAuth(req);
-  const ctx = await M.context(s.property_id);
+  const ctx = await M.guestContext(s.property_id);
   const now = Date.now();
   const channels = M.channelsFor(ctx, s).map((c) => {
     const list = M.scheduleFor(ctx, c, now - 6 * 3600000, now + 8 * 3600000).filter((e) => e.kind !== "ad" && e.end > now);
@@ -1126,7 +1128,7 @@ const filmOut = (it, withUrl) => ({ id: it.id, kind: it.kind, title: it.title, .
 async function tvFilms(req, res) {
   const s = await screenAuth(req);
   if (s.place !== "room" || !Number(s.guest_can_switch)) throw new HttpError(404, "not_found");
-  const ctx = await M.context(s.property_id);
+  const ctx = await M.guestContext(s.property_id);
   const list = M.onDemandList(ctx, s);
   if (!list.length) throw new HttpError(404, "not_found");
   json(res, 200, { films: list.slice(0, 300).map((it) => filmOut(it, true)), serverTime: nowIso() });

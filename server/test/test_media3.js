@@ -199,6 +199,39 @@ process.on("exit", () => { for (const k of kids) try { k.kill("SIGKILL"); } catc
   r = await call("GET", "/v1/audit-log?action=media.settings_changed&limit=10", null, sup);
   T("the switches are audited", (r.j.entries || []).some((e) => (e.details?.changed || []).includes("guestWatch")));
 
+  // ================= "Guests can see films and series": hidden from guests everywhere, nothing removed
+  const filmKinds = (list) => list.filter((e) => e.itemKind === "film" || e.itemKind === "episode");
+  const onTv = async (key, ch) => (await tv(key, `/v1/tv/channels/${ch}/schedule`)).j.entries || [];
+  const guideFilms = async (key) => filmKinds(((await tv(key, "/v1/tv/guide")).j.channels || []).flatMap((c) => [c.now, c.next, ...(c.later || [])]).filter(Boolean));
+  T("guests see films and series until a manager turns it off", (await call("GET", `${K}/media`, null, mgr)).j.settings.guestFilms === true);
+  await call("POST", `${K}/media/settings`, { onDemand: true, onDemandRating: "18", guestWatch: true, staffWatch: true }, sup);
+  T("...so today the movie channel, the guide, On demand and the Watch tab all have films",
+    filmKinds(await onTv(room.key, movies.id)).length > 0 && (await guideFilms(room.key)).length > 0 && ((await tv(room.key, "/v1/tv/films")).j.films || []).length > 0 && ((await call("GET", "/v1/guest/media/watch", null, G)).j.titles || []).length > 0);
+  const libBefore = (await call("GET", `${K}/media/library`, null, mgr)).j.items.length, slotsBefore = (await call("GET", `/v1/media/channels/${movies.id}/guide`, null, mgr)).j.slots.length;
+  T("the front desk cannot turn it off (TV settings need media setup)", (await call("POST", `${K}/media/settings`, { guestFilms: false }, front)).s === 403);
+  r = await call("POST", `${K}/media/settings`, { guestFilms: false }, sup);
+  T("the manager turns films off for guests", r.s === 200 && (await call("GET", `${K}/media`, null, mgr)).j.settings.guestFilms === false);
+  T("the room TV's movie channel plays no film or episode", filmKinds(await onTv(room.key, movies.id)).length === 0);
+  T("...nor does the lobby TV's channel", filmKinds(await onTv(lobby.key, welcome.id)).length === 0);
+  T("...the TV guide lists none", (await guideFilms(room.key)).length === 0 && (await guideFilms(lobby.key)).length === 0);
+  st = (await tv(room.key, "/v1/tv/state")).j;
+  T("...the room TV has no On demand list", st.onDemand === false && (await tv(room.key, "/v1/tv/films")).s === 404);
+  r = await call("GET", "/v1/guest/media/tv", null, G);
+  T("...the guest's phone lists no films and cannot start one", r.s === 200 && !(r.j.films || []).length && (await call("POST", "/v1/guest/media/tv", { kind: "film", mediaId: ep1.id }, G)).s === 400);
+  r = await call("GET", "/v1/guest/media/watch", null, G);
+  T("...and the guest app's Watch tab is empty", r.s === 200 && (r.j.titles || []).length === 0);
+  r = await call("GET", `${K}/media/watch`, null, front);
+  T("staff still watch every title in the portal", r.s === 200 && (r.j.titles || []).some((f) => f.id === city.id) && (r.j.titles || []).some((f) => f.id === ep1.id));
+  T("nothing is removed: the library and the channel's timetable are the same",
+    (await call("GET", `${K}/media/library`, null, mgr)).j.items.length === libBefore && (await call("GET", `/v1/media/channels/${movies.id}/guide`, null, mgr)).j.slots.length === slotsBefore);
+  T("...and the portal's own look at the channel still shows the films", filmKinds((await call("GET", `/v1/media/channels/${movies.id}/guide`, null, mgr)).j.entries || []).length > 0);
+  r = await call("GET", "/v1/audit-log?action=media.settings_changed&limit=5", null, sup);
+  T("turning it off is audited, saying which way", (r.j.entries || []).some((e) => e.details?.guestFilms === false));
+  await call("POST", `${K}/media/settings`, { guestFilms: true }, sup);
+  T("turned back on, the films come back on the channel and On demand",
+    filmKinds(await onTv(room.key, movies.id)).length > 0 && ((await tv(room.key, "/v1/tv/films")).j.films || []).some((f) => f.id === city.id) && ((await call("GET", "/v1/guest/media/watch", null, G)).j.titles || []).length > 0);
+  await call("POST", `${K}/media/settings`, { onDemand: false, onDemandRating: "16", guestWatch: false, staffWatch: false }, sup);
+
   // ================= the server's disk
   port = FULL_PORT;
   const fullEnv = TD.fresh("test_media3-full");

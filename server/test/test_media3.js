@@ -209,7 +209,9 @@ process.on("exit", () => { for (const k of kids) try { k.kill("SIGKILL"); } catc
     filmKinds(await onTv(room.key, movies.id)).length > 0 && (await guideFilms(room.key)).length > 0 && ((await tv(room.key, "/v1/tv/films")).j.films || []).length > 0 && ((await call("GET", "/v1/guest/media/watch", null, G)).j.titles || []).length > 0);
   const libBefore = (await call("GET", `${K}/media/library`, null, mgr)).j.items.length, slotsBefore = (await call("GET", `/v1/media/channels/${movies.id}/guide`, null, mgr)).j.slots.length;
   T("the front desk cannot turn it off (TV settings need media setup)", (await call("POST", `${K}/media/settings`, { guestFilms: false }, front)).s === 403);
+  const lobbyVersion = (await tv(lobby.key, "/v1/tv/state")).j.version;
   r = await call("POST", `${K}/media/settings`, { guestFilms: false }, sup);
+  T("the lobby TV's state changes at once, so it reloads its channel within seconds", !!lobbyVersion && (await tv(lobby.key, "/v1/tv/state")).j.version !== lobbyVersion);
   T("the manager turns films off for guests", r.s === 200 && (await call("GET", `${K}/media`, null, mgr)).j.settings.guestFilms === false);
   T("the room TV's movie channel plays no film or episode", filmKinds(await onTv(room.key, movies.id)).length === 0);
   T("...nor does the lobby TV's channel", filmKinds(await onTv(lobby.key, welcome.id)).length === 0);

@@ -919,7 +919,7 @@ async function tvState(req, res) {
     ticker: mine.filter((m) => m.kind === "ticker").map((m) => m.text),
     announcement: ann ? { id: ann.id, text: ann.text, endsAt: M.iso(ann.ends_at) } : null,
   };
-  const version = require("crypto").createHash("sha256").update(JSON.stringify(body) + JSON.stringify([ctx.playlist.length, ctx.slots.length, ctx.campaigns.length, ctx.channels.map((c) => c.updated_at)])).digest("hex").slice(0, 16);
+  const version = require("crypto").createHash("sha256").update(JSON.stringify(body) + JSON.stringify([ctx.playlist.length, ctx.slots.length, ctx.campaigns.length, ctx.channels.map((c) => c.updated_at), M.guestsMaySeeFilms(ctx.settings)])).digest("hex").slice(0, 16);
   json(res, 200, { ...body, version, serverTime: nowIso() });
 }
 // GET /v1/tv/channels/:id/schedule   the running order around now, with a playable link for each item

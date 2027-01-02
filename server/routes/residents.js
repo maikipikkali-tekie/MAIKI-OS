@@ -1,5 +1,6 @@
-// Residents on longer stays (students, tenants, staff housing): intake (one or many), changes, terms or semesters,
-// room allocation and the waiting list. Names, phones and emails are sealed at rest (lib/pii.js) and opened here.
+// Guests on the property's books (long-stay guests, tenants, staff housing): intake (one or many), changes, room
+// allocation (one guest or a whole group, for chosen dates) and the waiting list by dates. Shown as "Guests" in Rooms;
+// the stored table is still called residents. Names, phones and emails are sealed at rest (lib/pii.js) and opened here.
 //   who       front office (rooms.front_office), the property in reach; every change is audited.
 const db = require("../db/connection");
 const repo = require("../db/repository");
@@ -25,14 +26,14 @@ function endpoint(fn, permission = "rooms.front_office") {
       res.end(JSON.stringify(result));
     } catch (e) {
       if (e.code === "23505" || /UNIQUE constraint failed/.test(e.message))
-        throw new HttpError(409, "duplicate", "Reference or semester already exists. Refresh and review.");
+        throw new HttpError(409, "duplicate", "Reference already exists. Refresh and review.");
       throw e;
     }
   };
 }
 
 function profile(row) {
-  if (!row || typeof row !== "object") invalid("Expected a resident record");
+  if (!row || typeof row !== "object") invalid("Expected a guest record");
   const value = (field, max, required = false) => V.text(row[field], { field, max, required, min: 1 });
   const reference = value("reference", 50, true).toUpperCase();
   if (!/^[A-Z0-9][A-Z0-9_./-]*$/.test(reference)) invalid("Use letters, digits, dot, slash, underscore or dash in the reference");
@@ -54,8 +55,7 @@ const list = endpoint(async (pid, auth, body, params, q) => {
     .map(pii.openResident)
     .filter((r) => pii.has(r.name, needle) || pii.has(r.reference, needle))
     .sort((a, b) => String(a.name ?? "").localeCompare(String(b.name ?? "")) || a.reference.localeCompare(b.reference));
-  const terms = await db.all("SELECT * FROM academic_terms WHERE property_id=? ORDER BY starts_at DESC", [pid]);
-  return { rows: all.slice(offset, offset + 50), terms, total: all.length };
+  return { rows: all.slice(offset, offset + 50), total: all.length };
 });
 
 const detail = endpoint(async (pid, auth, body, { residentId }) => {
@@ -63,8 +63,8 @@ const detail = endpoint(async (pid, auth, body, { residentId }) => {
   if (!resident) throw new HttpError(404, "not_found");
   delete resident.programme;
   const stays = await db.all(
-    `SELECT s.id,s.status,s.arrival_at,s.checked_in_at,s.departure_at,s.checked_out_at,r.number,t.name AS term
-    FROM room_stays s JOIN rooms r ON r.id=s.room_id LEFT JOIN academic_terms t ON t.id=s.term_id
+    `SELECT s.id,s.status,s.arrival_at,s.checked_in_at,s.departure_at,s.checked_out_at,r.number
+    FROM room_stays s JOIN rooms r ON r.id=s.room_id
     WHERE s.property_id=? AND s.resident_id=? ORDER BY s.created_at DESC`,
     [pid, residentId],
   );
@@ -73,7 +73,7 @@ const detail = endpoint(async (pid, auth, body, { residentId }) => {
 
 const intake = endpoint(async (pid, auth, body) => {
   const rows = body.rows;
-  if (!Array.isArray(rows) || !rows.length || rows.length > 250) invalid("Send 1 to 250 residents at a time");
+  if (!Array.isArray(rows) || !rows.length || rows.length > 250) invalid("Send 1 to 250 guests at a time");
   const seen = new Set();
   const review = rows.map((row, i) => {
     try {
@@ -130,65 +130,77 @@ const update = endpoint(async (pid, auth, body, { residentId }) => {
   return { ok: true };
 });
 
-const term = endpoint(async (pid, auth, body) => {
-  const name = V.text(body.name, { field: "semester", max: 80, required: true, min: 1 });
-  const start = require("../db/stays").date(body.startsAt);
-  const end = require("../db/stays").date(body.endsAt);
-  if (start >= end || Date.parse(end) <= Date.now()) invalid("Semester end must follow its start and be in the future");
-  const termId = id("term");
-  await db.run("INSERT INTO academic_terms(id,property_id,name,starts_at,ends_at) VALUES(?,?,?,?,?)", [termId, pid, name, start, end]);
-  await repo.audit(auth.sub, "term.created", { propertyId: pid, termId, start, end });
-  return { termId };
-}, "property.setup");
+// Dates for a booking or a waiting-list entry: an arrival within the next year, and a departure after it (or none yet).
+function datesOf(body) {
+  const stays = require("../db/stays");
+  const arrivalAt = stays.date(body.arrivalAt);
+  const departureAt = body.departureAt == null || body.departureAt === "" ? null : stays.date(body.departureAt);
+  if (Date.parse(arrivalAt) < Date.now() - 60000 || Date.parse(arrivalAt) > Date.now() + 366 * 86400000) invalid("Choose an arrival within the next year");
+  if (departureAt && departureAt <= arrivalAt) invalid("Departure must be after arrival");
+  return { arrivalAt, departureAt };
+}
 
+// POST .../residents/allocate   { arrivalAt, departureAt?, rows: [{ reference, number }], commit }   group booking
 const allocate = endpoint(async (pid, actor, body) => {
   if (!Array.isArray(body.rows) || !body.rows.length || body.rows.length > 100) invalid("Select 1 to 100 allocations");
-  const termId = V.text(body.termId, { field: "semester", required: true, min: 1, max: 100 });
+  const dates = datesOf(body);
   const rows = body.rows.map((row) => ({
     reference: V.text(row?.reference, { field: "reference", required: true, min: 1, max: 50 }).toUpperCase(),
     number: V.text(row?.number, { field: "room or bed", required: true, min: 1, max: 50 }),
   }));
   if (["reference", "number"].some((k) => new Set(rows.map((r) => r[k])).size !== rows.length))
-    invalid("Each resident and room or bed must be unique");
-  return require("../db/property").allocateBatch(pid, actor, termId, rows, body.commit === true);
+    invalid("Each guest and room or bed must be unique");
+  return require("../db/property").allocateBatch(pid, actor, dates, rows, body.commit === true);
 });
+
+// GET  .../residents/waitlist                     who is waiting, oldest first (entries whose dates have not passed)
+// POST .../residents/waitlist { action: "join", residentId, arrivalAt, departureAt?, preference? }
+//                             { action: "withdraw", id }
 const queue = endpoint(async (pid, actor, body) => {
   const now = new Date().toISOString();
   if (!body?.action) {
     return {
       rows: (
         await db.all(
-          `SELECT q.*,r.name,r.reference,t.name AS semester FROM allocation_queue q
-      JOIN residents r ON q.resident_id=r.id JOIN academic_terms t ON q.term_id=t.id
-      WHERE q.property_id=? AND t.ends_at>? ORDER BY q.created_at,r.reference`,
+          `SELECT w.id,w.resident_id,w.arrival_at,w.departure_at,w.preference,w.created_at,r.name,r.reference FROM stay_waitlist w
+      JOIN residents r ON w.resident_id=r.id
+      WHERE w.property_id=? AND (w.departure_at IS NULL OR w.departure_at>?) ORDER BY w.created_at,r.reference`,
           [pid, now],
         )
       ).map(pii.openResident),
     };
   }
   const action = V.oneOf(body.action, ["join", "withdraw"], { field: "action" });
-  const resident = V.text(body.residentId, { required: true, field: "resident", max: 100 });
-  const semester = V.text(body.termId, { required: true, field: "semester", max: 100 });
-  const preference = V.text(body.preference, { max: 120, field: "preference" }) || "";
+  let details;
   await db.atomic(async () => {
-    const args = [pid, resident, semester];
     if (action === "join") {
-      const t = await db.get("SELECT * FROM academic_terms WHERE property_id=? AND id=? AND ends_at>?", [pid, semester, now]);
-      if (!t) invalid("Choose an active or upcoming semester");
-      await require("../db/stays").checkResident({ property_id: pid }, resident, t.starts_at > now ? t.starts_at : now, t.ends_at, null);
-      const result = await db.run(
-        "INSERT INTO allocation_queue(property_id,resident_id,term_id,preference,created_at) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",
-        [...args, preference, now],
+      const resident = V.text(body.residentId, { required: true, field: "guest", max: 100 });
+      const preference = V.text(body.preference, { max: 120, field: "preference" }) || "";
+      const { arrivalAt, departureAt } = datesOf(body);
+      // the guest has no stay on these dates already (and exists here)
+      await require("../db/stays").checkResident({ property_id: pid }, resident, arrivalAt, departureAt, null);
+      const same = await db.get(
+        "SELECT id FROM stay_waitlist WHERE property_id=? AND resident_id=? AND arrival_at<? AND (departure_at IS NULL OR departure_at>?)",
+        [pid, resident, departureAt || "9999-12-31T00:00:00.000Z", arrivalAt],
       );
-      if (!result.changes) throw new HttpError(409, "duplicate", "Already on this waiting list");
+      if (same) throw new HttpError(409, "duplicate", "Already on the waiting list for these dates");
+      const entryId = id("wait");
+      await db.run(
+        "INSERT INTO stay_waitlist(id,property_id,resident_id,arrival_at,departure_at,preference,created_at,created_by) VALUES(?,?,?,?,?,?,?,?)",
+        [entryId, pid, resident, arrivalAt, departureAt, preference, now, actor.sub],
+      );
+      details = { entryId, resident, arrivalAt, departureAt };
     } else {
-      const result = await db.run("DELETE FROM allocation_queue WHERE property_id=? AND resident_id=? AND term_id=?", args);
-      if (!result.changes) throw new HttpError(409, "changed", "Already removed");
+      const entryId = V.text(body.id, { required: true, field: "entry", max: 100 });
+      const row = await db.get("SELECT resident_id FROM stay_waitlist WHERE property_id=? AND id=?", [pid, entryId]);
+      if (!row) throw new HttpError(409, "changed", "Already removed");
+      await db.run("DELETE FROM stay_waitlist WHERE property_id=? AND id=?", [pid, entryId]);
+      details = { entryId, resident: row.resident_id };
     }
-    await repo.audit(actor.sub, "allocation_queue." + action, { propertyId: pid, resident, semester });
+    await repo.audit(actor.sub, "waitlist." + action, { propertyId: pid, ...details });
   });
-  require("../lib/events").publish({ type: "room", propertyId: pid, change: "allocation_queue" });
-  return { ok: true };
+  require("../lib/events").publish({ type: "room", propertyId: pid, change: "waitlist" });
+  return { ok: true, ...(details.entryId && action === "join" ? { id: details.entryId } : {}) };
 });
 // Programme / institution is no longer kept: blank any saved before (run at startup, a no-op after the first time).
 // The column stays (it is NOT NULL in migration 036) and is always ''. Returns how many profiles were cleared.
@@ -199,4 +211,4 @@ async function eraseProgrammes() {
   return n;
 }
 
-module.exports = { list, detail, intake, update, term, allocate, queue, eraseProgrammes };
+module.exports = { list, detail, intake, update, allocate, queue, eraseProgrammes };

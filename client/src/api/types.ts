@@ -223,7 +223,8 @@ export interface RoomListItem {
 }
 
 export interface RoomStay {
-  billing_mode?: "nightly"|"semester"|null;
+  /** "semester" only on stays set up before semesters were removed (2027-01-02); nothing new uses it. */
+  billing_mode?: "nightly"|"monthly"|"semester"|null;
   billing_amount?: number|null;
   resident_id: string | null; term_id: string | null;
   id: string; room_id: string; number: string; resident: string | null; guests: number;

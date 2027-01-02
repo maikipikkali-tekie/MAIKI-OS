@@ -111,7 +111,7 @@ const untilQueued = async (page, owner, n, ms = 15000) => { const t0 = Date.now(
   await fd.click(".nav a:has-text('Rooms')"); await fd.waitForSelector("a.room.vacant:has-text('109')");
   T("the rooms board shows all five states in its legend", (await fd.locator(".legend button").count()) === 5);
   await fd.click("a.room:has-text('109')"); await fd.click("button:text-is('Book')"); await fd.waitForSelector("#arrival");
-  await fd.getByLabel("Resident or reference").fill("Demo guest");
+  await fd.getByLabel("Guest name or reference").fill("Demo guest");
   await fd.getByLabel("Departure (Nairobi time)").fill(new Date(Date.now()+3*86400000).toISOString().slice(0,16));
   await fd.click("button:has-text('Confirm booking')"); await fd.waitForSelector("a.room.booked:has-text('109')");
   T("booking makes the tile 'booked' and shows the arrival", /Tmrw/.test(await fd.locator("a.room:has-text('109')").innerText()) && /arriving Tomorrow/.test(await fd.locator("a.room:has-text('109')").getAttribute("title")));

@@ -1,4 +1,4 @@
-// Finance: a stay's account (charges, payments, refunds and its statement), how it is billed (nightly or by term),
+// Finance: a stay's account (charges, payments, refunds and its statement), how it is billed (nightly or monthly rent),
 // moving money between accounts, the day close (cash counted against the system, with the difference kept) and
 // mobile-money settings. Posting needs front office and invoice rights; closing a day needs a manager.
 import { useState } from "react";
@@ -17,8 +17,6 @@ type Stay = {
   status: string;
   billing_mode: string | null;
   billing_amount: number;
-  term: string | null;
-  term_id: string | null;
   rate_kes: number | null;
 };
 type Invoice = { id: string; description: string; status: string; amount: number; received: number; category: string };
@@ -72,8 +70,8 @@ function Billing({ account, save }: { account: Account; save: (data: object) => 
   const [fee, setFee] = useState("");
   const [confirm, setConfirm] = useState(false);
   const enabled = !!s.billing_mode;
-  const amount = mode === "semester" ? Number(fee) : Number(s.rate_kes);
-  const count = mode === "semester" ? 1 : nights;
+  const amount = mode === "monthly" ? Number(fee) : Number(s.rate_kes);
+  const count = mode === "monthly" ? 1 : nights;
   if (s.status !== "in_house") return null;
   if (!enabled && invoices.some((i) => i.category === "room_charge" && i.status !== "void"))
     return <p>Accommodation already invoiced. Automatic billing is unavailable for this stay.</p>;
@@ -98,13 +96,13 @@ function Billing({ account, save }: { account: Account; save: (data: object) => 
               }}
             >
               <option value="nightly">Nightly · booked rate</option>
-              {s.term_id && <option value="semester">Semester · {s.term}</option>}
+              <option value="monthly">Monthly rent · long stays</option>
             </select>
           </label>
-          {mode === "semester" ? (
+          {mode === "monthly" ? (
             <>
               <label>
-                Semester fee in KES
+                Monthly rent in KES
                 <input
                   className={field}
                   value={fee}
@@ -116,7 +114,7 @@ function Billing({ account, save }: { account: Account; save: (data: object) => 
                   }}
                 />
               </label>
-              <p>The full fee posts now and again on each continuous semester renewal.</p>
+              <p>The first month posts now. Each following month posts on the check-in day of the month, until the scheduled departure.</p>
             </>
           ) : (
             <p>
@@ -134,7 +132,7 @@ function Billing({ account, save }: { account: Account; save: (data: object) => 
       <AsyncButton
         disabled={!confirm || (!enabled && (!count || !Number.isInteger(amount) || amount <= 0))}
         onClick={async () => {
-          if (await save({ kind: "plan", mode: enabled ? "manual" : mode, amount, nights, termId: s.term_id })) setConfirm(false);
+          if (await save({ kind: "plan", mode: enabled ? "manual" : mode, amount, nights })) setConfirm(false);
         }}
       >
         {enabled ? "Stop automatic billing" : "Activate and post"}
@@ -268,7 +266,7 @@ function Statement({ id, url, refresh }: { id: string; url: string; refresh: () 
       </div>
       {can("payments.invoice") && (
         <>
-          {manager(me.role) && <Billing key={[a.stay.billing_mode, a.nights, a.stay.term_id].join("/")} account={a} save={save} />}
+          {manager(me.role) && <Billing key={[a.stay.billing_mode, a.nights].join("/")} account={a} save={save} />}
           <Movement account={a} save={save} />
         </>
       )}
@@ -548,7 +546,7 @@ export function Finance({ refresh }: { refresh: () => void }) {
             <input
               aria-label="Find stay account"
               className={field}
-              placeholder="Room, resident or stay ID"
+              placeholder="Room, guest or stay ID"
               maxLength={100}
               value={q}
               onChange={(e) => {

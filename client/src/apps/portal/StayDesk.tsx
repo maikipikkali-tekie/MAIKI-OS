@@ -74,7 +74,7 @@ export function StayDesk({ board, refresh }: { board: RoomBoard; refresh: () => 
   return (
     <Card className="mb-4 p-4">
       <div className="flex flex-wrap gap-1.5">
-        {["Board", "Residents", ...(can("payments.view") ? ["Finance"] : []), "Calendar", ...Object.keys(filter)].map((k) => (
+        {["Board", "Guests", ...(can("payments.view") ? ["Finance"] : []), "Calendar", ...Object.keys(filter)].map((k) => (
           <Button key={k} size="sm" variant={tab === k ? "primary" : "ghost"} aria-pressed={tab === k} onClick={() => setTab(k)}>
             {k}
             {filter[k] && <span className="ml-1 tabular-nums">{rows.filter(filter[k]).length}</span>}
@@ -120,15 +120,15 @@ export function StayDesk({ board, refresh }: { board: RoomBoard; refresh: () => 
           </div>
         </details>
       )}
-      {tab === "Residents" && <Residents board={board} refresh={refresh} />}
+      {tab === "Guests" && <Residents board={board} refresh={refresh} />}
       {tab === "Finance" && can("payments.view") && <Finance refresh={refresh} />}
-      {tab !== "Board" && tab !== "Residents" && tab !== "Finance" && (
+      {tab !== "Board" && tab !== "Guests" && tab !== "Finance" && (
         <div className="mt-3 space-y-3">
           <div className="flex flex-wrap gap-2">
             <input
               className={field + " max-w-xs"}
-              aria-label="Find a room or resident"
-              placeholder="Room, resident or reference"
+              aria-label="Find a room or guest"
+              placeholder="Room, guest or reference"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
@@ -241,7 +241,7 @@ const titles: Record<Task, string> = {
   check_in: "Confirm check-in",
   check_out: "Confirm checkout",
   cancel_booking: "Cancel booking",
-  transfer: "Transfer resident",
+  transfer: "Transfer guest",
   extend: "Save departure",
   wait: "Add to waiting list",
   no_show: "Mark no-show",
@@ -364,7 +364,7 @@ export function StayActions({
               <>
                 <p className="w-full text-xs text-mute">
                   {s.departure_at
-                    ? "At departure, automatic checkout ends guest access and sends the room for cleaning. Extend before this time if the resident is staying longer. Unpaid invoices pause checkout."
+                    ? "At departure, automatic checkout ends guest access and sends the room for cleaning. Extend before this time if the guest is staying longer. Unpaid invoices pause checkout."
                     : "Set a departure time for automatic checkout."}
                 </p>
                 <Button size="sm" onClick={() => open("check_out", s)}>
@@ -443,7 +443,7 @@ export function StayActions({
               {create && (
                 <>
                   <label className="block">
-                    Resident or reference
+                    Guest name or reference
                     <input className={field} value={resident} maxLength={100} onChange={(e) => setResident(e.target.value)} />
                   </label>
                   <label className="block">

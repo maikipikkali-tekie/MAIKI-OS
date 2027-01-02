@@ -139,7 +139,7 @@ async function journey(name, fn) {
     const fd = (await as("u_frontdesk")).page;
     await openRoom(fd, room);
     await fd.click("button:text-is('Check in')");
-    await fd.getByLabel("Resident or reference").fill("E2E walk-in guest");
+    await fd.getByLabel("Guest name or reference").fill("E2E walk-in guest");
     await fd.getByLabel("Departure (Nairobi time)").fill(new Date(Date.now() + 2 * 86400000 + 3 * 3600000).toISOString().slice(0, 16));
     await fd.click("button:has-text('Confirm check-in')");
     await until(async () => (await api("GET", `${K}/rooms/${room}`, null, mgrTok)).j.room.state === "occupied");

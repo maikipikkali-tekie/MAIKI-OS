@@ -254,7 +254,6 @@ const routes = [
   route("POST", "/v1/properties/:propertyId/residents/waitlist", require("./routes/residents").queue),
   route("POST", "/v1/properties/:propertyId/residents/allocate", require("./routes/residents").allocate),
   route("POST", "/v1/properties/:propertyId/residents/:residentId", require("./routes/residents").update),
-  route("POST", "/v1/properties/:propertyId/terms", require("./routes/residents").term),
   route("GET", "/v1/properties/:propertyId/rooms", hospitality.listRooms),
   route("GET", "/v1/properties/:propertyId/overview", require("./routes/overview").overview),
   route("GET", "/v1/properties/:propertyId/room-hardware", require("./routes/roomHardware").list),

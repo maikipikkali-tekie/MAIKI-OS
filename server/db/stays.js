@@ -28,11 +28,11 @@ function available(rows, from, until, except) {
 }
 // Serialise bookings for the same person even when the units differ.
 async function checkResident(room, rid, start, end, except, checkingIn=false) {
-  if (typeof rid!=="string" || !rid) invalid("Select a resident");
+  if (typeof rid!=="string" || !rid) invalid("Select a guest");
   const resident=await db.get("SELECT id,name FROM residents WHERE property_id=? AND id=?"+(db.driver==="postgres"?" FOR UPDATE":""),[room.property_id,rid]);
-  if (!resident) invalid("Resident unavailable at this property");
+  if (!resident) invalid("Guest unavailable at this property");
   const others=await db.all("SELECT * FROM room_stays WHERE property_id=? AND resident_id=? AND status IN ('confirmed','waiting','in_house')",[room.property_id,rid]);
-  if (checkingIn && others.some(s=>live(s)&&s.id!==except)) conflict("This resident is already checked in");
+  if (checkingIn && others.some(s=>live(s)&&s.id!==except)) conflict("This guest is already checked in");
   available(others,start,end,except);
   return resident;
 }
@@ -55,7 +55,8 @@ async function sync(roomId) {
 async function revoke(roomId, now) {
   await db.run("UPDATE room_access_codes SET revoked_at = ? WHERE room_id = ? AND revoked_at IS NULL", [now,roomId]);
 }
-const actions = ["book","check_in","check_out","cancel_booking","wait","no_show","extend","transfer","link_resident","renew"];
+// No semesters (removed 2027-01-02): a long stay is booked with its own dates and lengthened with "extend".
+const actions = ["book","check_in","check_out","cancel_booking","wait","no_show","extend","transfer","link_resident"];
 // opts.pos: what Maiki POS says is owed on the room bill (lib/poslink.js balance), asked before check-out. Never from the request body.
 async function change(room, actor, body, now, opts = {}) {
   const { action, stayId } = body;
@@ -64,9 +65,7 @@ async function change(room, actor, body, now, opts = {}) {
   const next = rows.find(planned);
   const selected = stayId ? rows.find(s => s.id === stayId) : (["extend","transfer","check_out"].includes(action) ? current : next);
   if (stayId && !selected) conflict("The stay changed. Refresh the room.");
-  const term = body.termId ? await db.get("SELECT * FROM academic_terms WHERE property_id=? AND id=?",[room.property_id,body.termId]) : null;
-  if (body.termId && (!term || !["book","renew"].includes(action) || term.ends_at<=now)) invalid("Select a current or future semester at this property");
-  const end = term ? term.ends_at : body.departureAt == null ? null : date(body.departureAt);
+  const end = body.departureAt == null || body.departureAt === "" ? null : date(body.departureAt);
   let ref = selected?.id;
   let destination, deferred;
   if (action==="link_resident") {
@@ -74,12 +73,11 @@ async function change(room, actor, body, now, opts = {}) {
     const person=await checkResident(room,body.residentId,selected.checked_in_at||selected.arrival_at,selected.departure_at,ref,live(selected));
     await db.run("UPDATE room_stays SET resident_id=?,resident=? WHERE id=?",[person.id,pii.seal(person.name),ref]);
   } else if (action === "book") {
-    if (term && !body.residentId) invalid("Select a resident for this semester");
-    const start = term ? (term.starts_at>now ? term.starts_at : now) : date(body.arrivalAt);
+    const start = date(body.arrivalAt);
     if (Date.parse(start) < Date.now() - 60000 || Date.parse(start) > Date.now() + 366 * 86400000) invalid("Choose an arrival within the next year");
     if (room.status === "occupied" && !current) conflict("Reconcile this room first");
     available(rows,start,end);
-    ref = await insert(room,actor,body,"confirmed",start,end,now,term?.id);
+    ref = await insert(room,actor,body,"confirmed",start,end,now);
   } else if (action === "check_in") {
     if (current) conflict("Already checked in");
     if (body.walkIn || !selected) {
@@ -100,19 +98,7 @@ async function change(room, actor, body, now, opts = {}) {
     await db.run("UPDATE room_stays SET status=?, waiting_at=? WHERE id=?", [action === "wait" ? "waiting" : action === "no_show" ? "no_show" : "cancelled",action === "wait" ? now : null,ref]);
   } else {
     if (!current || current !== selected) conflict("Select the current stay");
-    if (action === "renew") {
-      if (!term || !stayId || !current.resident_id || current.resident_id!==body.residentId) invalid("Choose a linked stay and semester");
-      if (!current.departure_at || current.departure_at<=now || term.starts_at>current.departure_at || end<=current.departure_at)
-        conflict("Renewals must continue an active stay without a gap and extend its departure. Book a separate stay for a later semester.");
-      available(rows,now,end,ref);
-      await checkResident(room,current.resident_id,now,end,ref,true);
-      if(current.billing_mode==="semester") {
-        if (!require("../lib/permissions").can(actor,"payments.invoice")) throw new HttpError(403,"forbidden","Renewing this stay requires invoicing permission");
-        if (body.confirmFee!==Number(current.billing_amount)) conflict("Review the semester fee before renewing");
-        await require("./finance").charge(current,"term/"+term.id,"Semester · "+term.name);
-      }
-      await db.run("UPDATE room_stays SET departure_at=?,term_id=? WHERE id=?",[end,term.id,ref]);
-    } else if (action === "extend") {
+    if (action === "extend") {
       if (!end) invalid("Choose a departure time");
       available(rows,now,end,ref);
       if (current.resident_id) await checkResident(room,current.resident_id,now,end,ref,true);
@@ -131,6 +117,8 @@ async function change(room, actor, body, now, opts = {}) {
     } else {
       if(current.billing_mode==="nightly" && require("./finance").nights(current).count)
         conflict("Nightly charges pending. Refresh after the next billing run.");
+      if(current.billing_mode==="monthly" && (await require("./finance").monthsDue(current)).length)
+        conflict("Monthly rent pending. Refresh after the next billing run.");
       const balance = await db.get("SELECT SUM(amount-received) AS due FROM invoices WHERE property_id=? AND stay_id=? AND status IN ('pending','failed')",[room.property_id,ref]);
       if (Number(balance.due)>0) {
         if (!["admin","manager"].includes(actor.role)) conflict("Outstanding invoices require a manager to approve departure");
@@ -149,12 +137,17 @@ async function change(room, actor, body, now, opts = {}) {
       await db.run("UPDATE room_stays SET status='departed', checked_out_at=? WHERE id=?", [now,ref]);
     }
   }
-  if(term && body.residentId && ["book","renew"].includes(action)){
-    await db.run("DELETE FROM allocation_queue WHERE property_id=? AND resident_id=? AND term_id=?",[room.property_id,body.residentId,term.id]);
+  // booking a guest closes their waiting-list entries for dates this stay covers
+  let waitlistClosed = 0;
+  if (action==="book" && body.residentId) {
+    const stay = await db.get("SELECT arrival_at,departure_at FROM room_stays WHERE id=?",[ref]);
+    const r = await db.run("DELETE FROM stay_waitlist WHERE property_id=? AND resident_id=? AND arrival_at<? AND (departure_at IS NULL OR departure_at>?)",
+      [room.property_id,body.residentId,stay.departure_at?new Date(stay.departure_at).toISOString():"9999-12-31T00:00:00.000Z",new Date(stay.arrival_at).toISOString()]);
+    waitlistClosed = Number(r.changes||0);
   }
   await sync(room.id);
-  return { stayId: ref, deferred, destination: destination?.number, termId:term?.id,
-    residentId:["book","link_resident","renew"].includes(action)?body.residentId:undefined,
-    previousTerm:action==="renew"?current.term_id:undefined, previousDeparture:action==="renew"?current.departure_at:undefined };
+  return { stayId: ref, deferred, destination: destination?.number,
+    residentId:["book","link_resident"].includes(action)?body.residentId:undefined,
+    ...(waitlistClosed ? { waitlistClosed } : {}) };
 }
 module.exports = { actions, change, active, lock, sync, list, date, checkResident };

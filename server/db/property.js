@@ -148,7 +148,6 @@ async function roomBoard(propertyId) {
 /** What each action needs and does. `from` lists stored statuses (a booked room is stored as vacant). */
 const ROOM_ACTIONS = {
   link_resident: { from:null, to:null, perm:"rooms.front_office", label:"link a resident to" },
-  renew: { from:["occupied"], to:null, perm:"rooms.front_office", label:"renew" },
   assign_cleaner:    { from:["cleaning"], to:null, perm:"maintenance.assign", label:"assign" },
   check_inventory:   { from:["cleaning"], to:null, perm:"rooms.mark_clean", label:"record inventory for" },
   book:              { from: ["vacant", "cleaning", "occupied"],     to: null,          perm: "rooms.front_office", label: "book" },
@@ -177,7 +176,10 @@ const STATE_WORDS = { occupied: "occupied", booked: "booked", vacant: "empty", c
  * do it, or a move that does not fit the room's current state. Every change is audited.
  */
 // A preview exercises the same locks, validation and booking logic as a commit.
-async function allocateBatch(propertyId,actor,termId,rows,commit) {
+// Group booking: one reservation per guest and room or bed, all for the same dates (departure may be open).
+// A preview runs every booking and rolls them back; one failure stops the whole group.
+async function allocateBatch(propertyId,actor,dates,rows,commit) {
+  const { arrivalAt, departureAt } = dates;
   const preview=new Error("Rollback allocation preview");
   const review=[];
   try {
@@ -185,13 +187,13 @@ async function allocateBatch(propertyId,actor,termId,rows,commit) {
       const changes=[];
       for(const {reference,number} of rows.sort((a,b)=>a.number.localeCompare(b.number))){
         const person=await db.get("SELECT id,name FROM residents WHERE reference=? AND property_id=?",[reference,propertyId]);
-        if(!person)throw new HttpError(400,"invalid_request","Unknown resident "+reference);
-        const result=await changeRoom({propertyId,actor,number,action:"book",body:{termId,residentId:person.id}});
+        if(!person)throw new HttpError(400,"invalid_request","Unknown guest "+reference);
+        const result=await changeRoom({propertyId,actor,number,action:"book",body:{arrivalAt,departureAt,residentId:person.id}});
         review.push({reference,number,name:require("../lib/pii").open(person.name)});
         changes.push(result.audit);
       }
       if(!commit)throw preview;
-      await repo.audit(actor.sub,"room.allocate_batch",{propertyId,termId,changes});
+      await repo.audit(actor.sub,"room.allocate_batch",{propertyId,arrivalAt,departureAt:departureAt||null,changes});
     });
   }catch(err){
     if(err!==preview)throw err;

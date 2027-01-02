@@ -36,8 +36,8 @@ const balance = (entries, positive, negative) =>
 async function account(pid, stayId) {
   const stay = require("../lib/pii").openStay(
     await db.get(
-      `SELECT s.*,r.number,t.name AS term FROM room_stays s JOIN rooms r ON r.id=s.room_id
-    LEFT JOIN academic_terms t ON t.id=s.term_id WHERE s.id=? AND s.property_id=? AND s.status IN ('in_house','departed')`,
+      `SELECT s.*,r.number FROM room_stays s JOIN rooms r ON r.id=s.room_id
+    WHERE s.id=? AND s.property_id=? AND s.status IN ('in_house','departed')`,
       [stayId, pid],
     ),
   );
@@ -75,22 +75,22 @@ async function configure(pid, auth, body, a) {
   if (body.mode === "manual") {
     if (!stay.billing_mode) f.conflict("Already on manual billing");
     if (stay.billing_mode === "nightly" && nights) f.conflict("Wait for pending nightly charges");
+    if (stay.billing_mode === "monthly" && (await f.monthsDue(stay)).length) f.conflict("Wait for pending monthly rent");
     await db.run("UPDATE room_stays SET billing_mode=NULL WHERE id=?", [stay.id]);
     return { mode: "manual" };
   }
   if (stay.billing_mode || invoices.some((i) => i.category === "room_charge" && i.status !== "void"))
     f.conflict("Accommodation already invoiced. Keep this stay on its existing plan.");
-  const mode = V.oneOf(body.mode, ["nightly", "semester"], { field: "mode" });
-  if (mode === "semester" && (!stay.term_id || body.termId !== stay.term_id)) f.conflict("Select a current linked semester");
+  // nightly at the booked rate, or monthly rent (a long stay: the first month posts now, then one a month)
+  const mode = V.oneOf(body.mode, ["nightly", "monthly"], { field: "mode" });
   if (mode === "nightly" && (!nights || body.nights !== nights || Number(stay.rate_kes) !== body.amount))
     f.conflict("Review the updated night count and booked rate");
   const amount = f.money(body.amount);
   if (!Number.isSafeInteger(amount) || amount > 2147483647) f.invalid("Use a whole KES rate up to 2147483647");
   await db.run("UPDATE room_stays SET billing_mode=?,billing_amount=?,billing_by=? WHERE id=?", [mode, amount, auth.sub, stay.id]);
   const enabled = { ...stay, billing_amount: amount, billing_by: auth.sub };
-  if (mode === "nightly") await f.bill(enabled);
-  else await f.charge(enabled, "term/" + stay.term_id, "Semester · " + stay.term);
-  return { mode, amount, count: mode === "nightly" ? nights : 1 };
+  const count = mode === "nightly" ? await f.bill(enabled) : await f.billMonths(enabled);
+  return { mode, amount, count };
 }
 const write = endpoint(async (pid, auth, body) => {
   if (!can(auth, "rooms.front_office") || !can(auth, "payments.invoice")) forbidden();

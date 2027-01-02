@@ -26,7 +26,6 @@ export type AccommodationData = {
   arrivals: number;
   departures: number;
   workers: { name: string; cleans: number; services: number }[];
-  terms: { name: string; arrivals: number; departures: number }[];
   money: null | {
     charges: number;
     perBed: number | null;
@@ -127,7 +126,6 @@ export function AccommodationReport({ data: d, property }: { data: Accommodation
     ];
   });
   const teams: Cell[][] = d.workers.map((w) => [w.name, w.cleans, w.services]);
-  const terms: Cell[][] = d.terms.map((t) => [t.name, t.arrivals, t.departures]);
   const costs: Cell[][] = m?.repairs.map((r) => [r.number, Number(r.jobs), Number(r.amount)]) ?? [];
   const range = d.daily[0].date + " to " + d.daily[d.daily.length - 1].date;
   const sheets: Record<string, Cell[][]> = {
@@ -142,7 +140,6 @@ export function AccommodationReport({ data: d, property }: { data: Accommodation
     ],
     Occupancy: [head, ...rows],
     Housekeeping: [["Employee", "Cleans submitted or completed", "Daily services"], ...teams],
-    Semesters: [["Latest linked semester", "Arrivals", "Departures"], ...terms],
   };
   if (m) {
     sheets.Summary.push(
@@ -195,7 +192,6 @@ export function AccommodationReport({ data: d, property }: { data: Accommodation
           <SimpleTable head={head} rows={rows.map((r) => r.map((v) => v ?? "—"))} />
         </div>
         {teams.length > 0 && <SimpleTable head={["Housekeeper", "Cleans submitted or completed", "Daily services"]} rows={teams} />}
-        {terms.length > 0 && <SimpleTable head={["Latest linked semester", "Arrivals", "Departures"]} rows={terms} />}
         {m &&
           (costs.length ? (
             <SimpleTable head={["Maintenance unit", "Costed jobs", "Recorded KES"]} rows={costs} />

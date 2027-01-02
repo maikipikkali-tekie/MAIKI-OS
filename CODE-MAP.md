@@ -100,7 +100,7 @@ is caught by **Security › Verify integrity**.
 
 ## Every file
 
-Made by `node scripts/codemap.js` from the note at the top of each file (503 files). Migrations are numbered and run in order; each has a SQLite and a PostgreSQL twin.
+Made by `node scripts/codemap.js` from the note at the top of each file (505 files). Migrations are numbered and run in order; each has a SQLite and a PostgreSQL twin.
 
 ### .claude/skills
 
@@ -175,7 +175,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (503 fil
 | [DeskRequests.tsx](client/src/apps/portal/DeskRequests.tsx) | Front office's list of guests' requests (longer stay, room change, visitor pass), to accept or decline. |
 | [EnergyPage.tsx](client/src/apps/portal/EnergyPage.tsx) | Maiki Energy: where the property's power comes from right now (a live power-flow picture), what it costs and saves, how green it is, what the property uses (loads, rooms), the equipment and its health |
 | [FacilitiesPage.tsx](client/src/apps/portal/FacilitiesPage.tsx) | Facilities: opening hours, capacity, prices and live status (open now follows Nairobi time) of the pool, gym, restaurant and the rest. |
-| [Finance.tsx](client/src/apps/portal/Finance.tsx) | Finance: a stay's account (charges, payments, refunds and its statement), how it is billed (nightly or by term), moving money between accounts, the day close (cash counted against the system, with the |
+| [Finance.tsx](client/src/apps/portal/Finance.tsx) | Finance: a stay's account (charges, payments, refunds and its statement), how it is billed (nightly or monthly rent), moving money between accounts, the day close (cash counted against the system, wit |
 | [IntegrationsPage.tsx](client/src/apps/portal/IntegrationsPage.tsx) | Integrations: other apps connected to this property, both ways. |
 | [MediaPage.tsx](client/src/apps/portal/MediaPage.tsx) | Maiki Media: the property's own TV. What is on air on each channel, the programme guide, the channels and their playlists, the library (the media folder on the property's server, plus uploads), advert |
 | [NetworkPage.tsx](client/src/apps/portal/NetworkPage.tsx) | Maiki Connect: the property's network. Switches, router and access points with their ports, every device on the network with its VLAN and traffic, the VLANs, and the internet links with failover. |
@@ -188,7 +188,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (503 fil
 | [RaisePage.tsx](client/src/apps/portal/RaisePage.tsx) | Raise a ticket: staff report a problem in a room or facility; |
 | [ReportEnergy.tsx](client/src/apps/portal/ReportEnergy.tsx) | Reports › Energy: everything the property's power system did in the period. |
 | [ReportsPage.tsx](client/src/apps/portal/ReportsPage.tsx) | Reports: how the property is doing over a date range. |
-| [Residents.tsx](client/src/apps/portal/Residents.tsx) | Residents: people on longer stays (tenants, staff housing, long-stay guests). |
+| [Residents.tsx](client/src/apps/portal/Residents.tsx) | Guests (Rooms → Guests): the property's guest book, for long stays, tenants and staff housing as much as a night. |
 | [RoomHardware.tsx](client/src/apps/portal/RoomHardware.tsx) | Room hardware: what in-room devices report (locks, meters, sensors) and the key-card jobs left by check-ins and check-outs. |
 | [RoomPanel.tsx](client/src/apps/portal/RoomPanel.tsx) | The selected room: what state it is in, what you can do next (one tap), and what is in it. |
 | [RoomsPage.tsx](client/src/apps/portal/RoomsPage.tsx) | Rooms board: see every room's state at a glance, filter, and act on a room in one tap. |
@@ -428,6 +428,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (503 fil
 | [061_media_watch.{sqlite,postgres}.sql](server/db/migrations/061_media_watch.sqlite.sql) | Films and series to watch on a phone or laptop ("Movies & series"): |
 | [062_guest_cast.{sqlite,postgres}.sql](server/db/migrations/062_guest_cast.sqlite.sql) | Guests cast their own apps (Netflix, YouTube, Showmax, Prime...) from their phone to the room TV. |
 | [063_guest_films.{sqlite,postgres}.sql](server/db/migrations/063_guest_films.sqlite.sql) | One switch per property: "Guests can see films and series". |
+| [064_stay_waitlist.{sqlite,postgres}.sql](server/db/migrations/064_stay_waitlist.sqlite.sql) | Semesters are gone from the Rooms platform (2027-01-02): |
 | [pgmini.js](server/db/pgmini.js) | Minimal PostgreSQL wire-protocol client (protocol v3) so the Postgres path can be exercised with ZERO npm dependencies. |
 | [property.js](server/db/property.js) | Rooms and facilities: what a room is (type, size, beds, amenities), what is installed in it (TV, Wi-Fi access point, smart lock and their health), and what the property offers (restaurant, pool, gym,  |
 | [readiness.js](server/db/readiness.js) | How ready each property's rooms are right now (units, occupied, blocked, cleaning nobody has taken, and rooms not ready for a guest arriving within 2 hours), in one query for all properties or one. |
@@ -538,7 +539,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (503 fil
 | [property.js](server/routes/property.js) | Rooms and facilities for people: staff see everything about their property; |
 | [reports.js](server/routes/reports.js) | Reports: how the property is doing over a date range. |
 | [requests.js](server/routes/requests.js) | Guest housekeeping requests, the staff side: |
-| [residents.js](server/routes/residents.js) | Residents on longer stays (students, tenants, staff housing): |
+| [residents.js](server/routes/residents.js) | Guests on the property's books (long-stay guests, tenants, staff housing): |
 | [roomHardware.js](server/routes/roomHardware.js) | Room hardware: what the in-room devices report (locks, meters, sensors, through the read-only installer gateway, lib/roomGateway.js) and the key jobs left by check-ins and check-outs (cut or cancel a  |
 | [schedules.js](server/routes/schedules.js) | Routine maintenance: jobs that come round on their own. |
 | [security.js](server/routes/security.js) | Threats & response (admin only, through the audit.view permission which only admins hold). |
@@ -613,7 +614,7 @@ Made by `node scripts/codemap.js` from the note at the top of each file (503 fil
 | [test_network2.js](server/test/test_network2.js) | The network platform: equipment, ports, VLANs, devices on the network and traffic, read by the on-site collector (deploy/network-collector) from real SNMP agents (test/snmp_standin.js) and sent signed |
 | [test_network3.js](server/test/test_network3.js) | The network collector across brands: stand-in SNMP agents (test/snmp_standin.js) that behave the way Cisco IOS, older TP-Link switches, Ubiquiti UniFi and Huawei do where they differ from the standard |
 | [test_network4.js](server/test/test_network4.js) | MikroTik, equipment health and the live map. |
-| [test_nightly.js](server/test/test_nightly.js) | Catch up missed nights and race two scheduler passes on isolated data. |
+| [test_nightly.js](server/test/test_nightly.js) | Catch up missed nights and race two scheduler passes on isolated data; |
 | [test_notify.js](server/test/test_notify.js) | Alert tests: SMS + WhatsApp outbox against mock providers (no real network, no real SMS). |
 | [test_nova.js](server/test/test_nova.js) | Run directly with Node. A local fixture stands in for the installer's feed, and scripts/nova-sim.js plays the faults a real NOVA installation shows (offline, slow, stale, wrong site, bad values, mains |
 | [test_overview.js](server/test/test_overview.js) | Checks the support overview numbers: tickets per team, open and overdue counts, before and after new tickets. |

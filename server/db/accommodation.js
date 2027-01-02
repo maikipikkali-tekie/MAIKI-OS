@@ -105,12 +105,10 @@ async function report(pid, range, finance) {
   }
   const byDay = new Map(daily.map((d) => [d.date, d]));
   const stays = await db.all(
-    `SELECT s.checked_in_at,s.checked_out_at,t.name AS term FROM room_stays s
-    LEFT JOIN academic_terms t ON t.id=s.term_id WHERE s.property_id=? AND
+    `SELECT s.checked_in_at,s.checked_out_at FROM room_stays s WHERE s.property_id=? AND
     ((s.checked_in_at>=? AND s.checked_in_at<?) OR (s.checked_out_at>=? AND s.checked_out_at<?))`,
     [pid, start, end, start, end],
   );
-  const terms = new Map();
   let duration = 0,
     completed = 0;
   for (const stay of stays) {
@@ -125,12 +123,6 @@ async function report(pid, range, finance) {
         duration += (Date.parse(date(b)) - Date.parse(date(a))) / DAY;
         completed++;
       }
-    }
-    if (stay.term) {
-      const item = terms.get(stay.term) || { name: stay.term, arrivals: 0, departures: 0 };
-      if (arrival) item.arrivals++;
-      if (departure) item.departures++;
-      terms.set(stay.term, item);
     }
   }
   let money = null;
@@ -186,7 +178,6 @@ async function report(pid, range, finance) {
       turns.length,
     ),
     workers: [...workers.values()],
-    terms: [...terms.values()],
     money,
   };
 }

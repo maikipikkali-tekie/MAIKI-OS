@@ -28,12 +28,12 @@ them and the API from one port, under a strict content-security policy.
 | `npm run build` | type-check, then build the web apps into `client/dist` |
 | `npm run typecheck -w client` | type-check the web apps only |
 | `npm start` | build, then run the server like production on http://localhost:4000 |
-| `npm test` | 2668 API checks in 52 suites (SQLite) |
+| `npm test` | 2680 API checks in 52 suites (SQLite) |
 | `npm run test:readiness -w server` | schema parity between the two databases, the security gates (settings preflight, live HTTPS and header check), backup health and the backup scripts, PostgreSQL rehearsal, restore and load checks, and the load-test tooling (see `docs/phase-15.md`) |
 | `npm run loadtest -w server -- --base <url>` | the pilot's peak against a running server: 300 live connections, 40 requests a second, with seven PASS/FAIL targets (see `docs/phase-15.md`) |
 | `node server/scripts/nova-sim.js` | a stand-in TBB NOVA feed with 20 faults, for rehearsing Energy before the real feed (see `docs/commissioning.md`) |
 | `npm run test:pg` | the same on PostgreSQL (see `server/README.md`) |
-| `npm run browsers` then `npm run test:ui` | install Chromium once, then 325 browser checks against the built apps |
+| `npm run browsers` then `npm run test:ui` | install Chromium once, then 328 browser checks against the built apps |
 | `npm run test:design` | 112 design checks on phone, laptop and 1080p TV sizes: colour contrast in both themes, sentence-case labels, no card inside a card, the display face on big figures, the guest app's tab bar, choice sheet and M-PESA steps, server thumbnails, Movies & series, the technician app's 48 px controls, bottom action bar, note and fixed sheets and offline marks, toasts above the bottom bars, the TV's 24 px text, remote focus ring and title-safe margin, the TV's "Your apps" page and the guest's "Watch your own apps" card, no sideways scrolling from 360 to 1920 px, 44 px touch targets, focus rings, calm motion, nothing cut off, errors on the field they belong to |
 | `npm run test:e2e` | 70 checks over 7 end-to-end journeys, several people each in their own browser (guest report to rating, checkout with a balance, strict turnover, property isolation, permissions, authenticator, recovery and emailed codes, password guessing) |
 | `npm run deps:latest` | bump every dependency to its newest release and reinstall |

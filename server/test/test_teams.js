@@ -35,6 +35,15 @@ const W_ID = "prop_watervibe_hotel", W = `/v1/properties/${W_ID}`, WT = "team_si
   T("central teams offer only technicians who are not in yet", l1.eligible.length > 0 && l1.eligible.every((p) => p.role === "technician") && !l1.eligible.some((p) => p.userId === "u_l1_agent"));
   const site = r.j.teams.find((t) => t.id === "team_site_kilimani");
   T("an on-site team names its property and offers only its own staff", site.kind === "site" && site.propertyName === "Kilimani Residence" && site.eligible.length > 0 && site.eligible.every((p) => ["manager", "frontdesk", "housekeeping"].includes(p.role)));
+  // ---- /v1/me tells the portal who is support staff, so its menu never asks the queue and is refused
+  { const who = site.eligible[0].userId, wt = await tok(who);
+    const me = async (t) => (await call("GET", "/v1/me", null, t)).j;
+    T("someone in no support team is not support staff (and no modules are paused here)", (await me(wt)).supportStaff === false && JSON.stringify((await me(wt)).modulesOff) === "[]");
+    await call("POST", `${TM}/team_site_kilimani/members`, { userId: who }, sup);
+    T("...joining the property's on-site team makes them support staff", (await me(wt)).supportStaff === true);
+    await call("POST", `${TM}/team_site_kilimani/members/${who}/delete`, {}, sup);
+    T("...and leaving it ends that", (await me(wt)).supportStaff === false);
+    T("the super admin and a Maiki technician are support staff", (await me(sup)).supportStaff === true && (await me(await tok("u_l1_agent"))).supportStaff === true); }
   T("only admins manage teams", (await call("GET", TM, null, kMgr)).s === 403 && (await call("POST", `${TM}/team_l1/members`, { userId: "u_technician" }, kMgr)).s === 403);
 
   // ---- a second property with its own admin

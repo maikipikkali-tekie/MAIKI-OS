@@ -638,6 +638,7 @@ async function start() {
     // the demo property Kilimani Residence with its people, rooms, links, tickets, energy kit, TV channels and cameras
     await repo.seedIfEmpty();
     await repo.seedRoomsIfEmpty("prop_kilimani");
+    await repo.fillDemoStays("prop_kilimani"); // a demo database made before the seed stays had guests and dates
     await propertyDb.seedPropertyDetailsIfEmpty("prop_kilimani");
     await supportDb.seedSupportIfEmpty();
     if (modules.on("energy")) await energy.seedEnergyIfEmpty("prop_kilimani"); // Maiki Energy demo: solar, battery, inverters, generator, mains

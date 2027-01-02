@@ -401,6 +401,21 @@ const filesUnder = (dir) => { const out = []; const walk = (d) => { let e = []; 
   T("...audited", (await audit("media.store_full")).length === 1);
   T("tests are audited", (await audit("media.store_tested")).length >= 2);
 
+  // ---- kept-open connections to the box (lib/mediastore.js): many calls share one, and one the box has just closed
+  // is sent again on a new connection. In a child process, against a small server that counts its connections.
+  { const code = `const http=require("http"),ms=require("./lib/mediastore");let conns=0,cut=false;
+      const s=http.createServer((q,r)=>{ if(q.socket.served&&!cut&&process.env.CUT==="1"){cut=true;q.socket.destroy();return;} q.socket.served=true; r.setHeader("content-type","application/json"); r.end('{"ok":true}'); });
+      s.keepAliveTimeout=5000; s.on("connection",()=>conns++);
+      s.listen(0,"127.0.0.1",async()=>{ const port=s.address().port, t={url:new URL("http://127.0.0.1:"+port),address:"127.0.0.1",port,secret:"x"}; let ok=0;
+        for(let i=0;i<20;i++){ const r=await ms.call(t,"GET","/health",{signed:false}); if(r.status===200&&r.body.ok) ok++; }
+        console.log("@@"+JSON.stringify({ok,conns,cut})); process.exit(0); });`;
+    const run = (cut) => { const o = spawnSync(process.execPath, ["--no-warnings", "-e", code], { cwd: ROOT, env: { ...ENV, CUT: cut }, encoding: "utf8", timeout: 20000 });
+      const l = (o.stdout || "").split("\n").find((x) => x.startsWith("@@")); return l ? JSON.parse(l.slice(2)) : { error: (o.stderr || "").slice(0, 200) }; };
+    let k = run("0");
+    T("20 calls to the media server share one kept-open connection", k.ok === 20 && k.conns === 1, JSON.stringify(k));
+    k = run("1");
+    T("a kept-open connection the box had just closed is retried once on a new one, and nothing fails", k.ok === 20 && k.cut === true && k.conns === 2, JSON.stringify(k)); }
+
   console.log(`\n${pass} passed, ${fail} failed`);
   srv.kill(); store.kill(); full.kill();
   await sleep(300);

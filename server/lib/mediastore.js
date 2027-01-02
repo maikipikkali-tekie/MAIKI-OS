@@ -70,11 +70,35 @@ function shape(r) {
 }
 
 // ------------------------------------------------------------------ calls
+// Connections to the box are kept open and reused: a film plays as many Range requests, and a new connection each
+// time cost ~2.5 ms (p95 ~6 ms) on the property network against ~1 ms kept open. The store closes an idle connection
+// after 5 s (media-store.js keepAliveTimeout), so ours are dropped after 4 s, before it does.
+const IDLE_MS = 4000;
+const agents = new Map();
+function agentFor(t) {
+  const key = `${t.url.protocol}//${t.address}:${t.port}`;
+  let a = agents.get(key);
+  if (!a) {
+    const opts = { keepAlive: true, keepAliveMsecs: 1000, maxSockets: 32, maxFreeSockets: 8, timeout: IDLE_MS, scheduling: "lifo" };
+    a = t.url.protocol === "https:" ? new https.Agent({ ...opts, rejectUnauthorized: false }) : new http.Agent(opts);
+    agents.set(key, a);
+  }
+  return a;
+}
 /**
  * One signed call. Resolves { status, headers, body } (JSON parsed when it is JSON), or { status, headers, stream }
  * when stream is true and the answer is 200/206. Throws code media_server_unreachable when it cannot be reached.
+ * A GET or HEAD on a kept-open connection that the box had just closed is sent once more on a new one (signed again,
+ * so the store does not take it for a repeat).
  */
-function call(t, method, pathq, { json, raw, timeout = 15000, max = 8 * 1024 * 1024, stream = false, headers: extra = {}, signed = true } = {}) {
+async function call(t, method, pathq, opts = {}) {
+  try { return await callOnce(t, method, pathq, opts); }
+  catch (e) {
+    if (e.reusedSocket && (method === "GET" || method === "HEAD")) return callOnce(t, method, pathq, opts);
+    throw e;
+  }
+}
+function callOnce(t, method, pathq, { json, raw, timeout = 15000, max = 8 * 1024 * 1024, stream = false, headers: extra = {}, signed = true } = {}) {
   return new Promise((resolve_, reject) => {
     const body = raw || (json === undefined ? null : Buffer.from(JSON.stringify(json)));
     const lib = t.url.protocol === "https:" ? https : http;
@@ -82,7 +106,7 @@ function call(t, method, pathq, { json, raw, timeout = 15000, max = 8 * 1024 * 1
     if (signed) Object.assign(headers, sign.headers(t.secret, method, pathq, body));
     if (body) { headers["Content-Type"] = raw ? "application/octet-stream" : "application/json"; headers["Content-Length"] = body.length; }
     const req = lib.request({
-      host: t.address, port: t.port, path: pathq, method, headers, timeout,
+      host: t.address, port: t.port, path: pathq, method, headers, timeout, agent: agentFor(t),
       // the box usually has a self-made certificate; the address is pinned and private
       rejectUnauthorized: false, servername: net.isIP(t.url.hostname) ? undefined : t.url.hostname,
     }, (res) => {
@@ -99,7 +123,7 @@ function call(t, method, pathq, { json, raw, timeout = 15000, max = 8 * 1024 * 1
       res.on("error", (e) => reject(unreachable(e.message)));
     });
     req.on("timeout", () => req.destroy(unreachable("the media server did not answer in time")));
-    req.on("error", (e) => reject(e.code === "media_server_unreachable" ? e : unreachable(e.code === "ECONNREFUSED" ? "the media server refused the connection" : e.code === "EHOSTUNREACH" || e.code === "ENETUNREACH" ? "the media server cannot be reached" : e.message)));
+    req.on("error", (e) => reject(e.code === "media_server_unreachable" ? e : req.reusedSocket && ["ECONNRESET", "EPIPE"].includes(e.code) ? Object.assign(unreachable(e.message), { reusedSocket: true }) : unreachable(e.code === "ECONNREFUSED" ? "the media server refused the connection" : e.code === "EHOSTUNREACH" || e.code === "ENETUNREACH" ? "the media server cannot be reached" : e.message)));
     req.end(body || undefined);
   });
 }

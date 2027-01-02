@@ -1051,9 +1051,11 @@ async function guestWatch(req, res) {
   return watchOut(res, a.propertyId, "guest_watch");
 }
 // GET /v1/properties/:propertyId/media/watch   for the property's staff (Movies & series in the portal)
+// ?check=1: only whether the list is switched on for staff ({on}), for the portal's menu (no 404 when it is off)
 async function staffWatch(req, res, { propertyId: pid }) {
   const auth = requireAuth(req, res); if (!auth) return;
   if (auth.role === "guest" || !scope.canReach(auth, pid)) throw new HttpError(404, "not_found");
+  if (qs(req).get("check") === "1") return json(res, 200, { on: !!Number((await M.settings(pid)).staff_watch) });
   return watchOut(res, pid, "staff_watch");
 }
 

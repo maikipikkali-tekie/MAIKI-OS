@@ -33,6 +33,12 @@ const inHours = (h) => new Date(Date.now() + h * 3600000).toISOString();
   const board = async () => (await call("GET", R, null, front)).j;
   const roomOf = async (n) => (await board()).rooms.find((r) => r.number === n);
 
+  // ---- the demo's guests: every seeded stay has a name, how many people, and dates (so nothing shows "Name missing")
+  { const st = ((await board()).stays || []).filter((s) => s.id.startsWith("seed_") && s.status === "in_house");
+    T("the demo's in-house stays each have a guest name, an arrival in the past and a departure ahead", st.length >= 20 && st.every((s) => s.resident && s.guests >= 1 && Date.parse(s.arrival_at) < Date.now() && Date.parse(s.checked_in_at) < Date.now() && Date.parse(s.departure_at) > Date.now()),
+      String(st.length) + " " + JSON.stringify(st.find((s) => !s.resident || !s.departure_at) || {}).slice(0, 160));
+    T("...with different names, and no invoices made for them", new Set(st.map((s) => s.resident)).size === st.length && st.every((s) => !s.billing_mode)); }
+
   // ---- the board
   T("a housekeeping account exists and can sign in", !!hk);
   let b = await board();

@@ -275,8 +275,38 @@ async function seedRoomsIfEmpty(propertyId) {
     }
   }
   await db.run("INSERT INTO room_stays(id, property_id, room_id, status, created_at) SELECT 'seed_' || id, property_id, id, 'in_house', created_at FROM rooms WHERE property_id = ? AND status = 'occupied'", [propertyId]);
+  await fillDemoStays(propertyId);
   console.log("[db] seeded 40 rooms");
   return true;
+}
+
+// Made-up guests for the demo property's in-house stays, so the stay desk, calendar and Exceptions look like a real
+// property: a name, how many people, when they arrived (1 to 9 days ago, at 14:00 Nairobi) and when they leave (2 to 14
+// days ahead, at 10:00 Nairobi). No billing, so no invoices appear. Demo only (MAIKI_SEED=demo); it fills in only the
+// seeded stays (seed_…, or legacy_… in demo databases older than migration 031) that still have no guest and no dates, so
+// an existing demo database gets them once and nothing else changes. A check-in time already recorded is kept.
+const DEMO_GUESTS = ["Achieng Otieno", "Brian Mwangi", "Njeri Kariuki", "David Kiprop", "Faith Wambui", "Hassan Abdi",
+  "Mercy Chebet", "Kevin Omondi", "Grace Nyambura", "Samuel Mutua", "Aisha Mohamed", "Peter Kamau", "Lucy Akinyi",
+  "James Njoroge", "Ruth Jepkosgei", "Daniel Ouma", "Esther Wairimu", "Joseph Kiplagat", "Mary Atieno", "Tom Maina",
+  "Zawadi Mwende", "Collins Barasa", "Irene Moraa", "Victor Langat", "Sharon Adhiambo", "Paul Gitau", "Janet Nekesa",
+  "Ali Hassan", "Caroline Muthoni", "Eric Kibet", "Agnes Wanjiku", "Moses Odhiambo"];
+async function fillDemoStays(propertyId) {
+  const rows = await db.all(`SELECT s.id, s.checked_in_at, r.number FROM room_stays s JOIN rooms r ON r.id = s.room_id
+    WHERE s.property_id = ? AND (s.id LIKE 'seed_%' OR s.id LIKE 'legacy_%') AND s.status = 'in_house' AND s.resident IS NULL AND s.arrival_at IS NULL AND s.departure_at IS NULL
+    ORDER BY r.number`, [propertyId]);
+  const DAY = 86400000, today = Date.parse(new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 10) + "T00:00:00+03:00");
+  let i = 0;
+  for (const s of rows) {
+    const n = Number(s.number) || i;
+    const arrival = s.checked_in_at instanceof Date ? s.checked_in_at.toISOString() // PostgreSQL gives a Date
+      : s.checked_in_at ? new Date(Date.parse(String(s.checked_in_at).replace(" ", "T") + (/[zZ]|[+-]\d\d:?\d\d$/.test(String(s.checked_in_at)) ? "" : "Z"))).toISOString()
+      : new Date(today - (1 + (n % 9)) * DAY + 14 * 3600000).toISOString();
+    const departure = new Date(today + (2 + ((n * 7) % 13)) * DAY + 10 * 3600000).toISOString();
+    await db.run("UPDATE room_stays SET resident = ?, guests = ?, arrival_at = ?, checked_in_at = ?, departure_at = ? WHERE id = ?",
+      [DEMO_GUESTS[i % DEMO_GUESTS.length], 1 + (n % 3 === 0 ? 1 : 0), arrival, arrival, departure, s.id]);
+    i++;
+  }
+  return rows.length;
 }
 
 async function listRooms(propertyId) {
@@ -342,7 +372,7 @@ async function listMaintenance(propertyId, status) {
 
 module.exports = {
   getProperty,
-  seedRoomsIfEmpty, listRooms, getRoom, setRoomStatus, occupancySummary,
+  seedRoomsIfEmpty, fillDemoStays, listRooms, getRoom, setRoomStatus, occupancySummary,
   createMaintenance, assignMaintenance, resolveMaintenance, listMaintenance,
   seedIfEmpty,
   seedAdminIfEmpty,

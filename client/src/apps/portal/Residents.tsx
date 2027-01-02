@@ -9,7 +9,7 @@ import { useAsync } from "../../hooks";
 import { useToast } from "../../components/toast";
 import { AsyncButton, Button, Loading } from "../../components/ui";
 import { download } from "../../components/charts";
-import { fromNairobiInput } from "../../lib/format";
+import { defaultDepartureInput, fromNairobiInput } from "../../lib/format";
 import { usePortal } from "./context";
 
 const field = "mt-1 w-full rounded-lg border border-edge/20 bg-panel px-3 py-2 text-sm text-fg";
@@ -236,15 +236,24 @@ function Allocation({ person, board, refresh }: { person: Person; board: RoomBoa
   const [preference, prefer] = useState("");
   const { pid } = usePortal();
   const toast = useToast();
-  const [mode, setMode] = useState("book");
+  // "Check in now" comes first: the guest is at the desk, so one step checks them in to a clean, free room and links
+  // the stay to their profile. "Book a room" reserves for later dates; Rooms checks a booking in when they arrive.
+  const [mode, setMode] = useState("check_in");
   const [arrive, setArrive] = useState("");
   const [leave, setLeave] = useState("");
+  const [nowLeave, setNowLeave] = useState(defaultDepartureInput);
   const [number, setNumber] = useState("");
   const [stayId, setStay] = useState("");
   const stays = board.stays || [];
   const unlinked = stays.filter((s) => !s.resident_id);
   const linked = unlinked.find((s) => s.id === stayId);
   const unit = board.rooms.find((r) => r.number === (mode === "link_resident" ? linked?.number : number));
+  // check in now: rooms that are clean and empty, and free from now until the departure (or open-ended)
+  const nowOut = nowLeave ? fromNairobiInput(nowLeave) : null;
+  const nowEnd = nowOut ? Date.parse(nowOut) : Infinity;
+  const nowOk = !nowLeave || (!!nowOut && nowEnd > Date.now());
+  const busyNow = new Set(stays.filter((s) => s.status === "in_house" || ((!s.departure_at || Date.parse(s.departure_at) > Date.now()) && (!s.arrival_at || Date.parse(s.arrival_at) < nowEnd))).map((s) => s.room_id));
+  const freeNow = nowOk ? board.rooms.filter((r) => r.status === "vacant" && r.state !== "maintenance" && !busyNow.has(r.id)) : [];
   const datesOk = datesValid(arrive, leave);
   const out = datesOut(arrive, leave);
   const start = Date.parse(out.arrivalAt || "");
@@ -255,11 +264,12 @@ function Allocation({ person, board, refresh }: { person: Person; board: RoomBoa
       .map((s) => s.room_id),
   );
   const candidates = datesOk ? board.rooms.filter((r) => r.state !== "maintenance" && !blocked.has(r.id)) : [];
-  const valid = mode === "link_resident" ? !!linked : datesOk && candidates.includes(unit!);
+  const valid = mode === "link_resident" ? !!linked : mode === "check_in" ? nowOk && freeNow.includes(unit!) : datesOk && candidates.includes(unit!);
   return (
     <div className={panel}>
       <div className="flex flex-wrap gap-2">
         {[
+          ["check_in", "Check in now"],
           ["book", "Book a room"],
           ["link_resident", "Link existing stay"],
         ].map(([key, label]) => (
@@ -277,7 +287,29 @@ function Allocation({ person, board, refresh }: { person: Person; board: RoomBoa
           </Button>
         ))}
       </div>
-      {mode === "link_resident" ? (
+      {mode === "check_in" ? (
+        <>
+          <label>
+            Departure · Nairobi (optional)
+            <input className={field} type="datetime-local" value={nowLeave} onChange={(e) => { setNowLeave(e.target.value); setNumber(""); }} />
+          </label>
+          {!nowOk && <p className="text-xs text-amber">Choose a departure in the future, or leave it empty for an open stay (monthly rent).</p>}
+          {nowOk && (
+            <label>
+              Room or bed
+              <select aria-label="Room to check in to" className={field} value={number} onChange={(e) => setNumber(e.target.value)}>
+                <option value="">{freeNow.length ? "Select a clean, empty room" : "No clean, empty room is free for these dates"}</option>
+                {freeNow.map((r) => (
+                  <option key={r.id} value={r.number}>
+                    {r.number} · {r.typeName}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <p className="text-xs text-mute">Checks {person.name} in now and links the stay to this profile. Rooms waiting for cleaning are not listed.</p>
+        </>
+      ) : mode === "link_resident" ? (
         <>
           <label>
             Unlinked reservation or current stay
@@ -357,9 +389,9 @@ function Allocation({ person, board, refresh }: { person: Person; board: RoomBoa
               action: mode,
               revision: unit.revision,
               residentId: person.id,
-              ...(mode === "book" ? datesOut(arrive, leave) : { stayId: linked?.id }),
+              ...(mode === "check_in" ? { walkIn: true, departureAt: nowOut } : mode === "book" ? datesOut(arrive, leave) : { stayId: linked?.id }),
             });
-            toast(mode === "book" ? "Reservation confirmed" : "Stay linked");
+            toast(mode === "check_in" ? `${person.name} checked in to ${unit.number}` : mode === "book" ? "Reservation confirmed" : "Stay linked");
             setNumber("");
             setStay("");
             refresh();
@@ -369,7 +401,7 @@ function Allocation({ person, board, refresh }: { person: Person; board: RoomBoa
           }
         }}
       >
-        {mode === "book" ? "Confirm booking" : "Confirm link"}
+        {mode === "check_in" ? "Confirm check-in" : mode === "book" ? "Confirm booking" : "Confirm link"}
       </AsyncButton>
     </div>
   );

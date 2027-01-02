@@ -3,7 +3,7 @@
 import { useState } from "react";
 import type { RoomBoard, RoomDetail, RoomStay } from "../../api/types";
 import { AsyncButton, Button, Card } from "../../components/ui";
-import { defaultArrivalInput, eat, fromNairobiInput, isTodayInNairobi, toNairobiInput } from "../../lib/format";
+import { defaultArrivalInput, defaultDepartureInput, eat, fromNairobiInput, isTodayInNairobi, toNairobiInput } from "../../lib/format";
 import { post, errText } from "../../api/client";
 import { usePortal } from "./context";
 import { useToast } from "../../components/toast";
@@ -317,7 +317,10 @@ export function StayActions({
   const [dest, setDest] = useState("");
   const open = (task: Task, s?: RoomStay) => {
     setForm({ task, id: s?.id, version: room.revision });
-    setDeparture(s?.departure_at ? toNairobiInput(new Date(s.departure_at)) : "");
+    // A new stay or a check-in without a departure starts with the usual one filled in (10:00 the next day, or the day
+    // after the arrival for a booking), so the button is never greyed out for a field nobody noticed.
+    const starts = task === "book" ? arrival : undefined;
+    setDeparture(s?.departure_at ? toNairobiInput(new Date(s.departure_at)) : ["book", "check_in"].includes(task) ? defaultDepartureInput(starts) : "");
     setReason("");
     setResident("");
     setGuests("1");
@@ -335,6 +338,16 @@ export function StayActions({
     (!needsEnd || (depart && (task === "book" ? arrive && depart > arrive : Date.parse(depart) > Date.now()))) &&
     (!create || (resident.trim() && Number.isInteger(+guests) && +guests > 0 && +guests <= type.maxGuests)) &&
     (task !== "transfer" || dest.trim());
+  // what still stops the button, said in words next to it
+  const missing = !form ? [] : [
+    create && !resident.trim() ? "the guest's name" : "",
+    create && !(Number.isInteger(+guests) && +guests > 0 && +guests <= type.maxGuests) ? `a guest count from 1 to ${type.maxGuests}` : "",
+    needsEnd && !depart ? "the departure" : "",
+    needsEnd && depart && task === "book" && arrive && depart <= arrive ? "a departure after the arrival" : "",
+    needsEnd && depart && task !== "book" && Date.parse(depart) <= Date.now() ? "a departure in the future" : "",
+    task === "book" && !arrive ? "the arrival" : "",
+    task === "transfer" && !dest.trim() ? "the destination room" : "",
+  ].filter(Boolean);
   return (
     <div className="mt-4 space-y-3 text-sm">
       <div className="flex flex-wrap gap-2">
@@ -457,7 +470,12 @@ export function StayActions({
               {task === "book" && (
                 <label className="block" htmlFor="arrival">
                   Guest arrives (Nairobi time)
-                  <input className={field} id="arrival" type="datetime-local" value={arrival} onChange={(e) => setArrival(e.target.value)} />
+                  <input className={field} id="arrival" type="datetime-local" value={arrival} onChange={(e) => {
+                    const v = e.target.value; setArrival(v);
+                    // moving the arrival past the departure moves the departure to the next morning
+                    const a = fromNairobiInput(v), d = fromNairobiInput(departure);
+                    if (a && (!d || d <= a)) setDeparture(defaultDepartureInput(v));
+                  }} />
                 </label>
               )}
               {needsEnd && (
@@ -489,6 +507,7 @@ export function StayActions({
                 ) : (
                   <p className="text-amber">Ask a manager to approve checkout with a balance.</p>
                 ))}
+              {missing.length > 0 && <p className="stay-missing text-xs text-amber">Add {missing.join(" and ")} to continue.</p>}
               <AsyncButton
                 size="sm"
                 disabled={!valid || !!(task === "check_out" && outstanding && (!manager || reason.trim().length < 5))}

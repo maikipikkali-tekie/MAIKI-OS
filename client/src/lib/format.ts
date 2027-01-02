@@ -117,6 +117,13 @@ export function defaultArrivalInput(): string {
   return `${p.y}-${pad(p.m + 1)}-${pad(p.d)}T14:00`;
 }
 
+/** The usual check-out, 10:00 Nairobi time, on the day after `from` (a datetime-local value; default: today). */
+export function defaultDepartureInput(from?: string): string {
+  const start = from ? fromNairobiInput(from) : null;
+  const p = eatParts(new Date((start ? Date.parse(start) : Date.now()) + 86400000));
+  return `${p.y}-${pad(p.m + 1)}-${pad(p.d)}T10:00`;
+}
+
 export function initials(name: string): string {
   return name.replace(/\(.*\)/, "").trim().split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase() ?? "").join("");
 }

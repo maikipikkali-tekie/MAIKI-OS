@@ -52,10 +52,10 @@ async function run() {
     await click("Download CSV template");
     const header=(await require("node:fs/promises").readFile(await (await download).path(),"utf8")).trim();
     assert.equal(header.replace(/"/g,""),"reference,name,phone,email"); // no programme or institution
-    const csv=header+'\r\nST-019,"Example, Jane",,';
+    const csv=header+'\r\nST-019,"Example, Jane",,\r\nST-020,"Kamau, Peter",,';
     await page.getByLabel("Guest CSV",{exact:true}).setInputFiles({name:"demo.csv",mimeType:"text/csv",buffer:Buffer.from(csv)});
     await click("Review records");
-    await click("Import 1 guest");
+    await click("Import 2 guests");
     await click("Group booking");
     await page.getByLabel("Group Arrival · Nairobi").fill(local(1));
     await page.getByLabel("Group Departure · Nairobi (optional)").fill(local(30));
@@ -64,6 +64,11 @@ async function run() {
     await page.getByRole("button",{name:"Reserve 1 place"}).waitFor();
     await click("Directory");
     await page.getByRole("button",{name:/Example, Jane/}).click();
+    // a guest at the desk: "Check in now" is first, with tomorrow 10:00 as the departure and only clean, empty rooms
+    assert.equal(await page.getByRole("button",{name:"Check in now",exact:true}).count(),1);
+    const freeRooms=await page.getByLabel("Room to check in to").locator("option").allInnerTexts();
+    assert.ok(freeRooms.some(t=>t.startsWith("209 ")) && !freeRooms.some(t=>/^(101|106|102) /.test(t)),"only clean, empty rooms: "+freeRooms.join(","));
+    await click("Book a room");
     await page.getByLabel("Arrival · Nairobi",{exact:true}).fill(local(1));
     await page.getByLabel("Departure · Nairobi (optional)",{exact:true}).fill(local(30));
     await page.getByText("Join the waiting list for these dates").click();
@@ -72,6 +77,7 @@ async function run() {
     await click("Waiting list");
     await page.locator(".waitlist-entry").getByText(/Ground floor/).waitFor();
     await page.locator(".waitlist-entry").getByRole("button",{name:/Example, Jane/}).click();
+    await click("Book a room");
     await page.getByLabel("Arrival · Nairobi",{exact:true}).fill(local(1));
     await page.getByLabel("Departure · Nairobi (optional)",{exact:true}).fill(local(30));
     await page.getByLabel("Room or bed",{exact:true}).selectOption("109");
@@ -79,6 +85,15 @@ async function run() {
     await page.getByText(/Unit 109.*confirmed/).first().waitFor();
     await click("Waiting list");
     await page.getByText(/^0 waiting for a room/).waitFor(); // booking those dates closed the entry
+    // a second guest walks in: checked in from their profile in one step, linked to it
+    await click("Directory");
+    await page.getByRole("button",{name:/Kamau, Peter/}).click();
+    await page.getByLabel("Room to check in to").selectOption("209");
+    await click("Confirm check-in");
+    await page.getByText("Kamau, Peter checked in to 209").waitFor();
+    { const b=await (await page.request.get(base+"/v1/properties/prop_kilimani/rooms",{headers:{authorization:"Bearer "+token}})).json();
+      const s=b.stays.find(x=>x.resident==="Kamau, Peter");
+      assert.ok(s && s.status==="in_house" && s.number==="209" && s.resident_id && s.departure_at && Date.parse(s.departure_at)>Date.now(),"checked in, linked, with a departure: "+JSON.stringify(s)); }
     await click("Directory");
     await page.getByRole("button",{name:/Example, Jane/}).click();
     await click("Edit profile");

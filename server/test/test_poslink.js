@@ -75,6 +75,8 @@ const posServer = http.createServer((req, res) => {
 
   // ---- not linked yet: nothing answers
   T("before a link, /v1/link/* answers 404", (await call("GET", "/v1/link/hello")).s === 404);
+  { const off = (await call("GET", "/v1/me", null, front)).j.modulesOff;
+    T("/v1/me lists the modules paused here (and only those), so the portal does not ask for them", Array.isArray(off) && [...off].sort().join() === "energy,media,vision", JSON.stringify(off)); }
   let r = await call("GET", P + "/pos-link", null, admin);
   T("an admin sees there is no link yet", r.s === 200 && r.j.link.configured === false);
   T("a manager cannot see the link settings (404)", (await call("GET", P + "/pos-link", null, mgr)).s === 404);

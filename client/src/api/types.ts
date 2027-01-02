@@ -15,6 +15,10 @@ export type RoomAction = "book" | "cancel_booking" | "check_in" | "check_out" | 
 export type FacilityStatus = "open" | "limited" | "closed" | "maintenance";
 
 export interface Me {
+  /** Support staff (super admin, a support team member, or a Maiki technician): the portal shows the service desk. */
+  supportStaff?: boolean;
+  /** Modules paused on this deployment (MAIKI_MODULES_OFF), such as "media" or "vision". */
+  modulesOff?: string[];
   /** The language this person uses the apps in. */
   lang?: "en" | "sw";
   id: string;

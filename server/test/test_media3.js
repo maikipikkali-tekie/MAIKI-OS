@@ -186,9 +186,13 @@ process.on("exit", () => { for (const k of kids) try { k.kill("SIGKILL"); } catc
   T("...and the film plays on the guest's phone", gp.s === 206 || gp.s === 200, String(gp.s));
   T("the room TVs' own switch does not decide it (films on demand on TVs is off)", r.s === 200);
   T("staff still get 404 while only guests are switched on", (await call("GET", `${K}/media/watch`, null, front)).s === 404);
+  r = await call("GET", `${K}/media/watch?check=1`, null, front);
+  T("...the portal's menu check says off, without a 404", r.s === 200 && r.j.on === false && !r.j.titles);
   await call("POST", `${K}/media/settings`, { staffWatch: true }, sup);
   r = await call("GET", `${K}/media/watch`, null, front);
   T("switched on for staff: the front desk lists the same titles", r.s === 200 && (r.j.titles || []).some((f) => f.id === city.id));
+  T("...and the menu check says on", (await call("GET", `${K}/media/watch?check=1`, null, front)).j.on === true);
+  T("the menu check is refused to guests and other properties' staff", (await call("GET", `${K}/media/watch?check=1`, null, G)).s === 404 && (await call("GET", "/v1/properties/prop_other/media/watch?check=1", null, front)).s === 404);
   T("a guest cannot use the staff list", (await call("GET", `${K}/media/watch`, null, G)).s === 404);
   T("staff cannot list another property's titles", (await call("GET", "/v1/properties/prop_other/media/watch", null, front)).s === 404);
   T("signed out, no list", (await call("GET", "/v1/guest/media/watch")).s === 401 && (await call("GET", `${K}/media/watch`)).s === 401);

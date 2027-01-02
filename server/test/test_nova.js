@@ -73,7 +73,13 @@ async function main() {
   assert.ok(alarmsOf("low-battery").includes("Battery at or below 20%"));
   assert.deepEqual(Object.keys(snaps.partial.values), ["socPct"], "missing channels stay missing, never zero");
   // W sent as kW passes every check the feed can make: only the commissioning comparison catches it (docs/commissioning.md)
-  assert.ok(Math.abs(snaps.watts.values.gridKw) >= 100 || Math.abs(snaps.watts.values.batteryKw) >= 100);
+  // Exactly 1000 times the true reading at that same moment (the simulator's values follow the time alone). Comparing with
+  // the true reading, not a fixed floor, keeps this right when the battery and grid are both near zero (solar ≈ load).
+  { const w = snaps.watts, truth = reading("N1", Date.parse(w.at), "none");
+    assert.equal(w.status, "current", "W sent as kW is accepted as a normal reading");
+    assert.equal(w.values.gridKw, Math.round(truth.gridKw * 1000), "grid arrives 1000x too big");
+    assert.equal(w.values.batteryKw, Math.round(truth.batteryKw * 1000), "battery arrives 1000x too big");
+    assert.equal(w.values.solarKw, truth.pv.watts * 0.001, "solar (scaled from W on purpose) is unaffected"); }
   // the faults that need several readings, straight from the simulator
   const get = async (f) => (await fetch(`${simUrl}/snapshot/${f}`, { headers: { Authorization: "Bearer sim-token" } })).json();
   const [f1, f2] = [await get("frozen"), await get("frozen")];

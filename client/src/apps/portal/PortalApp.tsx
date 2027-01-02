@@ -79,8 +79,7 @@ export function PortalApp() {
     try { me = await get<Me>("/v1/me"); } catch { setScreen({ k: "login" }); return; }
     if (me.lang) setLang(me.lang);
     void resyncPush();
-    let isSupport = false;
-    try { await get("/v1/support/queue?accessOnly=1"); isSupport = true; } catch { /* not support staff */ }
+    const isSupport = !!me.supportStaff; // the server says so in /v1/me, so nothing is asked (and refused) at sign-in
     // Which property to show: your own; a super admin picks one (remembered for this tab).
     const list = await loadProperties(me);
     const saved = loadJson<string>(PID_KEY, "");
@@ -147,12 +146,14 @@ function Portal({ me, isSupport, pid, properties, setPid, reloadProperties, fac,
   // on leaving TV & media, where the switch is.
   const [watchOn, setWatchOn] = useState(false);
   const onMedia = hash.startsWith("#/media");
+  // Not asked at all where TV & media is paused on this deployment; otherwise the check answers on or off (never a 404).
+  const mediaOn = !(me.modulesOff || []).includes("media");
   useEffect(() => {
-    if (!pid) { setWatchOn(false); return; }
+    if (!pid || !mediaOn) { setWatchOn(false); return; }
     let alive = true;
-    get(`/v1/properties/${pid}/media/watch`).then(() => alive && setWatchOn(true), () => alive && setWatchOn(false));
+    get<{ on: boolean }>(`/v1/properties/${pid}/media/watch?check=1`).then((r) => alive && setWatchOn(!!r.on), () => alive && setWatchOn(false));
     return () => { alive = false; };
-  }, [pid, onMedia]);
+  }, [pid, onMedia, mediaOn]);
 
   const [path, query] = hash.split("?");
   const can = ctx.can;

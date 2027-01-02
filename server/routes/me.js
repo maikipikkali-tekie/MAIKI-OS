@@ -10,7 +10,10 @@ async function me(req, res) {
   const auth = requireAuth(req, res); if (!auth) return;
   const u = await repo.findUser(auth.sub);
   const prop = u.property_id ? await repo.getProperty(u.property_id) : null;
-  res.end(JSON.stringify({ id: u.id, name: u.name, role: u.role, propertyId: u.property_id, propertyName: prop ? prop.name : null, phone: notify.maskPhone(notify.normalizePhone(notify.openPhone(u.phone) || "")), notifyChannel: u.notify_channel, mfa: (auth.amr || []).includes("otp"), mfaEnrolled: !!(await dbc.get("SELECT 1 AS x FROM user_mfa WHERE user_id = ? AND confirmed = 1", [u.id])), mfaRequiredForRole: require("./auth").MFA_ROLES.includes(u.role), permissions: perms.listFor(u.role, u.property_id), superAdmin: u.role === "admin" && !u.property_id, lang: u.lang === "sw" ? "sw" : "en", email: u.email ? require("../lib/mailer").mask(u.email) : null, emailVerifiedAt: u.email_verified_at || null, emailCodes: require("../lib/mailer").enabled() }));
+  // What the portal's menu needs, so it never has to ask and be refused: support staff (the same rule as the queue:
+  // the super admin, a member of a support team, or a Maiki technician) and the modules paused on this deployment.
+  const supportStaff = (u.role === "admin" && !u.property_id) || u.role === "technician" || (await require("../db/support").membershipsOf(u.id)).length > 0;
+  res.end(JSON.stringify({ supportStaff, modulesOff: require("../lib/modules").paused(), id: u.id, name: u.name, role: u.role, propertyId: u.property_id, propertyName: prop ? prop.name : null, phone: notify.maskPhone(notify.normalizePhone(notify.openPhone(u.phone) || "")), notifyChannel: u.notify_channel, mfa: (auth.amr || []).includes("otp"), mfaEnrolled: !!(await dbc.get("SELECT 1 AS x FROM user_mfa WHERE user_id = ? AND confirmed = 1", [u.id])), mfaRequiredForRole: require("./auth").MFA_ROLES.includes(u.role), permissions: perms.listFor(u.role, u.property_id), superAdmin: u.role === "admin" && !u.property_id, lang: u.lang === "sw" ? "sw" : "en", email: u.email ? require("../lib/mailer").mask(u.email) : null, emailVerifiedAt: u.email_verified_at || null, emailCodes: require("../lib/mailer").enabled() }));
 }
 
 // Your email for sign-in codes, the backup for a lost phone. An address counts only once its owner has typed the code

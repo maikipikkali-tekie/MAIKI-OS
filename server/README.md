@@ -8,9 +8,9 @@ Run commands from the repository root (see the root README). From this folder:
 ```
 npm start          # API on http://localhost:4000 (and the built web apps, if client/dist exists)
 npm run dev        # API in demo mode with sample tickets
-npm test           # 2668 API checks on throwaway databases (SQLite)
+npm test           # 2680 API checks on throwaway databases (SQLite)
 npm run test:pg    # the same checks on a real PostgreSQL server
-npm run test:ui    # 325 browser checks (build the client first; needs Playwright + Chromium)
+npm run test:ui    # 328 browser checks (build the client first; needs Playwright + Chromium)
 npm run test:design # 112 design checks on phone, laptop and TV sizes (same needs)
 npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (build the client first)
 ```
@@ -151,7 +151,9 @@ npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (b
   adds properties and creates or edits admins. An admin tied to one property is a **property admin**: full powers there
   (prices & setup, rooms, tickets, people), nothing elsewhere. A property admin only sees and manages non-admin staff of their own
   property (other accounts answer 404), cannot place people at another property and cannot make admins. Every property route
-  checks `scope.canReach(auth, propertyId)`. The last active super admin always stays. `GET /v1/me` returns `superAdmin`.
+  checks `scope.canReach(auth, propertyId)`. The last active super admin always stays. `GET /v1/me` returns `superAdmin`, `supportStaff` (the queue's own rule:
+  super admin, a support team member or a Maiki technician) and `modulesOff`, so the portal's menu asks nothing it would
+  be refused; `GET …/media/watch?check=1` answers `{on}` for the Movies & series menu entry.
 - **Row-level security between properties** (`lib/tenant.js`, `db/connection.js`, migration `017_rls`): every request
   carries a property scope, set by `requireAuth` — `*` for the super admin and the Maiki service desk, the person's own
   property for property staff and guests, the properties of their active dispatches for a Maiki technician, and **nothing**

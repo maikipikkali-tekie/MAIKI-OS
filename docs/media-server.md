@@ -251,6 +251,22 @@ Nothing changes on the media server itself. On another site, read the two values
 3. On the box, put the new app address in `~/maiki-os/deploy/media-box/.env` (`MAIKI_APP_URL=`), then run
    `sudo docker compose up -d` there.
 
+**Use the box's local address when the app is on the same network.** Films reach viewers through the app, one Range
+request at a time, so the app-to-box hop is paid on every piece of a film. Measured on the pilot (2027-01-02, from
+inside the app, 100 requests each):
+
+| App to media box | Typical | 95% under | Worst |
+|---|---|---|---|
+| Tailscale address (`100.x`), new connection each time | 3.6 ms | 6.3 ms | 23.4 ms |
+| Local address (`192.168.200.11`), new connection each time | 2.5 ms | 5.9 ms | 6.7 ms |
+| Local address, connection kept open (the app does this since 2027-01-02) | 1.0 ms | 2.3 ms | 2.8 ms |
+
+So on the same network, set the **Media server** card to `http://192.168.200.11:8890` (the box's local address), not
+its `100.x` address: no Tailscale encryption on the box's two small CPUs, and under 5 ms. Changing the address asks for
+the store password again (`sudo cat /srv/maiki/secrets/store-password` on the box), by design. Keep the `100.x`
+address only for an app server that is not on the property's network (below). The app keeps up to 32 connections
+to the box open and drops idle ones after 4 s, before the store's own 5 s.
+
 Films are streamed by the app, so each film crosses the property's internet line twice: once up to the cloud server
 and once back down to the TV. Sending TVs straight to the box would need the box to have a certificate that the TVs
 trust. That is a later step.

@@ -365,6 +365,7 @@ const routes = [
   route("GET", "/v1/properties/:propertyId/pos-link", poslink.settings),
   route("POST", "/v1/properties/:propertyId/pos-link", poslink.save),
   route("POST", "/v1/properties/:propertyId/pos-link/test", poslink.test),
+  route("POST", "/v1/properties/:propertyId/pos-link/switch", poslink.switchLink),
   route("GET", "/v1/guest/menu", poslink.menu),
   route("GET", "/v1/guest/menu/image/:itemId", poslink.image),
   route("GET", "/v1/guest/orders", poslink.orders),

@@ -32,7 +32,7 @@ Back up the database before updating. Deploy the server and rebuilt client toget
 
 Before rollout, review all past and upcoming in-house departure times. The server checks on startup, including overdue stays from before the upgrade, and every minute thereafter (MAIKI_CHECKOUT_INTERVAL_MS, default 60000). Apply migration 034 with the normal server upgrade. No open browser is required.
 
-Reception enters Nairobi time. Extend a stay before its deadline if the resident remains. Missing departure times require manual review under Exceptions. A positive pending or failed linked invoice holds checkout until settlement or manual manager approval with a reason. Enter all charges before departure. The scheduler cannot detect unissued charges.
+Reception enters Nairobi time. Extend a stay before its deadline if the resident remains. Missing departure times require manual review under Exceptions, except for stays on monthly rent, which may stay open without a departure. Exceptions also lists overdue departures, missed arrivals and bookings in rooms under maintenance. A positive pending or failed linked invoice holds checkout until settlement or manual manager approval with a reason. Enter all charges before departure. The scheduler cannot detect unissued charges.
 
 The system rechecks the current stay and departure under the room lock. Successful checkout records the processing time, revokes guest portal access, retains future bookings, sends the unit to Cleaning and records a system checkout in the audit log. The scheduled time does not prove physical vacancy. Housekeeping should confirm vacancy before entry and contact reception if the resident remains. Normal cleaning and inspection rules still apply.
 

@@ -84,7 +84,7 @@ This guide is for the person who sets up the property's TVs and network.
 | Check-in (or a guest moved to another room) | A new 12-character key is made for the stay and sent to the console, on that room's network. It is usually there within seconds. |
 | Every 5 minutes | The console's list is put in line with the stays: missing keys are added, old ones removed. |
 | Check-out (by reception, or automatically at the departure time) | The key is removed from the console. The last guest's phone can no longer join, so it can no longer reach the TV. |
-| Reception taps **Make a new key** (room page) | The old key stops working, and the guest's app and TV show the new one. Use it when a guest has shared their key, or lost their phone. |
+| Reception taps **Make a new key** (room page) | The old key stops working, and the guest's app and TV show the new one (the TV's **Your apps** page checks every 3 seconds while it is open, other TV pages within 15 seconds). Use it when a guest has shared their key, or lost their phone. |
 | The console cannot be reached | The guest sees "Ask reception for the Wi-Fi", never an old or unsent key. Reception gets one inbox message per room, and Maiki keeps trying. After 3 failed tries in a row, the admins also hear that the integration has stopped updating. |
 
 **Where guests see the key:**

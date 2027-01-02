@@ -8,7 +8,7 @@ Run commands from the repository root (see the root README). From this folder:
 ```
 npm start          # API on http://localhost:4000 (and the built web apps, if client/dist exists)
 npm run dev        # API in demo mode with sample tickets
-npm test           # 2658 API checks on throwaway databases (SQLite)
+npm test           # 2668 API checks on throwaway databases (SQLite)
 npm run test:pg    # the same checks on a real PostgreSQL server
 npm run test:ui    # 325 browser checks (build the client first; needs Playwright + Chromium)
 npm run test:design # 112 design checks on phone, laptop and TV sizes (same needs)
@@ -361,7 +361,8 @@ npm run test:e2e   # 70 checks over 7 end-to-end journeys in several browsers (b
 - **Maiki POS link** (Phase 36; `lib/poslink.js`, `routes/poslink.js`, migration 058; docs/maiki-pos-link.md; module `pos`, off with
   `MAIKI_MODULES_OFF=pos`). Maiki OS keeps the rooms, guests and staff; Maiki POS keeps the money. Maiki POS reads, signed and with no
   sign-in, `GET /v1/link/hello | rooms | stays | cleaning?since= | staff`. Admins set it up at `GET/POST /v1/properties/:propertyId/pos-link`
-  (step-up to save; the link ID `lnk_…` and the secret are shown once; audited `pos_link.save`) and `POST …/pos-link/test`. Before a
+  (step-up to save; the link ID `lnk_…` and the secret are shown once; audited `pos_link.save`), `POST …/pos-link/test` and
+  `POST …/pos-link/switch {enabled}` (admins, step-up, audited `pos_link.off`/`pos_link.on`; off: check-out skips Maiki POS). Before a
   check-out the room bill in Maiki POS is asked: anything owed, or POS not answering, needs a manager with a reason. Guests order from the
   POS menu on their room page (`GET /v1/guest/menu`, `…/menu/image/:itemId`, `GET/POST /v1/guest/orders`; only their own stay, POS prices
   only, paid now by M-PESA into the hotel's POS till and never put on the room bill (`pay` other than `mpesa` is 400; the phone is

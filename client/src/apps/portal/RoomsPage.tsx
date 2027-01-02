@@ -259,7 +259,9 @@ function FloorGrid({ rooms, floors, f, selected }: { rooms: RoomListItem[]; floo
                 })}
               </span>
             </SectionTitle>
-            <div className="rooms grid grid-cols-4 gap-1.5 xs:grid-cols-5 xs:gap-2 lg:grid-cols-8 xl:grid-cols-10 3xl:grid-cols-12">
+            {/* from tablets up, as many columns as fit the board's own width (the room panel beside it takes 380 px),
+                so a tile never gets too narrow for its number, icon and "In house" */}
+            <div className="rooms grid grid-cols-4 gap-1.5 xs:grid-cols-5 xs:gap-2 sm:grid-cols-[repeat(auto-fill,minmax(5.25rem,1fr))]">
               {onFloor.map((r, i) => <RoomTile key={r.id} r={r} idx={i} dim={!matches(r, f)} selected={r.number === selected} />)}
             </div>
           </section>

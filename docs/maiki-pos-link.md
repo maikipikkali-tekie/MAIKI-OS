@@ -29,6 +29,11 @@ The link ID never changes. **New secret** gives a new secret for the same link I
 - **Guest orders:** the room page gets an **Order** tab only where the link is on with guest ordering. Prices come only from Maiki POS, an
   order can only go on the guest's own stay, at most 20 an hour.
 - **Off:** with no link, or `MAIKI_MODULES_OFF=pos`, check-out and the guest page work exactly as before.
+- **Switch the link off (admins):** **Admin → Maiki POS link → Switch the link off**, for a property that does not use Maiki POS yet,
+  or while Maiki POS is down for a long time. It asks you to confirm it's you and goes into the audit trail (`pos_link.off`,
+  `pos_link.on`). While it is off, check-out no longer asks Maiki POS, guests cannot order, and Maiki POS's requests are refused.
+  The link ID, secret and address are kept, so **Switch the link on** brings it straight back. Saving the address never switches it
+  back on by itself. Only admins see the panel; managers and front desk cannot switch it.
 
 ## Safety
 

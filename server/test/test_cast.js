@@ -151,6 +151,7 @@ async function until(fn, ms = 6000) { const t0 = Date.now(); while (Date.now() -
   T("the guest in 204 gets 'Watch your own apps' with the TV's Cast name and their key", r.j.cast && r.j.cast.name === "Room 204 TV" && r.j.cast.wifi.name === "Maiki Guests" && r.j.cast.wifi.password === k204, JSON.stringify(r.j.cast));
   r = await tv("/v1/tv/state");
   T("the TV shows the same, for its own room only", r.j.cast && r.j.cast.name === "Room 204 TV" && r.j.cast.wifi.password === k204 && !r.text.includes(k205));
+  const tvVersion = r.j.version;
   r = await call("GET", "/v1/guest/media/tv", null, G205);
   T("room 205 has no TV with a Cast name, so no casting there", r.s === 200 && !r.j.cast);
   r = await call("POST", `/v1/media/screens/${screenId}`, { castName: "" }, admin);
@@ -175,6 +176,8 @@ async function until(fn, ms = 6000) { const t0 = Date.now(); while (Date.now() -
   T("...the controller gets the new key and the old one is gone", !!n204 && !wlan.private_preshared_keys.some((k) => k.password === k204));
   r = await until(async () => { const x = await call("GET", "/v1/guest/stay", null, G204); return x.j.wifi && x.j.wifi.password === n204 ? x : null; });
   T("...and the guest's app shows the new key", !!r);
+  r = await tv("/v1/tv/state");
+  T("...and so does the room's TV, under a new version so it redraws at once", r.j.cast && r.j.cast.wifi.password === n204 && r.j.welcome.wifi.password === n204 && r.j.version !== tvVersion && !r.text.includes(k204));
   T("making a key for an empty room is refused (409)", (await call("POST", `${K}/rooms/${vacant}/wifi-key/renew`, {}, front)).s === 409);
   // a new key made while a run is busy sending: that run must not mark it sent, nor forget the key it replaced
   wlan.private_preshared_keys = wlan.private_preshared_keys.filter((k) => k.networkconf_id !== NET["205"]); // something for the run to send

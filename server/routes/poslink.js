@@ -92,8 +92,10 @@ async function save(req, res, params, body) {
   const pid = params.propertyId;
   const url = V.text(body.posUrl, { field: "posUrl", required: true, max: 200 });
   if (!/^https?:\/\/[\w.-]+(:\d+)?\/?$/.test(url)) throw new HttpError(400, "invalid_request", "Enter the Maiki POS address, such as https://192.168.100.8:5280");
-  const enabled = body.enabled !== false, guestOrdering = body.guestOrdering !== false;
   const old = await db.get("SELECT * FROM pos_links WHERE property_id = ?", [pid]);
+  // a Save that leaves "enabled" out keeps the link as it is (a switched-off link is never switched back on by accident)
+  const enabled = body.enabled === undefined ? (old ? !!Number(old.enabled) : true) : body.enabled !== false;
+  const guestOrdering = body.guestOrdering !== false;
   const now = new Date().toISOString();
   let secret = null;
   if (!old || body.newSecret === true) {
@@ -111,6 +113,19 @@ async function save(req, res, params, body) {
   const after = await db.get("SELECT * FROM pos_links WHERE property_id = ?", [pid]);
   await repo.audit(a.sub, "pos_link.save", { propertyId: pid, posUrl: url, enabled, guestOrdering, newSecret: !!secret });
   send(res, 200, { link: shape(after), ...(secret ? { secret, propertyId: pid } : {}) });
+}
+// POST /v1/properties/:propertyId/pos-link/switch {enabled}   admins switch the link off or on, nothing else changes.
+// Off: check-out no longer asks Maiki POS what is owed, guests cannot order, and Maiki POS's requests are refused.
+async function switchLink(req, res, params, body) {
+  const a = adminFor(req, res, params.propertyId); if (!a) return;
+  stepup.requireFresh(a);
+  if (typeof body.enabled !== "boolean") throw new HttpError(400, "invalid_request", "enabled must be true or false");
+  const pid = params.propertyId;
+  const old = await db.get("SELECT enabled FROM pos_links WHERE property_id = ?", [pid]);
+  if (!old) throw new HttpError(409, "not_linked", "There is no Maiki POS link at this property to switch.");
+  await db.run("UPDATE pos_links SET enabled = ?, updated_by = ?, updated_at = ? WHERE property_id = ?", [body.enabled ? 1 : 0, a.sub, new Date().toISOString(), pid]);
+  await repo.audit(a.sub, body.enabled ? "pos_link.on" : "pos_link.off", { propertyId: pid, was: !!Number(old.enabled) });
+  send(res, 200, { link: shape(await db.get("SELECT * FROM pos_links WHERE property_id = ?", [pid])) });
 }
 async function test(req, res, params) {
   const a = adminFor(req, res, params.propertyId); if (!a) return;
@@ -193,4 +208,4 @@ async function order(req, res, params, body) {
   send(res, r.data.repeat ? 200 : 201, { order: r.data.order, repeat: !!r.data.repeat });
 }
 
-module.exports = { inbound, settings, save, test, menu, image, orders, order };
+module.exports = { inbound, settings, save, switchLink, test, menu, image, orders, order };

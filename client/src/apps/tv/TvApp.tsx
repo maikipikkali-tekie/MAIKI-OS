@@ -25,6 +25,7 @@ const readResume = (stay: string | null): Record<string, number> => {
 };
 const writeResume = (stay: string | null, at: Record<string, number>) => { try { localStorage.setItem(RESUME, JSON.stringify({ stay, at })); } catch { /* storage blocked */ } };
 const STATE_MS = 15_000;
+const CAST_STATE_MS = 3_000;
 const pad = (n: number) => String(n).padStart(2, "0");
 const hhmm = (ms: number) => { const d = new Date(ms + 3 * 3600000); return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`; };
 // short clips: "07:31 · 20 s" instead of "07:31 – 07:31"
@@ -125,6 +126,7 @@ function Player({ screenKey, onUnpaired }: { screenKey: string; onUnpaired: () =
   const fail = useCallback((e: unknown) => { if (e instanceof ScreenGone) onUnpaired(); }, [onUnpaired]);
 
   // state (and heartbeat) every 15 s
+  const loadState = useRef<(() => Promise<void>) | null>(null);
   useEffect(() => {
     let alive = true;
     const load = async () => {
@@ -141,9 +143,10 @@ function Player({ screenKey, onUnpaired }: { screenKey: string; onUnpaired: () =
         else setChannelId((cur) => (cur && s.channels.some((c) => c.id === cur) ? cur : s.channelId));
       } catch (e) { fail(e); }
     };
+    loadState.current = load;
     load();
     const id = window.setInterval(load, STATE_MS);
-    return () => { alive = false; clearInterval(id); };
+    return () => { alive = false; loadState.current = null; clearInterval(id); };
   }, [screenKey, fail]);
 
   // the channel's running order: on change, when the state changes, and before it runs out
@@ -298,6 +301,14 @@ function Player({ screenKey, onUnpaired }: { screenKey: string; onUnpaired: () =
   const cast = state?.cast || null;
   const castRef = useRef(false); castRef.current = !!cast;
   useEffect(() => { if (menu === "cast" && !cast) setMenu(null); }, [menu, cast]); // the stay ended: the key is gone
+  // "Your apps" shows the room's Wi-Fi key: ask for it as the page opens and every 3 s while it is open, so a key
+  // reception has just made shows at once (not at the next 15 s check)
+  useEffect(() => {
+    if (menu !== "cast") return;
+    loadState.current?.();
+    const id = window.setInterval(() => loadState.current?.(), CAST_STATE_MS);
+    return () => clearInterval(id);
+  }, [menu]);
   const filmRef = useRef(false); filmRef.current = !!film;
   const filmPausedRef = useRef(false); filmPausedRef.current = filmPaused;
   useEffect(() => {

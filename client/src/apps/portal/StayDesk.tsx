@@ -31,12 +31,14 @@ export function StayDesk({ board, refresh }: { board: RoomBoard; refresh: () => 
   const unpaid = new Set(board.due?.filter((d) => Number(d.due) > 0).map((d) => d.id));
   const checkoutStatus = (s: RoomStay) => {
     if (!inHouse(s)) return "";
-    if (!s.departure_at) return "Set departure to enable automatic checkout";
+    if (!s.departure_at) return s.billing_mode === "monthly" ? "Monthly rent · no end date" : "Set departure to enable automatic checkout";
     if (unpaid.has(s.id)) return "Checkout on hold · payment or manager approval required";
     return Date.parse(s.departure_at) <= now ? "Checkout due · check status" : "Scheduled · subject to invoice clearance";
   };
   const overdue = rows.filter((s) => inHouse(s) && s.departure_at && Date.parse(s.departure_at) <= now);
   const soon = rows.filter((s) => inHouse(s) && s.departure_at && Date.parse(s.departure_at) > now && Date.parse(s.departure_at) <= now + 3600000);
+  // A stay on monthly rent has no end date on purpose (the rent is billed each month), so that alone is not a problem.
+  const openIsFine = (s: RoomStay) => s.billing_mode === "monthly";
   const matches = (s: RoomStay) => [s.resident, s.number, s.id].some((x) => x?.toLowerCase().includes(query.trim().toLowerCase()));
   const filter: Record<string, (s: RoomStay) => boolean> = {
     Reservations: (s) => !inHouse(s),
@@ -46,8 +48,8 @@ export function StayDesk({ board, refresh }: { board: RoomBoard; refresh: () => 
     Departures: (s) => inHouse(s) && !!s.departure_at && isTodayInNairobi(s.departure_at),
     Exceptions: (s) =>
       inHouse(s)
-        ? !s.departure_at || Date.parse(s.departure_at) <= now
-        : !s.departure_at || (!!s.arrival_at && Date.parse(s.arrival_at) < now) || board.rooms.some((r) => r.id === s.room_id && r.state === "maintenance"),
+        ? (!s.departure_at && !openIsFine(s)) || (!!s.departure_at && Date.parse(s.departure_at) <= now)
+        : (!s.departure_at && !openIsFine(s)) || (!!s.arrival_at && Date.parse(s.arrival_at) < now) || board.rooms.some((r) => r.id === s.room_id && r.state === "maintenance"),
   };
   const shown = rows.filter((s) => filter[tab]?.(s) && matches(s));
   const start = Date.parse((date || day(now)) + "T00:00:00+03:00");
@@ -205,7 +207,7 @@ export function StayDesk({ board, refresh }: { board: RoomBoard; refresh: () => 
             <div className="max-h-80 overflow-y-auto">
               {tab === "Exceptions" && (
                 <p className="mb-2 text-xs text-mute">
-                  Review missed arrivals and blocked rooms. Automatic checkout needs a departure time and no outstanding stay invoices.
+                  Review missed arrivals, overdue departures and blocked rooms. Automatic checkout needs a departure time and no outstanding stay invoices. Stays on monthly rent may stay open without a departure.
                 </p>
               )}
               {!shown.length && <p className="text-sm text-mute">No matching stays.</p>}

@@ -128,7 +128,7 @@ async function change(room, actor, body, now, opts = {}) {
       const pos = opts.pos;
       if (pos && (!pos.reachable || pos.owed > 0)) {
         const why = pos.reachable ? `KES ${Math.round(pos.owed).toLocaleString("en-KE")} is owed on the Maiki POS room bill. Take the payment at the till first.`
-          : "Maiki POS did not answer, so the room bill could not be checked.";
+          : "Maiki POS did not answer, so the room bill could not be checked. If this property does not use Maiki POS, an admin can switch the link off in Admin → Maiki POS link.";
         if (!["admin","manager"].includes(actor.role)) conflict(why + (pos.reachable ? "" : " Ask a manager to check the guest out."));
         if (!body.reason) conflict(why + " A manager can still check the guest out by giving a reason.");
         const reason = V.text(body.reason,{field:"reason",required:true,min:5,max:300});

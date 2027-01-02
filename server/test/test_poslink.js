@@ -9,7 +9,8 @@ const ROOT = require("path").join(__dirname, "..");
 process.chdir(ROOT);
 const PORT = 4536, POS_PORT = 4537;
 const ENV = { ...process.env, ...TD.fresh("test_poslink"), PORT: String(PORT), MAIKI_DEV_LOGIN: "1", MAIKI_NOTIFY_INTERVAL_MS: "3600000",
-  MAIKI_PAYMENT_SIMULATOR: "0", MAIKI_MODULES_OFF: "media,vision,energy", MAIKI_ROOM_SITES: "{}", MAIKI_CHECKOUT_INTERVAL_MS: "3600000" };
+  MAIKI_PAYMENT_SIMULATOR: "0", MAIKI_MODULES_OFF: "media,vision,energy", MAIKI_ROOM_SITES: "{}", MAIKI_CHECKOUT_INTERVAL_MS: "3600000",
+  MAIKI_SESSION_SECRET: "test-poslink-session-secret-0123456789abcdef" };
 if (!TD.PG) ENV.SQLITE_PATH = ":memory:";
 let pass = 0, fail = 0;
 const T = (n, c, x = "") => { c ? pass++ : fail++; console.log(`${c ? "PASS" : "FAIL"}  ${n}${x ? "  " + x : ""}`); };
@@ -185,10 +186,35 @@ const posServer = http.createServer((req, res) => {
   T("a manager can check out with a reason while money is owed", r.s === 200);
   pos.owed = 0;
 
+  // ---- admins switch the link off (a property not using Maiki POS yet) and on again
+  // a real (password) sign-in from an hour ago: not fresh, so switching asks to confirm it's you
+  const stale = JSON.parse(spawnSync(process.execPath, ["-e", "const a=require('./lib/auth');console.log('@@'+JSON.stringify(a.issueToken({sub:'u_admin',role:'admin',propertyId:'prop_kilimani',amr:['pwd'],sat:Date.now()-3600000})))"],
+    { cwd: ROOT, env: ENV, encoding: "utf8" }).stdout.split("\n").find((l) => l.startsWith("@@")).slice(2));
+  T("a manager cannot switch the link (404)", (await call("POST", P + "/pos-link/switch", { enabled: false }, mgr)).s === 404);
+  T("nor can front desk (404)", (await call("POST", P + "/pos-link/switch", { enabled: false }, front)).s === 404);
+  r = await call("POST", P + "/pos-link/switch", { enabled: false }, stale);
+  T("switching needs a fresh sign-in (428 confirm it's you)", r.s === 428 && r.j.error === "step_up_required");
+  T("a switch without true or false is refused", (await call("POST", P + "/pos-link/switch", { enabled: "no" }, admin)).s === 400);
+  r = await call("POST", P + "/pos-link/switch", { enabled: false }, admin);
+  T("the admin switches the link off, nothing else changes", r.s === 200 && r.j.link.enabled === false && r.j.link.keyId === pos.keyId && /127\.0\.0\.1/.test(r.j.link.posUrl));
+  const spare = (await call("GET", P + "/rooms", null, front)).j.rooms.find((x) => x.state === "vacant").number;
+  await call("POST", P + `/rooms/${spare}/action`, { action: "check_in", walkIn: true, resident: "Achieng" }, front);
+  pos.down = true; pos.owed = 900;
+  const asked = pos.seen.length;
+  r = await call("POST", P + `/rooms/${spare}/action`, { action: "check_out" }, front);
+  T("with the link off, front desk checks the guest out without Maiki POS", r.s === 200 && pos.seen.length === asked, JSON.stringify(r.j).slice(0, 160));
+  r = await signed("GET", "/v1/link/rooms");
+  T("...and Maiki POS's requests are refused", r.s === 404);
+  await call("POST", P + "/pos-link", { posUrl: `http://127.0.0.1:${POS_PORT}` }, admin);
+  T("saving the address again does not switch the link back on", (await call("GET", P + "/pos-link", null, admin)).j.link.enabled === false);
+  pos.down = false; pos.owed = 0;
+  r = await call("POST", P + "/pos-link/switch", { enabled: true }, admin);
+  T("the admin switches it back on", r.s === 200 && r.j.link.enabled === true && (await signed("GET", "/v1/link/rooms")).s === 200);
+
   // ---- cleaning, audit
   r = await call("GET", "/v1/audit-log?limit=200", null, admin);
   const acts = (r.j.entries || []).map((e) => e.action);
-  T("the audit trail has the link saves, the guest orders and the override", acts.includes("pos_link.save") && acts.includes("guest.order") && acts.includes("pos_link.test") && acts.includes("room.check_out"));
+  T("the audit trail has the link saves, the guest orders and the override", acts.includes("pos_link.save") && acts.includes("guest.order") && acts.includes("pos_link.test") && acts.includes("room.check_out") && acts.includes("pos_link.off") && acts.includes("pos_link.on"));
   const ov = (r.j.entries || []).find((e) => e.action === "room.check_out" && JSON.stringify(e).includes("posOwed"));
   T("the override records what POS said was owed", !!ov && JSON.stringify(ov).includes("1200"));
   r = await signed("GET", "/v1/link/cleaning?since=" + encodeURIComponent(new Date(Date.now() - 86400000).toISOString()));
